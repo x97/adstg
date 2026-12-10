@@ -61,6 +61,7 @@ from telethon.tl.types import (
     User,
 )
 
+from app.channel_tool import posts
 from app.channel_tool.proxy import parse_proxy_url
 from app.channel_tool.store import ChannelStore
 from app.config import Settings
@@ -73,6 +74,9 @@ _PHONE_RE = re.compile(r"^\+[1-9]\d{5,14}$")
 _CHANNEL_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 _DIALOG_CACHE_SECONDS = 30.0
+_THUMB_CACHE_SECONDS = 300.0
+_THUMB_CACHE_MAX_ITEMS = 64
+_THUMB_CACHE_MAX_BYTES = 2 * 1024 * 1024
 
 
 # ---- shared session helpers (used by ChannelToolService and AccountManager) ----
@@ -470,6 +474,7 @@ class ChannelToolService:
         self._lock = asyncio.Lock()
         self._dialogs_cache: tuple[float, list[Any]] | None = None
         self._photo_cache: dict[int, tuple[float, bytes]] = {}
+        self._thumb_cache: dict[tuple[int, int], tuple[float, bytes]] = {}
 
     # ---- sessions / config ------------------------------------------------
 
@@ -1514,6 +1519,65 @@ class ChannelToolService:
             if not data:
                 raise ToolError("NO_PHOTO", "该频道没有头像", status=404)
             self._photo_cache[channel_id] = (now, data)
+            return data
+
+    async def list_recent_posts(
+        self, channel_ref: str, *, limit: int = posts.DEFAULT_POST_LIMIT
+    ) -> list[dict[str, Any]]:
+        async with self._lock:
+            client = self._require_authorized()
+            entity = await self._resolve_channel(client, channel_ref)
+            messages = client.iter_messages(
+                entity, limit=posts.MAX_SCAN_MESSAGES, wait_time=0
+            )
+            groups = await self._with_timeout(
+                posts.collect_post_groups(messages, limit), 30
+            )
+            return posts.build_posts(
+                groups,
+                username=getattr(entity, "username", None),
+                channel_id=int(getattr(entity, "id", 0) or 0),
+            )
+
+    async def post_thumbnail(self, channel_ref: str, message_id: int) -> bytes:
+        message_id = int(message_id)
+        if message_id <= 0:
+            raise ToolError("POST_NOT_FOUND", "该帖子不存在或已删除", status=404)
+        async with self._lock:
+            client = self._require_authorized()
+            entity = await self._resolve_channel(client, channel_ref)
+            cache_key = (int(getattr(entity, "id", 0) or 0), message_id)
+            cached = self._thumb_cache.get(cache_key)
+            if (
+                cached is not None
+                and time.monotonic() - cached[0] < _THUMB_CACHE_SECONDS
+            ):
+                return cached[1]
+            message = await self._with_timeout(
+                client.get_messages(entity, ids=message_id), 20
+            )
+            if message is None:
+                raise ToolError(
+                    "POST_NOT_FOUND", "该帖子不存在或已删除", status=404
+                )
+            thumb = posts.thumbnail_arg_for(message)
+            if thumb is None:
+                raise ToolError(
+                    "NO_THUMB", "该帖子没有可预览的图片", status=404
+                )
+            buffer = BytesIO()
+            await self._with_timeout(
+                client.download_media(message, file=buffer, thumb=thumb), 30
+            )
+            data = buffer.getvalue()
+            if not data or not _looks_like_image(data):
+                raise ToolError(
+                    "NO_THUMB", "该帖子没有可预览的图片", status=404
+                )
+            if len(data) <= _THUMB_CACHE_MAX_BYTES:
+                if len(self._thumb_cache) >= _THUMB_CACHE_MAX_ITEMS:
+                    self._thumb_cache.pop(next(iter(self._thumb_cache)))
+                self._thumb_cache[cache_key] = (time.monotonic(), data)
             return data
 
     async def check_username(

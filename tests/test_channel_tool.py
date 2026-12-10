@@ -21,7 +21,10 @@ from telethon.tl.types import (
     InputCheckPasswordEmpty,
     InputPeerChannel,
     InputPeerUser,
+    MessageMediaPhoto,
     PeerUser,
+    Photo,
+    PhotoSize,
     User,
 )
 
@@ -757,13 +760,16 @@ class FakeAccountService:
         *,
         status: str = "authorized",
         list_error: Exception | None = None,
+        posts_error: Exception | None = None,
     ) -> None:
         self.name = name
         self.account = account
         self.channels = channels or []
         self.status_value = status
         self.list_error = list_error
+        self.posts_error = posts_error
         self.list_calls = 0
+        self.posts_calls: list[tuple[str, int]] = []
         self.transfer_calls: list[tuple[str, str, str | None]] = []
         self.create_calls: list[tuple[str, str, str]] = []
 
@@ -794,6 +800,30 @@ class FakeAccountService:
         if self.list_error is not None:
             raise self.list_error
         return self.channels
+
+    async def list_recent_posts(
+        self, channel_ref: str, *, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        self.posts_calls.append((channel_ref, limit))
+        if self.posts_error is not None:
+            raise self.posts_error
+        return [
+            {
+                "id": 1,
+                "message_ids": [1],
+                "date": 1767312000,
+                "views": 5,
+                "forwards": 0,
+                "edited": False,
+                "album": False,
+                "text_html": "hello",
+                "url": "https://t.me/channel/1",
+                "media": [],
+            }
+        ]
+
+    async def post_thumbnail(self, channel_ref: str, message_id: int) -> bytes:
+        return b"\xff\xd8\xff\xe0thumb"
 
     async def create_channel(
         self, title: str, about: str, kind: str
@@ -980,6 +1010,72 @@ async def test_manager_account_statuses_and_connect(tmp_path: Any) -> None:
         assert item["status"] == "authorized"
 
 
+async def test_manager_channel_posts_falls_back_to_admin(tmp_path: Any) -> None:
+    async with _open_manager(tmp_path) as manager:
+        acc1 = FakeAccountService(
+            "acc1", _account(1, "one"), [_channel(100, "C100")]
+        )
+        acc2 = FakeAccountService(
+            "acc2",
+            _account(2, "two"),
+            [_channel(100, "C100", creator=False)],
+        )
+        acc1.posts_error = ToolError("CHANNEL_PRIVATE", "无法访问", status=403)
+        manager._services["acc1"] = acc1
+        manager._services["acc2"] = acc2
+        await manager._store.upsert_account("acc1", _account(1, "one"))
+        await manager._store.upsert_account("acc2", _account(2, "two"))
+        await manager.sync_all()
+
+        result = await manager.channel_posts(100, limit=5)
+        assert result["channel"]["id"] == 100
+        assert result["posts"][0]["id"] == 1
+        assert acc1.posts_calls == [("100", 5)]
+        assert acc2.posts_calls == [("100", 5)]
+        thumb = await manager.channel_post_thumb(100, 1)
+        assert thumb.startswith(b"\xff\xd8\xff")
+
+
+async def test_manager_channel_posts_requires_active_account(
+    tmp_path: Any,
+) -> None:
+    async with _open_manager(tmp_path) as manager:
+        acc1 = FakeAccountService("acc1", _account(1, "one"), [_channel(100)])
+        manager._services["acc1"] = acc1
+        await manager._store.upsert_account("acc1", _account(1, "one"))
+        await manager.sync_all()
+        await manager.disconnect("acc1", delete_session=True, force=True)
+
+        with pytest.raises(ToolError) as error:
+            await manager.channel_posts(100)
+        assert error.value.code == "NO_CHANNEL_ACCOUNT"
+
+
+async def test_manager_channel_posts_surfaces_permission_error(
+    tmp_path: Any,
+) -> None:
+    async with _open_manager(tmp_path) as manager:
+        acc1 = FakeAccountService(
+            "acc1", _account(1, "one"), [_channel(100, "C100")]
+        )
+        acc2 = FakeAccountService(
+            "acc2",
+            _account(2, "two"),
+            [_channel(100, "C100", creator=False)],
+        )
+        acc1.posts_error = ToolError("CHANNEL_PRIVATE", "无法访问", status=403)
+        acc2.posts_error = ToolError("SESSION_EXPIRED", "过期", status=409)
+        manager._services["acc1"] = acc1
+        manager._services["acc2"] = acc2
+        await manager._store.upsert_account("acc1", _account(1, "one"))
+        await manager._store.upsert_account("acc2", _account(2, "two"))
+        await manager.sync_all()
+
+        with pytest.raises(ToolError) as error:
+            await manager.channel_posts(100)
+        assert error.value.code == "CHANNEL_PRIVATE"
+
+
 # ---- web ----------------------------------------------------------------
 
 
@@ -1116,6 +1212,51 @@ class FakeManager:
     async def channel_photo(self, channel_id: int) -> bytes:
         self.calls.append(("channel_photo", channel_id))
         return b"\xff\xd8\xff\xe0demo"
+
+    async def channel_posts(
+        self, channel_id: int, *, limit: int = 10
+    ) -> dict[str, Any]:
+        self.calls.append(("channel_posts", channel_id, limit))
+        return {
+            "channel": {
+                "id": channel_id,
+                "title": "Test Channel",
+                "username": "channel",
+                "kind": "channel",
+            },
+            "posts": [
+                {
+                    "id": 9012,
+                    "message_ids": [9012, 9013],
+                    "date": 1765350000,
+                    "views": 12345,
+                    "forwards": 12,
+                    "edited": False,
+                    "album": True,
+                    "text_html": "<strong>hi</strong>",
+                    "url": "https://t.me/channel/9012",
+                    "media": [
+                        {
+                            "kind": "photo",
+                            "message_id": 9012,
+                            "width": 1280,
+                            "height": 720,
+                            "duration": None,
+                            "mime_type": "image/jpeg",
+                            "file_name": None,
+                            "size": 184320,
+                            "has_thumb": True,
+                        }
+                    ],
+                }
+            ],
+        }
+
+    async def channel_post_thumb(
+        self, channel_id: int, message_id: int
+    ) -> bytes:
+        self.calls.append(("channel_post_thumb", channel_id, message_id))
+        return b"\xff\xd8\xff\xe0thumb"
 
     async def check_channel_username(
         self, channel_id: int, username: str
@@ -1802,6 +1943,36 @@ def test_web_channel_about_photo_and_username_check(tmp_path: Any) -> None:
         assert check.json()["data"]["available"] is True
 
 
+def test_web_channel_posts_and_thumbnail(tmp_path: Any) -> None:
+    manager = FakeManager()
+    app = create_app(
+        _settings(tmp_path),
+        manager=manager,
+        access_password="test-password",
+        enable_automation=False,
+    )
+    with TestClient(app) as client:
+        assert client.get("/api/channels/100/posts").status_code == 401
+        client.post("/api/auth/login", json={"password": "test-password"})
+
+        listed = client.get("/api/channels/100/posts?limit=5")
+        assert listed.status_code == 200
+        data = listed.json()["data"]
+        assert data["channel"]["id"] == 100
+        assert data["posts"][0]["id"] == 9012
+        assert data["posts"][0]["media"][0]["kind"] == "photo"
+        assert ("channel_posts", 100, 5) in manager.calls
+
+        assert client.get("/api/channels/100/posts?limit=0").status_code == 422
+        assert client.get("/api/channels/100/posts?limit=31").status_code == 422
+
+        thumb = client.get("/api/channels/100/posts/9012/thumb")
+        assert thumb.status_code == 200
+        assert thumb.headers["content-type"].startswith("image/jpeg")
+        assert thumb.headers["x-content-type-options"] == "nosniff"
+        assert ("channel_post_thumb", 100, 9012) in manager.calls
+
+
 async def test_channel_metadata_helpers(tmp_path: Any, monkeypatch: Any) -> None:
     client = _FakeSendClient()
     service = _send_service(tmp_path, monkeypatch, client)
@@ -1812,3 +1983,127 @@ async def test_channel_metadata_helpers(tmp_path: Any, monkeypatch: Any) -> None
     assert await service.channel_about(1001) == "频道简介"
     photo = await service.channel_photo(1001)
     assert photo.startswith(b"\xff\xd8\xff")
+
+
+# ---- recent posts -------------------------------------------------------
+
+
+def _post_message(
+    message_id: int,
+    *,
+    text: str = "",
+    media: Any = None,
+    grouped_id: int | None = None,
+    views: int | None = 7,
+    forwards: int | None = 1,
+    edit_date: datetime | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=message_id,
+        message=text,
+        entities=[],
+        media=media,
+        date=datetime(2026, 1, 2, tzinfo=UTC),
+        views=views,
+        forwards=forwards,
+        edit_date=edit_date,
+        grouped_id=grouped_id,
+        action=None,
+    )
+
+
+def _photo_media() -> MessageMediaPhoto:
+    photo = Photo(
+        id=1,
+        access_hash=2,
+        file_reference=b"",
+        date=None,
+        sizes=[PhotoSize(type="m", w=320, h=180, size=1000)],
+        dc_id=2,
+    )
+    return MessageMediaPhoto(photo=photo)
+
+
+class _FakePostsClient:
+    def __init__(
+        self, messages: list[Any], *, media: bytes = b"\xff\xd8\xff\xe0thumb"
+    ) -> None:
+        self.messages = messages
+        self.lookup = {int(item.id): item for item in messages}
+        self.media = media
+        self.downloads = 0
+        self.is_connected = lambda: True
+
+    def iter_messages(
+        self,
+        entity: Any,
+        limit: int | None = None,
+        wait_time: Any = None,
+    ) -> Any:
+        items = self.messages[: limit or len(self.messages)]
+
+        async def gen() -> Any:
+            for item in items:
+                yield item
+
+        return gen()
+
+    async def get_messages(self, entity: Any, ids: Any = None) -> Any:
+        return self.lookup.get(int(ids))
+
+    async def download_media(
+        self, message: Any, file: Any = None, thumb: Any = None
+    ) -> None:
+        self.downloads += 1
+        file.write(self.media)
+
+
+async def test_service_list_recent_posts_groups_albums(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    messages = [
+        _post_message(4, text="album caption", grouped_id=9),
+        _post_message(3, media=_photo_media(), grouped_id=9),
+        _post_message(2, text="single"),
+    ]
+    client = _FakePostsClient(messages)
+    service = _send_service(tmp_path, monkeypatch, client)
+
+    async def resolve(_: Any, ref: str) -> Any:
+        return SimpleNamespace(id=int(ref), title="Test", username="chan")
+
+    monkeypatch.setattr(service, "_resolve_channel", resolve)
+    built = await service.list_recent_posts("100", limit=2)
+    assert [post["id"] for post in built] == [3, 2]
+    assert built[0]["album"] is True
+    assert built[0]["message_ids"] == [3, 4]
+    assert built[0]["text_html"] == "album caption"
+    assert built[0]["url"] == "https://t.me/chan/3"
+    assert built[0]["media"][0]["kind"] == "photo"
+    assert built[1]["album"] is False
+
+
+async def test_service_post_thumbnail_cache_and_errors(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    messages = [_post_message(3, media=_photo_media()), _post_message(2)]
+    client = _FakePostsClient(messages)
+    service = _send_service(tmp_path, monkeypatch, client)
+
+    async def resolve(_: Any, ref: str) -> Any:
+        return SimpleNamespace(id=int(ref), title="Test", username="chan")
+
+    monkeypatch.setattr(service, "_resolve_channel", resolve)
+
+    first = await service.post_thumbnail("100", 3)
+    second = await service.post_thumbnail("100", 3)
+    assert first == second == b"\xff\xd8\xff\xe0thumb"
+    assert client.downloads == 1
+
+    with pytest.raises(ToolError) as missing:
+        await service.post_thumbnail("100", 999)
+    assert missing.value.code == "POST_NOT_FOUND"
+
+    with pytest.raises(ToolError) as no_thumb:
+        await service.post_thumbnail("100", 2)
+    assert no_thumb.value.code == "NO_THUMB"

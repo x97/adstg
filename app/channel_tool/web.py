@@ -47,6 +47,7 @@ from app.channel_tool.content_web import (
 from app.channel_tool.content_web import (
     router as content_router,
 )
+from app.channel_tool.posts import DEFAULT_POST_LIMIT, MAX_POST_LIMIT
 from app.channel_tool.service import (
     MAX_PHOTO_BYTES,
     ToolError,
@@ -1100,6 +1101,32 @@ def create_app(
         else:
             media_type = "image/jpeg"
         return Response(content=data, media_type=media_type)
+
+    @app.get("/api/channels/{channel_id}/posts")
+    async def channel_posts(
+        request: Request,
+        channel_id: int,
+        limit: Annotated[
+            int, Query(ge=1, le=MAX_POST_LIMIT)
+        ] = DEFAULT_POST_LIMIT,
+    ) -> dict[str, Any]:
+        data = await _call(
+            request.app.state.manager.channel_posts(channel_id, limit=limit)
+        )
+        return {"ok": True, "data": data}
+
+    @app.get("/api/channels/{channel_id}/posts/{message_id}/thumb")
+    async def channel_post_thumb(
+        request: Request, channel_id: int, message_id: int
+    ) -> Response:
+        data = await _call(
+            request.app.state.manager.channel_post_thumb(
+                channel_id, message_id
+            )
+        )
+        return Response(
+            content=data, media_type=_image_media_type(data) or "image/jpeg"
+        )
 
     @app.post("/api/channels/{channel_id}/check_username")
     async def check_channel_username(

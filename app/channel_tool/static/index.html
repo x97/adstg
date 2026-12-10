@@ -1596,6 +1596,23 @@
           <div id="transfer-result" class="result" hidden></div>
         </dialog>
 
+        <dialog id="posts-dialog" class="tg-dialog tg-dialog-wide tg-posts-dialog">
+          <div class="tg-dialog-head tg-posts-head">
+            <div class="tg-posts-head-main">
+              <span id="posts-avatar-fallback" class="tg-posts-avatar" aria-hidden="true">TG</span>
+              <div class="tg-posts-head-text">
+                <h3 id="posts-title">最近帖子</h3>
+                <p id="posts-subtitle" class="muted small-text"></p>
+              </div>
+            </div>
+            <div class="row end">
+              <button type="button" id="posts-refresh" class="ghost">刷新</button>
+              <button type="button" id="posts-close" class="ghost">关闭</button>
+            </div>
+          </div>
+          <div id="posts-body" class="tg-posts-body" aria-live="polite"></div>
+        </dialog>
+
         <dialog id="bot-transfer-dialog" class="tg-dialog">
           <div class="tg-dialog-head">
             <h3>转让机器人</h3>

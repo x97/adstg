@@ -39,6 +39,30 @@ from app.config import Settings
 
 logger = structlog.get_logger(__name__)
 
+_POSTS_READ_TIMEOUT = 40.0
+_THUMB_READ_TIMEOUT = 30.0
+_READ_PERMISSION_CODES = frozenset(
+    {
+        "CHANNEL_PRIVATE",
+        "CHANNEL_NOT_FOUND",
+        "NOT_A_CHANNEL",
+        "CHANNEL_INVALID",
+        "ADMIN_REQUIRED",
+    }
+)
+
+
+def _channel_read_error(errors: list[ToolError]) -> ToolError:
+    for error in errors:
+        if error.code in _READ_PERMISSION_CODES:
+            return error
+    if errors:
+        return errors[-1]
+    return ToolError(
+        "POSTS_UNAVAILABLE", "无法读取频道帖子，请稍后重试", status=502
+    )
+
+
 try:
     import fcntl
 except ImportError:  # pragma: no cover - non-POSIX
@@ -724,6 +748,66 @@ class AccountManager:
             raise ToolError("CHANNEL_NOT_FOUND", "频道不存在", status=404)
         _, service = await self._owner_service(channel)
         return await service.channel_photo(str(channel_id))
+
+    async def channel_posts(
+        self, channel_id: int, *, limit: int = 10
+    ) -> dict[str, Any]:
+        channel = await self._store.get_channel(channel_id)
+        if channel is None:
+            raise ToolError("CHANNEL_NOT_FOUND", "频道不存在", status=404)
+        candidates = await self.channel_sender_candidates(channel_id)
+        if not candidates:
+            raise ToolError(
+                "NO_CHANNEL_ACCOUNT",
+                "该频道没有在线的创建者或管理员账号，无法读取帖子",
+                status=409,
+            )
+        errors: list[ToolError] = []
+        for name in candidates:
+            try:
+                service = await self.ensure_authorized(name)
+                result = await asyncio.wait_for(
+                    service.list_recent_posts(str(channel_id), limit=limit),
+                    timeout=_POSTS_READ_TIMEOUT,
+                )
+                return {
+                    "channel": {
+                        "id": channel["id"],
+                        "title": channel["title"],
+                        "username": channel["username"],
+                        "kind": channel["kind"],
+                    },
+                    "posts": result,
+                }
+            except Exception as exc:
+                errors.append(translate_exception(exc))
+        raise _channel_read_error(errors)
+
+    async def channel_post_thumb(
+        self, channel_id: int, message_id: int
+    ) -> bytes:
+        candidates = await self.channel_sender_candidates(channel_id)
+        if not candidates:
+            raise ToolError(
+                "NO_CHANNEL_ACCOUNT",
+                "该频道没有在线的创建者或管理员账号，无法读取帖子",
+                status=409,
+            )
+        errors: list[ToolError] = []
+        for name in candidates:
+            try:
+                service = await self.ensure_authorized(name)
+                return await asyncio.wait_for(
+                    service.post_thumbnail(str(channel_id), message_id),
+                    timeout=_THUMB_READ_TIMEOUT,
+                )
+            except ToolError as exc:
+                if exc.code in {"POST_NOT_FOUND", "NO_THUMB"}:
+                    raise
+                errors.append(exc)
+            except Exception as exc:
+                errors.append(translate_exception(exc))
+        raise _channel_read_error(errors)
 
     async def public_profile(self, ref: str) -> dict[str, Any]:
         """Resolve a promoted public channel or bot from any connected account."""

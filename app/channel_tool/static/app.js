@@ -20,6 +20,8 @@ const state = {
   contentListLoaded: false,
   contentThemes: [],
   contentCampaign: null,
+  postsChannelId: null,
+  postsRequestSeq: 0,
   detailAboutChannelId: null,
   detailAbout: null,
   detailPhotoUrl: null,
@@ -681,10 +683,25 @@ function renderChannels() {
     contentShort.className = "mobile-label";
     contentShort.textContent = "定时";
     content.append(contentFull, contentShort);
+    const posts = document.createElement("button");
+    posts.type = "button";
+    posts.className = "ghost small";
+    posts.title = "查看最近帖子";
+    posts.setAttribute("aria-label", "查看最近帖子");
+    const postsFull = document.createElement("span");
+    postsFull.className = "desktop-label";
+    postsFull.textContent = "最近帖子";
+    const postsShort = document.createElement("span");
+    postsShort.className = "mobile-label";
+    postsShort.textContent = "帖子";
+    posts.append(postsFull, postsShort);
+    posts.addEventListener("click", () => {
+      openChannelPosts(channel);
+    });
     content.addEventListener("click", () => {
       openContentForChannel(channel.id);
     });
-    actionCell.append(detail, content);
+    actionCell.append(detail, posts, content);
 
     row.append(
       titleCell,
@@ -697,6 +714,273 @@ function renderChannels() {
     );
     body.append(row);
   }
+}
+
+// ---- recent posts -------------------------------------------------------
+
+const POSTS_LIMIT = 10;
+
+function openChannelPosts(channel) {
+  state.postsChannelId = channel.id;
+  state.postsRequestSeq += 1;
+  const title = channel.title || String(channel.id);
+  $("posts-title").textContent = title;
+  const initials = (title.trim()[0] || "T").toUpperCase();
+  $("posts-avatar-fallback").textContent = initials;
+  const parts = [
+    channel.username ? `@${channel.username}` : `ID ${channel.id}`,
+    `最近 ${POSTS_LIMIT} 条帖子`,
+    "只读",
+  ];
+  $("posts-subtitle").textContent = parts.join(" · ");
+  $("posts-body").replaceChildren();
+  const dialog = $("posts-dialog");
+  if (!dialog.open) dialog.showModal();
+  void loadChannelPosts(channel.id);
+}
+
+async function loadChannelPosts(channelId) {
+  const seq = ++state.postsRequestSeq;
+  const body = $("posts-body");
+  const refresh = $("posts-refresh");
+  body.replaceChildren(
+    makeEl("p", "tg-posts-status", "正在读取最近帖子…")
+  );
+  setBusyButton(refresh, true, "读取中…");
+  try {
+    const data = await api(
+      `/api/channels/${channelId}/posts?limit=${POSTS_LIMIT}`
+    );
+    if (seq !== state.postsRequestSeq || !$("posts-dialog").open) return;
+    renderChannelPosts(data.posts || []);
+  } catch (error) {
+    if (seq !== state.postsRequestSeq || !$("posts-dialog").open) return;
+    if (error.status === 401) return;
+    const wrap = document.createElement("div");
+    wrap.className = "tg-posts-error";
+    wrap.append(makeEl("p", "", error.message || "读取帖子失败"));
+    const retry = makeEl("button", "ghost small", "重试");
+    retry.type = "button";
+    retry.addEventListener("click", () => {
+      void loadChannelPosts(channelId);
+    });
+    wrap.append(retry);
+    body.replaceChildren(wrap);
+  } finally {
+    if (seq === state.postsRequestSeq) setBusyButton(refresh, false);
+  }
+}
+
+function renderChannelPosts(posts) {
+  const body = $("posts-body");
+  body.replaceChildren();
+  if (!posts.length) {
+    body.append(
+      makeEl("p", "tg-posts-empty", "这个频道还没有可读取的帖子。")
+    );
+    return;
+  }
+  for (const post of posts) body.append(renderPostCard(post));
+}
+
+function renderPostCard(post) {
+  const card = document.createElement("article");
+  card.className = "tg-post";
+  const bubble = document.createElement("div");
+  bubble.className = "tg-post-bubble";
+
+  const media = Array.isArray(post.media) ? post.media : [];
+  if (media.length) bubble.append(renderPostMedia(media, post.url));
+
+  if (post.text_html) {
+    const text = document.createElement("div");
+    text.className = "tg-post-text";
+    text.innerHTML = post.text_html;
+    hardenPostLinks(text);
+    bubble.append(text);
+  }
+
+  const meta = document.createElement("div");
+  meta.className = "tg-post-meta";
+  const date = fmtPostDate(post.date);
+  if (date) meta.append(makeEl("span", "", date));
+  if (post.views !== null && post.views !== undefined) {
+    meta.append(makeEl("span", "", `${fmtNumber(post.views)} 次浏览`));
+  }
+  if (post.forwards) {
+    meta.append(
+      makeEl("span", "", `${fmtNumber(post.forwards)} 次转发`)
+    );
+  }
+  if (post.edited) meta.append(makeEl("span", "tg-post-edit", "已编辑"));
+  if (isPostUrl(post.url)) {
+    const link = document.createElement("a");
+    link.className = "tg-post-open";
+    link.href = post.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "在 Telegram 打开";
+    meta.append(link);
+  }
+  bubble.append(meta);
+  card.append(bubble);
+  return card;
+}
+
+function renderPostMedia(media, postUrl) {
+  const container = document.createElement("div");
+  if (media.length === 1) {
+    container.className = "tg-post-media is-single";
+    container.append(renderMediaItem(media[0], postUrl, true));
+    return container;
+  }
+  const gridKinds = media.every(
+    (item) => item.kind === "photo" || item.kind === "video" || item.kind === "gif"
+  );
+  if (gridKinds) {
+    const countClass =
+      media.length === 2
+        ? "count-2"
+        : media.length === 3
+          ? "count-3"
+          : "count-many";
+    container.className = `tg-post-media tg-post-album ${countClass}`;
+    for (const item of media.slice(0, 10)) {
+      container.append(renderMediaItem(item, postUrl, false));
+    }
+    return container;
+  }
+  container.className = "tg-post-media tg-post-media-stack";
+  for (const item of media) {
+    container.append(renderMediaItem(item, postUrl, false));
+  }
+  return container;
+}
+
+function renderMediaItem(item, postUrl, single) {
+  const kind = item.kind || "document";
+  if (kind === "document") return renderDocumentRow(item);
+  const tile = document.createElement(postUrl ? "a" : "div");
+  tile.className = "tg-post-media-item";
+  if (kind === "sticker") tile.classList.add("is-sticker");
+  if (single) tile.classList.add("is-single");
+  if (postUrl) {
+    tile.href = postUrl;
+    tile.target = "_blank";
+    tile.rel = "noopener noreferrer";
+  }
+  if (item.has_thumb) {
+    const image = document.createElement("img");
+    image.loading = "lazy";
+    image.decoding = "async";
+    image.alt =
+      kind === "video" ? "视频" : kind === "sticker" ? "贴纸" : "图片";
+    image.src = postThumbUrl(
+      state.postsChannelId,
+      item.message_id
+    );
+    if (item.width) image.width = item.width;
+    if (item.height) image.height = item.height;
+    image.addEventListener("error", () => {
+      image.replaceWith(
+        makeEl("div", "tg-post-media-fallback", "缩略图不可用")
+      );
+    });
+    tile.append(image);
+  } else {
+    tile.append(makeEl("div", "tg-post-media-fallback", "无法预览"));
+  }
+  if (kind === "video" || kind === "gif") {
+    tile.append(
+      makeEl("span", "tg-post-play", kind === "gif" ? "GIF" : "▶")
+    );
+    if (item.duration) {
+      tile.append(
+        makeEl("span", "tg-post-duration", fmtDuration(item.duration))
+      );
+    }
+  }
+  return tile;
+}
+
+function renderDocumentRow(item) {
+  const row = document.createElement("div");
+  row.className = "tg-post-doc";
+  row.append(makeEl("span", "tg-post-doc-icon", "📎"));
+  const info = document.createElement("div");
+  info.className = "tg-post-doc-info";
+  info.append(
+    makeEl("div", "tg-post-doc-name", item.file_name || "文件")
+  );
+  const details = [item.mime_type, fmtBytes(item.size)]
+    .filter(Boolean)
+    .join(" · ");
+  if (details) {
+    info.append(makeEl("div", "tg-post-doc-meta muted", details));
+  }
+  row.append(info);
+  return row;
+}
+
+function hardenPostLinks(container) {
+  for (const link of container.querySelectorAll("a")) {
+    const href = link.getAttribute("href") || "";
+    if (!/^(https?:|tg:|mailto:)/i.test(href)) {
+      link.removeAttribute("href");
+      continue;
+    }
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
+}
+
+function isPostUrl(url) {
+  return typeof url === "string" && /^https:\/\/t\.me\//.test(url);
+}
+
+function postThumbUrl(channelId, messageId) {
+  return `/api/channels/${channelId}/posts/${messageId}/thumb`;
+}
+
+function fmtPostDate(value) {
+  if (!value) return "";
+  const date = new Date(Number(value) * 1000);
+  if (Number.isNaN(date.getTime())) return "";
+  const options = {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  };
+  if (date.getFullYear() !== new Date().getFullYear()) {
+    options.year = "numeric";
+  }
+  return date.toLocaleString("zh-CN", options);
+}
+
+function fmtDuration(value) {
+  const total = Math.max(0, Math.round(Number(value) || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const pad = (number) => String(number).padStart(2, "0");
+  return hours
+    ? `${hours}:${pad(minutes)}:${pad(seconds)}`
+    : `${minutes}:${pad(seconds)}`;
+}
+
+function fmtBytes(value) {
+  const size = Number(value) || 0;
+  if (!size) return "";
+  const units = ["B", "KB", "MB", "GB"];
+  let index = 0;
+  let current = size;
+  while (current >= 1024 && index < units.length - 1) {
+    current /= 1024;
+    index += 1;
+  }
+  return `${current.toFixed(index ? 1 : 0)} ${units[index]}`;
 }
 
 async function syncChannels(silent = false) {
@@ -2907,6 +3191,16 @@ $("transfer-dialog-close").addEventListener("click", closeTransferDialog);
 $("transfer-cancel").addEventListener("click", closeTransferDialog);
 
 $("transfer-form").addEventListener("submit", submitTransfer);
+
+$("posts-close").addEventListener("click", () => $("posts-dialog").close());
+$("posts-refresh").addEventListener("click", () => {
+  if (state.postsChannelId) void loadChannelPosts(state.postsChannelId);
+});
+$("posts-dialog").addEventListener("close", () => {
+  state.postsRequestSeq += 1;
+  state.postsChannelId = null;
+  setBusyButton($("posts-refresh"), false);
+});
 
 // ---- managed bots -------------------------------------------------------
 
