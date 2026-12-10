@@ -277,6 +277,16 @@ def test_telegram_login_web_callback_and_password_switch(tmp_path: Any) -> None:
             assert disabled.status_code == 403
             assert disabled.json()["error"]["code"] == "PASSWORD_LOGIN_DISABLED"
 
+            root = client.get("/", follow_redirects=False)
+            assert root.status_code == 303
+            assert root.headers["location"] == "/login"
+            login_page = client.get("/login")
+            assert login_page.status_code == 200
+            assert "使用 Telegram 登录" in login_page.text
+            passwd_page = client.get("/passwd_login", follow_redirects=False)
+            assert passwd_page.status_code == 303
+            assert passwd_page.headers["location"] == "/login"
+
             page = client.get("/api/auth/telegram/callback")
             assert page.status_code == 200
             assert "telegram-callback.js" in page.text
@@ -306,6 +316,7 @@ def test_telegram_login_web_callback_and_password_switch(tmp_path: Any) -> None:
             assert client.get("/api/auth/status").json()["data"][
                 "authenticated"
             ] is True
+            assert client.get("/").status_code == 200
     finally:
         asyncio.run(store.close())
 
@@ -322,6 +333,9 @@ def test_password_login_can_be_kept_as_escape_hatch(tmp_path: Any) -> None:
             status = client.get("/api/auth/status").json()["data"]
             assert status["telegram_login"]["active"] is True
             assert status["password_login"] is True
+            page = client.get("/passwd_login")
+            assert page.status_code == 200
+            assert "访问密码" in page.text
             response = client.post(
                 "/api/auth/login", json={"password": "test-password"}
             )

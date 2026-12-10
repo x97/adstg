@@ -191,6 +191,8 @@ managed in adstg:
    allowed user IDs (comma or space separated) and save. The token is verified
    with `getMe` before it is stored.
 6. Log out and confirm the Telegram button authorizes and returns to the app.
+   The default login page is Telegram authorization; the password form lives
+   at `https://<domain>/passwd_login` and is not linked from the main page.
 
 The bot token is encrypted in SQLite and never sent to Telegram’s OAuth page.
 As soon as both a token and allowed user IDs are configured, password login is

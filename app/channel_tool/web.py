@@ -78,13 +78,34 @@ _TELEGRAM_CALLBACK_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Telegram 登录 · adstg</title>
+<meta name="robots" content="noindex">
+<title>正在登录 · adstg</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="stylesheet" href="/login.css">
 </head>
-<body>
-<main>
-<h1>adstg</h1>
-<p id="telegram-callback-status">正在完成 Telegram 登录…</p>
-<noscript>需要启用 JavaScript 才能完成 Telegram 登录。</noscript>
+<body class="auth-body">
+<div class="auth-bg" aria-hidden="true">
+  <span class="glow-a"></span>
+  <span class="glow-b"></span>
+  <span class="glow-c"></span>
+</div>
+<main class="auth-card">
+  <div class="auth-brand">
+    <img src="/logo.png" alt="">
+    <div>
+      <strong>adstg</strong>
+      <span>Telegram 增长工作台</span>
+    </div>
+  </div>
+  <div class="auth-loader">
+    <span class="ring outer"></span>
+    <span class="ring"></span>
+    <img src="/logo.png" alt="">
+  </div>
+  <h1>正在完成登录</h1>
+  <p class="auth-sub">正在验证 Telegram 授权，请稍候…</p>
+  <div class="auth-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+  <noscript><p class="auth-error">需要启用 JavaScript 才能完成 Telegram 登录。</p></noscript>
 </main>
 <script src="/telegram-callback.js"></script>
 </body>
@@ -672,9 +693,34 @@ def create_app(
         )
 
     @app.get("/", include_in_schema=False)
-    async def index() -> Response:
+    async def index(request: Request) -> Response:
+        if not _is_authenticated(request):
+            return RedirectResponse("/login", status_code=303)
         return FileResponse(
             _STATIC_DIR / "index.html",
+            media_type="text/html; charset=utf-8",
+        )
+
+    @app.get("/login", include_in_schema=False)
+    async def login_page(request: Request) -> Response:
+        if _is_authenticated(request):
+            return RedirectResponse("/", status_code=303)
+        config = await request.app.state.telegram_login.config()
+        if not config["active"]:
+            return RedirectResponse("/passwd_login", status_code=303)
+        return FileResponse(
+            _STATIC_DIR / "login.html",
+            media_type="text/html; charset=utf-8",
+        )
+
+    @app.get("/passwd_login", include_in_schema=False)
+    async def password_login_page(request: Request) -> Response:
+        if _is_authenticated(request):
+            return RedirectResponse("/", status_code=303)
+        if not await password_login_enabled(request):
+            return RedirectResponse("/login", status_code=303)
+        return FileResponse(
+            _STATIC_DIR / "passwd_login.html",
             media_type="text/html; charset=utf-8",
         )
 
@@ -682,6 +728,20 @@ def create_app(
     async def app_js() -> Response:
         return FileResponse(
             _STATIC_DIR / "app.js",
+            media_type="application/javascript; charset=utf-8",
+        )
+
+    @app.get("/login.css", include_in_schema=False)
+    async def login_css() -> Response:
+        return FileResponse(
+            _STATIC_DIR / "login.css",
+            media_type="text/css; charset=utf-8",
+        )
+
+    @app.get("/login.js", include_in_schema=False)
+    async def login_js() -> Response:
+        return FileResponse(
+            _STATIC_DIR / "login.js",
             media_type="application/javascript; charset=utf-8",
         )
 
@@ -767,7 +827,7 @@ def create_app(
             url = await request.app.state.telegram_login.start_url(request)
         except ToolError as exc:
             return RedirectResponse(
-                f"/?telegram_error={exc.code}", status_code=303
+                f"/login?telegram_error={exc.code}", status_code=303
             )
         return RedirectResponse(url, status_code=303)
 
@@ -784,7 +844,7 @@ def create_app(
             user = await request.app.state.telegram_login.verify(query)
         except ToolError as exc:
             return RedirectResponse(
-                f"/?telegram_error={exc.code}", status_code=303
+                f"/login?telegram_error={exc.code}", status_code=303
             )
         response = RedirectResponse("/", status_code=303)
         _set_auth_cookie(request, response)

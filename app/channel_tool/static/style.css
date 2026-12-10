@@ -3418,3 +3418,115 @@ tbody tr:hover {
   margin-top: 8px;
   overflow-wrap: anywhere;
 }
+
+/* ---- mobile top bar / collapsible menu --------------------------------- */
+
+.mobile-bar {
+  display: none;
+}
+
+.mobile-menu-backdrop {
+  display: none;
+}
+
+.mobile-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mobile-brand img {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+
+.mobile-brand strong {
+  font-size: 18px;
+  letter-spacing: -0.03em;
+}
+
+.mobile-menu-toggle {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  margin-left: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.mobile-menu-toggle .ui-icon {
+  width: 21px;
+  height: 21px;
+}
+
+@media (max-width: 900px) {
+  .app-shell {
+    display: block;
+  }
+
+  .mobile-bar {
+    position: sticky;
+    top: 0;
+    z-index: 80;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+    padding: 9px 12px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--panel) 92%, transparent);
+    box-shadow: 0 8px 24px rgba(16, 24, 40, 0.08);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+
+  .app-shell > .sidebar {
+    position: fixed;
+    top: 70px;
+    left: 10px;
+    right: 10px;
+    z-index: 90;
+    max-height: calc(100vh - 84px);
+    overflow-y: auto;
+    margin: 0;
+    opacity: 0;
+    transform: translateY(-10px) scale(0.985);
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+
+  .app-shell > .sidebar.open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+
+  .mobile-menu-backdrop:not([hidden]) {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: block;
+    background: rgba(8, 13, 22, 0.46);
+    backdrop-filter: blur(2px);
+  }
+
+  body.mobile-menu-open {
+    overflow: hidden;
+  }
+}
+
+@media (max-width: 480px) {
+  .mobile-bar {
+    padding: 8px 10px;
+  }
+
+  .mobile-brand strong {
+    font-size: 17px;
+  }
+}

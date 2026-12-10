@@ -113,10 +113,10 @@ sudo bash /opt/adstg-src/deploy/deploy-server.sh
 3. 左侧进入「授权登录」，直接粘贴 Bot Token，填写允许登录的 Telegram
    用户 ID（可用 `@userinfobot` 查询），保存。
 
-未配置 Token 或允许用户 ID 时 Telegram 按钮不会显示，密码登录可用。
-一旦两者都配置，登录页只显示 Telegram 授权登录，密码登录自动关闭；
-列表外的用户即使完成 Telegram 授权也会被拒绝。需要恢复密码登录时，在
-「授权登录」清除 Token，或临时设置 `CHANNEL_TOOL_PASSWORD_LOGIN_ALWAYS=true`。
+未配置 Token 或允许用户 ID 时，`/login` 会跳转到密码登录页。
+配置完成后，访问首页默认显示 Telegram 授权登录；密码登录只保留在
+`/passwd_login`，不会出现在默认登录页。列表外的用户即使完成 Telegram
+授权也会被拒绝。
 
 ## 克隆机器人
 
@@ -163,3 +163,6 @@ pytest -q
 
 - `GET /healthz`：进程存活，无需登录
 - `GET /readyz`：SQLite、数据目录与 PostgreSQL 均可用；否则返回 503
+- `/`：已登录进入工作台，未登录跳转 `/login`
+- `/login`：默认 Telegram 授权登录
+- `/passwd_login`：网页密码登录

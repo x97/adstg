@@ -1,7 +1,8 @@
 (() => {
   const fail = (code) => {
     location.replace(
-      "/?telegram_error=" + encodeURIComponent(code || "TELEGRAM_LOGIN_INVALID")
+      "/login?telegram_error=" +
+        encodeURIComponent(code || "TELEGRAM_LOGIN_INVALID")
     );
   };
 

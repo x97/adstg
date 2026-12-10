@@ -31,6 +31,8 @@ DEPLOY_REVISION="${DEPLOY_REVISION:-main}"
 CERT_EMAIL="${CERT_EMAIL:-}"
 SKIP_NGINX="${SKIP_NGINX:-0}"
 REQUIRE_TLS="${REQUIRE_TLS:-0}"
+APEX_ENABLED="${APEX_ENABLED:-0}"
+PASSWORD_LOGIN_ALWAYS="${PASSWORD_LOGIN_ALWAYS:-true}"
 ENV_FILE="$APP_DIR/.env"
 CREDENTIALS_FILE="/root/adstg-credentials.txt"
 NGINX_SITE="/etc/nginx/sites-available/adstg"
@@ -121,7 +123,7 @@ CHANNEL_TOOL_HOST=127.0.0.1
 CHANNEL_TOOL_PORT=$PORT
 CHANNEL_TOOL_PASSWORD=$WEB_PASSWORD
 CHANNEL_TOOL_PUBLIC_URL=https://$DOMAIN
-CHANNEL_TOOL_PASSWORD_LOGIN_ALWAYS=false
+CHANNEL_TOOL_PASSWORD_LOGIN_ALWAYS=$PASSWORD_LOGIN_ALWAYS
 CHANNEL_TOOL_SESSION_DIR=$APP_DIR/data/channel_tool
 CHANNEL_TOOL_DB_PATH=$APP_DIR/data/channel_tool/channel_tool.db
 CHANNEL_TOOL_AUTH_TTL_HOURS=12
@@ -340,7 +342,12 @@ if [[ "$SKIP_NGINX" != "1" ]]; then
 
     eligible=()
     missing=()
-    for name in "$DOMAIN" "$ALT_DOMAIN"; do
+    candidates=("$ALT_DOMAIN")
+    if [[ "$APEX_ENABLED" == "1" ]]; then
+        candidates=("$DOMAIN" "$ALT_DOMAIN")
+    fi
+    for name in "${candidates[@]}"; do
+        [[ -n "$name" ]] || continue
         if resolves_here "$name"; then
             eligible+=("$name")
             cert_has_domain "$name" || missing+=("$name")
@@ -369,9 +376,9 @@ if [[ "$SKIP_NGINX" != "1" ]]; then
                 warn "certbot failed; the site remains on HTTP"
             fi
         else
-            msg="DNS for $DOMAIN and $ALT_DOMAIN does not point to $server_ip"
+            msg="DNS for ${candidates[*]} does not point to $server_ip"
             warn "$msg"
-            warn "add an A record: $DOMAIN -> $server_ip (a wildcard '*.$DOMAIN' does NOT cover the apex)"
+            warn "add an A record for the login domain, then rerun this script"
             if [[ "$REQUIRE_TLS" == "1" ]]; then
                 die "$msg"
             fi
@@ -382,7 +389,8 @@ if [[ "$SKIP_NGINX" != "1" ]]; then
         systemctl reload nginx
     fi
 
-    if [[ -f "$CERT_DIR/fullchain.pem" ]] && ! cert_has_domain "$DOMAIN"; then
+    if [[ "$APEX_ENABLED" == "1" && -f "$CERT_DIR/fullchain.pem" ]] \
+        && ! cert_has_domain "$DOMAIN"; then
         log "apex certificate pending DNS; installing the automatic cert watcher"
         install -m 0755 "$APP_DIR/deploy/ensure-cert.sh" /usr/local/sbin/adstg-ensure-cert
         install -m 0644 "$APP_DIR/deploy/systemd/adstg-cert-watch.service" /etc/systemd/system/
@@ -398,10 +406,10 @@ log "app:       http://127.0.0.1:$PORT"
 log "domain:    https://$DOMAIN"
 log "health:    $(curl -fsS "http://127.0.0.1:$PORT/readyz")"
 if [[ -f "$CERT_DIR/fullchain.pem" ]]; then
-    if openssl x509 -in "$CERT_DIR/cert.pem" -noout -text 2>/dev/null | grep -q "DNS:$DOMAIN"; then
-        log "TLS:       enabled for https://$DOMAIN"
+    if openssl x509 -in "$CERT_DIR/cert.pem" -noout -text 2>/dev/null | grep -q "DNS:$ALT_DOMAIN"; then
+        log "TLS:       enabled for https://$ALT_DOMAIN"
     else
-        log "TLS:       enabled, but $DOMAIN still needs an apex A record"
+        log "TLS:       enabled (certificate lineage $DOMAIN)"
     fi
 else
     log "TLS:       pending DNS/certificate (HTTP is active)"

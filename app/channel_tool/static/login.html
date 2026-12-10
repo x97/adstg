@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>登录 · adstg</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/login.css">
+</head>
+<body class="auth-body">
+  <div class="auth-bg" aria-hidden="true">
+    <span class="glow-a"></span>
+    <span class="glow-b"></span>
+    <span class="glow-c"></span>
+  </div>
+
+  <main class="auth-card">
+    <div class="auth-brand">
+      <img src="/logo.png" alt="">
+      <div>
+        <strong>adstg</strong>
+        <span>Telegram 增长工作台</span>
+      </div>
+    </div>
+
+    <div class="auth-orb">
+      <img src="/logo.png" alt="">
+    </div>
+
+    <h1>使用 Telegram 继续</h1>
+    <p class="auth-sub">授权后直接进入工作台，无需输入密码。</p>
+
+    <a class="tg-login" href="/api/auth/telegram/start">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M21.94 3.2 2.6 10.66c-1.05.4-1.02 1.87.04 2.23l4.85 1.64 1.87 5.82c.28.87 1.4 1.08 1.97.37l2.67-3.34 4.78 3.5c.75.55 1.82.14 2-.77l3.1-15.4c.18-.9-.7-1.67-1.94-1.5Zm-4.2 4.02-7.36 7.02-.3 3.1-1.37-4.27 9.03-5.85Z"/>
+      </svg>
+      使用 Telegram 登录
+    </a>
+
+    <a class="auth-alt" href="/passwd_login">使用网页密码登录</a>
+
+    <p id="auth-error" class="auth-error" hidden></p>
+    <p class="auth-foot">仅允许已授权的 Telegram 账号访问</p>
+  </main>
+
+  <script src="/login.js"></script>
+</body>
+</html>

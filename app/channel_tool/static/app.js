@@ -148,7 +148,7 @@ async function api(path, options = {}) {
     payload = null;
   }
   if (response.status === 401) {
-    showGate();
+    window.location.replace("/login");
   }
   if (!payload || payload.ok !== true) {
     const error = new Error(
@@ -185,17 +185,6 @@ function setBusyButton(button, busy, busyText) {
     button.textContent = button.dataset.label || button.textContent;
     button.disabled = false;
   }
-}
-
-function showGate() {
-  $("gate").hidden = false;
-  $("app").hidden = true;
-  void refreshTelegramLogin();
-}
-
-function showApp() {
-  $("gate").hidden = true;
-  $("app").hidden = false;
 }
 
 function showView(name, load = true) {
@@ -1881,28 +1870,6 @@ async function sendNow() {
   }
 }
 
-function applyAuthGate(auth) {
-  const config = auth.telegram_login || {};
-  const passwordLogin = auth.password_login !== false;
-  const wrap = $("telegram-login-wrap");
-  if (!wrap) return;
-  wrap.hidden = !config.active;
-  $("password-login-wrap").hidden = !passwordLogin;
-  $("gate-divider").hidden = !(config.active && passwordLogin);
-  if (config.active) {
-    $("telegram-login-link").href = "/api/auth/telegram/start";
-  }
-}
-
-async function refreshTelegramLogin() {
-  try {
-    const auth = await api("/api/auth/status");
-    applyAuthGate(auth);
-  } catch (error) {
-    applyAuthGate({});
-  }
-}
-
 async function loadTelegramLoginConfig() {
   try {
     const data = await api("/api/auth/telegram/config");
@@ -2007,13 +1974,6 @@ async function clearTelegramLoginToken() {
 
 async function boot() {
   try {
-    const auth = await api("/api/auth/status");
-    applyAuthGate(auth);
-    if (!auth.authenticated) {
-      showGate();
-      return;
-    }
-    showApp();
     await loadAccounts();
     await loadChannels(true);
     state.viewLoaded.channels = true;
@@ -2025,41 +1985,11 @@ async function boot() {
       await syncChannels(true);
     }
   } catch (error) {
-    showGate();
     if (error.status !== 401) toast(error.message, "error");
   }
 }
 
 // ---- auth ---------------------------------------------------------------
-
-$("gate-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  withBusy(form, true);
-  try {
-    await api("/api/auth/login", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ password: $("gate-password").value }),
-    });
-    $("gate-password").value = "";
-    showApp();
-    await loadAccounts();
-    await loadChannels(true);
-    state.viewLoaded.channels = true;
-    if (
-      state.accounts.some((account) => account.status === "authorized") &&
-      state.channels.length === 0
-    ) {
-      state.bootSynced = true;
-      await syncChannels(true);
-    }
-  } catch (error) {
-    toast(error.message, "error");
-  } finally {
-    withBusy(form, false);
-  }
-});
 
 $("logout-web").addEventListener("click", async () => {
   try {
@@ -2067,13 +1997,41 @@ $("logout-web").addEventListener("click", async () => {
   } catch (error) {
     // The cookie is cleared locally even if the server call fails.
   }
-  showGate();
+  window.location.replace("/login");
+});
+
+// ---- mobile menu --------------------------------------------------------
+
+const mobileMenuToggle = $("mobile-menu-toggle");
+const mobileSidebar = $("sidebar");
+const mobileMenuBackdrop = $("mobile-menu-backdrop");
+
+function setMobileMenu(open) {
+  mobileSidebar.classList.toggle("open", open);
+  mobileMenuBackdrop.hidden = !open;
+  mobileMenuToggle.setAttribute("aria-expanded", open ? "true" : "false");
+  mobileMenuToggle.setAttribute("aria-label", open ? "关闭菜单" : "打开菜单");
+  document.body.classList.toggle("mobile-menu-open", open);
+}
+
+mobileMenuToggle.addEventListener("click", () => {
+  setMobileMenu(!mobileSidebar.classList.contains("open"));
+});
+mobileMenuBackdrop.addEventListener("click", () => setMobileMenu(false));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") setMobileMenu(false);
+});
+window.addEventListener("resize", () => {
+  if (window.innerWidth > 900) setMobileMenu(false);
 });
 
 // ---- tabs / navigation --------------------------------------------------
 
 for (const link of document.querySelectorAll(".side-link")) {
-  link.addEventListener("click", () => showView(link.dataset.view));
+  link.addEventListener("click", () => {
+    showView(link.dataset.view);
+    setMobileMenu(false);
+  });
 }
 $("go-create").addEventListener("click", () => {
   loadAccounts()
@@ -7186,16 +7144,4 @@ function setupDialogInteractions() {
 }
 
 setupDialogInteractions();
-const telegramError = new URLSearchParams(window.location.search).get(
-  "telegram_error"
-);
-if (telegramError) {
-  const messages = {
-    TELEGRAM_LOGIN_NOT_CONFIGURED: "尚未配置 Telegram 登录机器人",
-    TELEGRAM_LOGIN_INVALID: "Telegram 登录校验失败，请重试",
-    TELEGRAM_LOGIN_EXPIRED: "Telegram 登录已过期，请重试",
-    TELEGRAM_LOGIN_FORBIDDEN: "该 Telegram 用户未被允许登录",
-  };
-  toast(messages[telegramError] || "Telegram 登录失败", "error");
-}
 void boot();

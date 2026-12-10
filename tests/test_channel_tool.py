@@ -1259,7 +1259,15 @@ def _web_client(tmp_path: Any) -> TestClient:
 
 def test_web_auth_and_accounts(tmp_path: Any) -> None:
     with _web_client(tmp_path) as client:
-        assert client.get("/").status_code == 200
+        root = client.get("/", follow_redirects=False)
+        assert root.status_code == 303
+        assert root.headers["location"] == "/login"
+        login_page = client.get("/login")
+        assert login_page.status_code == 200
+        assert "网页密码登录" in login_page.text
+        assert client.get("/passwd_login").status_code == 200
+        assert client.get("/login.css").status_code == 200
+        assert client.get("/login.js").status_code == 200
         assert client.get("/app.js").status_code == 200
         assert client.get("/style.css").status_code == 200
         assert client.get("/api/accounts").status_code == 401
@@ -1270,6 +1278,7 @@ def test_web_auth_and_accounts(tmp_path: Any) -> None:
             "/api/auth/login", json={"password": "test-password"}
         ).status_code == 200
         assert client.get("/api/accounts").status_code == 200
+        assert client.get("/").status_code == 200
         assert client.post("/api/auth/logout").status_code == 200
         assert client.get("/api/accounts").status_code == 401
 
@@ -1417,7 +1426,7 @@ def test_web_channels_and_accounts_flow(tmp_path: Any) -> None:
 
 def test_web_security_headers(tmp_path: Any) -> None:
     with _web_client(tmp_path) as client:
-        response = client.get("/")
+        response = client.get("/passwd_login")
         assert response.headers["x-frame-options"] == "DENY"
         assert "default-src 'self'" in response.headers["content-security-policy"]
         assert "img-src 'self' data: blob:" in response.headers["content-security-policy"]

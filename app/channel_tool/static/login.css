@@ -1,0 +1,453 @@
+:root {
+  color-scheme: light;
+  --auth-bg: #eef5fb;
+  --auth-surface: rgba(255, 255, 255, 0.9);
+  --auth-text: #101828;
+  --auth-muted: #667085;
+  --auth-line: rgba(16, 24, 40, 0.1);
+  --auth-accent: #229ed9;
+  --auth-accent-deep: #1679a8;
+  --auth-danger: #b42318;
+  --auth-shadow: 0 30px 90px rgba(16, 24, 40, 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --auth-bg: #080d16;
+    --auth-surface: rgba(18, 26, 42, 0.88);
+    --auth-text: #f2f4f7;
+    --auth-muted: #98a2b3;
+    --auth-line: rgba(255, 255, 255, 0.1);
+    --auth-shadow: 0 30px 90px rgba(0, 0, 0, 0.45);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+body.auth-body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 28px 18px;
+  overflow-x: hidden;
+  color: var(--auth-text);
+  background:
+    radial-gradient(1200px 700px at 10% -10%, rgba(34, 158, 217, 0.16), transparent 60%),
+    radial-gradient(900px 600px at 100% 110%, rgba(90, 200, 250, 0.14), transparent 55%),
+    var(--auth-bg);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+.auth-bg {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.auth-bg span {
+  position: absolute;
+  width: 340px;
+  height: 340px;
+  border-radius: 50%;
+  filter: blur(70px);
+  opacity: 0.45;
+  animation: auth-float 16s ease-in-out infinite alternate;
+}
+
+.auth-bg .glow-a {
+  top: -120px;
+  left: -80px;
+  background: #45b6e8;
+}
+
+.auth-bg .glow-b {
+  right: -100px;
+  bottom: -140px;
+  background: #7dd3fc;
+  animation-delay: -5s;
+}
+
+.auth-bg .glow-c {
+  top: 35%;
+  right: 18%;
+  width: 220px;
+  height: 220px;
+  background: #a5b4fc;
+  opacity: 0.3;
+  animation-delay: -9s;
+}
+
+.auth-card {
+  position: relative;
+  z-index: 1;
+  width: min(440px, 100%);
+  padding: 34px 30px 26px;
+  border: 1px solid var(--auth-line);
+  border-radius: 26px;
+  background: var(--auth-surface);
+  box-shadow: var(--auth-shadow);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  text-align: center;
+  animation: auth-in 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--auth-text);
+}
+
+.auth-brand img {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  box-shadow: 0 6px 16px rgba(34, 158, 217, 0.25);
+}
+
+.auth-brand div {
+  display: grid;
+  gap: 1px;
+  text-align: left;
+}
+
+.auth-brand strong {
+  font-size: 18px;
+  letter-spacing: -0.03em;
+}
+
+.auth-brand span {
+  font-size: 10.5px;
+  color: var(--auth-muted);
+}
+
+.auth-orb {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  margin: 26px auto 18px;
+  display: grid;
+  place-items: center;
+}
+
+.auth-orb::before,
+.auth-orb::after {
+  position: absolute;
+  border-radius: 50%;
+  content: "";
+}
+
+.auth-orb::before {
+  inset: 0;
+  border: 1px solid rgba(34, 158, 217, 0.22);
+  animation: auth-orbit 9s linear infinite;
+}
+
+.auth-orb::after {
+  inset: 13px;
+  border: 1px dashed rgba(34, 158, 217, 0.35);
+  animation: auth-orbit 14s linear infinite reverse;
+}
+
+.auth-orb img {
+  width: 58px;
+  height: 58px;
+  border-radius: 17px;
+  box-shadow: 0 14px 34px rgba(34, 158, 217, 0.3);
+  animation: auth-pulse 2.8s ease-in-out infinite;
+}
+
+.auth-card h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+}
+
+.auth-sub {
+  margin: 9px auto 0;
+  max-width: 310px;
+  color: var(--auth-muted);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.tg-login {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 24px;
+  padding: 13px 16px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #35b4ee, #229ed9 55%, #1b8fc5);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 650;
+  text-decoration: none;
+  box-shadow: 0 12px 28px rgba(34, 158, 217, 0.32);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease;
+}
+
+.tg-login:hover {
+  transform: translateY(-1px);
+  filter: saturate(1.06);
+  box-shadow: 0 16px 34px rgba(34, 158, 217, 0.4);
+}
+
+.tg-login:active {
+  transform: translateY(0);
+}
+
+.tg-login svg {
+  width: 21px;
+  height: 21px;
+  fill: currentColor;
+}
+
+.auth-alt {
+  display: inline-block;
+  margin-top: 19px;
+  color: var(--auth-muted);
+  font-size: 12.5px;
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+
+.auth-alt:hover {
+  color: var(--auth-accent);
+  border-color: currentColor;
+}
+
+.auth-error {
+  margin: 16px 0 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(180, 35, 24, 0.16);
+  border-radius: 11px;
+  background: rgba(180, 35, 24, 0.07);
+  color: var(--auth-danger);
+  font-size: 12.5px;
+  line-height: 1.55;
+  text-align: left;
+}
+
+.auth-form {
+  display: grid;
+  gap: 14px;
+  margin-top: 24px;
+  text-align: left;
+}
+
+.auth-form label {
+  display: grid;
+  gap: 7px;
+  color: var(--auth-muted);
+  font-size: 12px;
+}
+
+.auth-form input {
+  width: 100%;
+  padding: 12px 13px;
+  border: 1px solid var(--auth-line);
+  border-radius: 11px;
+  outline: none;
+  background: rgba(255, 255, 255, 0.55);
+  color: var(--auth-text);
+  font-size: 15px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+@media (prefers-color-scheme: dark) {
+  .auth-form input {
+    background: rgba(255, 255, 255, 0.05);
+  }
+}
+
+.auth-form input:focus {
+  border-color: var(--auth-accent);
+  box-shadow: 0 0 0 3px rgba(34, 158, 217, 0.14);
+}
+
+.auth-form button {
+  padding: 13px 16px;
+  border: 0;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #35b4ee, #229ed9 55%, #1b8fc5);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 650;
+  cursor: pointer;
+  box-shadow: 0 12px 28px rgba(34, 158, 217, 0.28);
+  transition: transform 0.18s ease, filter 0.18s ease, opacity 0.18s ease;
+}
+
+.auth-form button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: saturate(1.06);
+}
+
+.auth-form button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.auth-loader {
+  position: relative;
+  width: 104px;
+  height: 104px;
+  margin: 28px auto 22px;
+  display: grid;
+  place-items: center;
+}
+
+.auth-loader .ring {
+  position: absolute;
+  inset: 0;
+  border: 3px solid rgba(34, 158, 217, 0.14);
+  border-top-color: var(--auth-accent);
+  border-radius: 50%;
+  animation: auth-spin 0.95s linear infinite;
+}
+
+.auth-loader .ring.outer {
+  inset: -9px;
+  border-width: 1px;
+  border-color: rgba(34, 158, 217, 0.12);
+  border-top-color: rgba(34, 158, 217, 0.55);
+  animation-duration: 1.8s;
+  animation-direction: reverse;
+}
+
+.auth-loader img {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  box-shadow: 0 12px 30px rgba(34, 158, 217, 0.26);
+  animation: auth-pulse 2.4s ease-in-out infinite;
+}
+
+.auth-dots {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 18px;
+}
+
+.auth-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--auth-accent);
+  opacity: 0.3;
+  animation: auth-dot 1.2s ease-in-out infinite;
+}
+
+.auth-dots i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.auth-dots i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+.auth-foot {
+  margin: 22px 0 0;
+  color: var(--auth-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+@keyframes auth-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes auth-float {
+  from {
+    transform: translate3d(-14px, -8px, 0) scale(1);
+  }
+  to {
+    transform: translate3d(18px, 14px, 0) scale(1.08);
+  }
+}
+
+@keyframes auth-orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes auth-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.045);
+  }
+}
+
+@keyframes auth-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes auth-dot {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+@media (max-width: 480px) {
+  body.auth-body {
+    padding: 18px 12px;
+  }
+
+  .auth-card {
+    padding: 28px 20px 22px;
+    border-radius: 22px;
+  }
+
+  .auth-card h1 {
+    font-size: 21px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

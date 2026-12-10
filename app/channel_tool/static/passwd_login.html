@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>密码登录 · adstg</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/login.css">
+</head>
+<body class="auth-body">
+  <div class="auth-bg" aria-hidden="true">
+    <span class="glow-a"></span>
+    <span class="glow-b"></span>
+    <span class="glow-c"></span>
+  </div>
+
+  <main class="auth-card">
+    <div class="auth-brand">
+      <img src="/logo.png" alt="">
+      <div>
+        <strong>adstg</strong>
+        <span>Telegram 增长工作台</span>
+      </div>
+    </div>
+
+    <div class="auth-orb">
+      <img src="/logo.png" alt="">
+    </div>
+
+    <h1>网页密码登录</h1>
+    <p class="auth-sub">输入部署时生成的访问密码。</p>
+
+    <form id="passwd-form" class="auth-form">
+      <label>访问密码
+        <input id="passwd-password" type="password"
+               autocomplete="current-password" required>
+      </label>
+      <button type="submit">进入工作台</button>
+    </form>
+
+    <p id="passwd-result" class="auth-error" hidden></p>
+    <a class="auth-alt" href="/login">返回 Telegram 登录</a>
+  </main>
+
+  <script src="/login.js"></script>
+</body>
+</html>
