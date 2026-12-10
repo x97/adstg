@@ -31,15 +31,25 @@ sudo git -C /opt/adstg-src pull --ff-only
 sudo bash /opt/adstg-src/deploy/deploy-server.sh
 ```
 
-Before TLS can be issued, create this DNS record at the domain provider:
+Before TLS can be issued for the apex, create this DNS record at the domain
+provider:
 
 ```text
 adstg.org.  A  104.160.39.154
 ```
 
-If HTTPS is not active yet, the script leaves the site on HTTP and prints the
-DNS warning; rerun it after DNS propagation to obtain the certificate. Pass
-`CERT_EMAIL=you@example.com` to register the Let's Encrypt account with an
+A wildcard record such as `*.adstg.org` does **not** cover the apex
+`adstg.org`; the two records are separate. `www.adstg.org` can be covered by
+the wildcard or its own A record.
+
+The deploy script requests a certificate for every configured name that
+currently resolves to the server. If only the wildcard exists, it obtains a
+certificate for `www.adstg.org` and installs an automatic watcher
+(`adstg-cert-watch.timer`); once the apex A record is live, the watcher expands
+the certificate to include `adstg.org`, reloads Nginx, and disables itself.
+Normal renewal is handled by the distribution's `certbot.timer`.
+
+Pass `CERT_EMAIL=you@example.com` to register the Let's Encrypt account with an
 email.
 
 To decommission the previous Telegram Review Miniapp on this server:

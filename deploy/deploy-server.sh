@@ -22,6 +22,7 @@ APP_DIR="${APP_DIR:-/opt/adstg}"
 SOURCE_DIR="${SOURCE_DIR:-/opt/adstg-src}"
 APP_USER="${APP_USER:-adstg}"
 DOMAIN="${DOMAIN:-adstg.org}"
+ALT_DOMAIN="${ALT_DOMAIN:-www.$DOMAIN}"
 PORT="${PORT:-8090}"
 DB_NAME="${DB_NAME:-adstg}"
 DB_USER="${DB_USER:-adstg}"
@@ -249,14 +250,14 @@ render_nginx() {
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
-    server_name $DOMAIN;
+    server_name $DOMAIN $ALT_DOMAIN;
     return 301 https://\$host\$request_uri;
 }
 
 server {
     listen 443 ssl default_server;
     listen [::]:443 ssl default_server;
-    server_name $DOMAIN;
+    server_name $DOMAIN $ALT_DOMAIN;
 
     ssl_certificate     $CERT_DIR/fullchain.pem;
     ssl_certificate_key $CERT_DIR/privkey.pem;
@@ -287,7 +288,7 @@ EOF
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
-    server_name $DOMAIN;
+    server_name $DOMAIN $ALT_DOMAIN;
 
     client_max_body_size 20m;
 
@@ -318,13 +319,33 @@ if [[ "$SKIP_NGINX" != "1" ]]; then
     nginx -t
     systemctl reload nginx
 
-    if [[ ! -f "$CERT_DIR/fullchain.pem" ]]; then
-        server_ip="$(curl -4 -fsS --max-time 10 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')"
-        dns_ip="$(getent ahostsv4 "$DOMAIN" | awk 'NR==1{print $1}')"
-        if [[ -n "$dns_ip" && "$dns_ip" == "$server_ip" ]]; then
-            log "requesting Let's Encrypt certificate for $DOMAIN"
-            certbot_args=(certonly --nginx -d "$DOMAIN" --non-interactive \
-                --agree-tos --keep-until-expiring)
+    server_ip="$(curl -4 -fsS --max-time 10 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')"
+    cert_has_domain() {
+        [[ -f "$CERT_DIR/cert.pem" ]] || return 1
+        openssl x509 -in "$CERT_DIR/cert.pem" -noout -text 2>/dev/null \
+            | grep -q "DNS:$1"
+    }
+    resolves_here() {
+        [[ "$(getent ahostsv4 "$1" | awk 'NR==1{print $1}')" == "$server_ip" ]]
+    }
+
+    eligible=()
+    missing=()
+    for name in "$DOMAIN" "$ALT_DOMAIN"; do
+        if resolves_here "$name"; then
+            eligible+=("$name")
+            cert_has_domain "$name" || missing+=("$name")
+        fi
+    done
+
+    if ((${#missing[@]})); then
+        if ((${#eligible[@]})); then
+            log "requesting Let's Encrypt certificate for: ${eligible[*]}"
+            certbot_args=(certonly --nginx --cert-name "$DOMAIN" --expand \
+                --non-interactive --agree-tos --keep-until-expiring)
+            for name in "${eligible[@]}"; do
+                certbot_args+=(-d "$name")
+            done
             if [[ -n "$CERT_EMAIL" ]]; then
                 certbot_args+=(--email "$CERT_EMAIL")
             else
@@ -334,18 +355,31 @@ if [[ "$SKIP_NGINX" != "1" ]]; then
                 render_nginx 1
                 nginx -t
                 systemctl reload nginx
-                log "HTTPS enabled for https://$DOMAIN"
+                log "HTTPS enabled for: ${eligible[*]}"
             else
                 warn "certbot failed; the site remains on HTTP"
             fi
         else
-            msg="DNS for $DOMAIN resolves to '${dns_ip:-nothing}', expected $server_ip"
+            msg="DNS for $DOMAIN and $ALT_DOMAIN does not point to $server_ip"
             warn "$msg"
-            warn "add an A record: $DOMAIN -> $server_ip, then rerun this script"
+            warn "add an A record: $DOMAIN -> $server_ip (a wildcard '*.$DOMAIN' does NOT cover the apex)"
             if [[ "$REQUIRE_TLS" == "1" ]]; then
                 die "$msg"
             fi
         fi
+    elif [[ -f "$CERT_DIR/fullchain.pem" ]]; then
+        render_nginx 1
+        nginx -t
+        systemctl reload nginx
+    fi
+
+    if [[ -f "$CERT_DIR/fullchain.pem" ]] && ! cert_has_domain "$DOMAIN"; then
+        log "apex certificate pending DNS; installing the automatic cert watcher"
+        install -m 0755 "$APP_DIR/deploy/ensure-cert.sh" /usr/local/sbin/adstg-ensure-cert
+        install -m 0644 "$APP_DIR/deploy/systemd/adstg-cert-watch.service" /etc/systemd/system/
+        install -m 0644 "$APP_DIR/deploy/systemd/adstg-cert-watch.timer" /etc/systemd/system/
+        systemctl daemon-reload
+        systemctl enable --now adstg-cert-watch.timer >/dev/null
     fi
 fi
 
@@ -355,7 +389,11 @@ log "app:       http://127.0.0.1:$PORT"
 log "domain:    https://$DOMAIN"
 log "health:    $(curl -fsS "http://127.0.0.1:$PORT/readyz")"
 if [[ -f "$CERT_DIR/fullchain.pem" ]]; then
-    log "TLS:       enabled"
+    if openssl x509 -in "$CERT_DIR/cert.pem" -noout -text 2>/dev/null | grep -q "DNS:$DOMAIN"; then
+        log "TLS:       enabled for https://$DOMAIN"
+    else
+        log "TLS:       enabled, but $DOMAIN still needs an apex A record"
+    fi
 else
     log "TLS:       pending DNS/certificate (HTTP is active)"
 fi

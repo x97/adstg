@@ -1,0 +1,8 @@
+[Unit]
+Description=Expand the adstg certificate when the apex DNS record is ready
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/adstg-ensure-cert
