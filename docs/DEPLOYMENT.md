@@ -24,30 +24,29 @@ The script is idempotent and creates/updates:
   the server.
 
 The initial web password is written to `/root/adstg-credentials.txt` (mode
-`0600`). To update later, rerun the same command after pulling:
+`0600`). The default page at `/` uses Telegram authorization; the password
+form is available only at `/passwd_login` (controlled by
+`CHANNEL_TOOL_PASSWORD_LOGIN_ALWAYS`, default `true` in the generated env).
+To update later, rerun the same command after pulling:
 
 ```bash
 sudo git -C /opt/adstg-src pull --ff-only
 sudo bash /opt/adstg-src/deploy/deploy-server.sh
 ```
 
-Before TLS can be issued for the apex, create this DNS record at the domain
-provider:
+The default public host is `www.adstg.org`. Create this DNS record:
 
 ```text
-adstg.org.  A  104.160.39.154
+www.adstg.org.  A  104.160.39.154
 ```
 
-A wildcard record such as `*.adstg.org` does **not** cover the apex
-`adstg.org`; the two records are separate. `www.adstg.org` can be covered by
-the wildcard or its own A record.
+A wildcard `*.adstg.org` covers `www.adstg.org`. The apex `adstg.org` is a
+separate record and is optional; leave `APEX_ENABLED=0` (the default) unless
+you also add an apex A record and want a certificate for it.
 
-The deploy script requests a certificate for every configured name that
-currently resolves to the server. If only the wildcard exists, it obtains a
-certificate for `www.adstg.org` and installs an automatic watcher
-(`adstg-cert-watch.timer`); once the apex A record is live, the watcher expands
-the certificate to include `adstg.org`, reloads Nginx, and disables itself.
-Normal renewal is handled by the distribution's `certbot.timer`.
+The deploy script requests a certificate for every enabled name that resolves
+to the server. Normal renewal is handled by the distribution's
+`certbot.timer`; `certbot renew --dry-run` verifies it.
 
 Pass `CERT_EMAIL=you@example.com` to register the Let's Encrypt account with an
 email.

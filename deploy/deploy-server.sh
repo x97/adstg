@@ -8,7 +8,10 @@
 # Options (environment variables):
 #   APP_DIR=/opt/adstg          runtime directory (kept across deploys)
 #   SOURCE_DIR=/opt/adstg-src   git checkout used as the deployment source
-#   DOMAIN=adstg.org
+#   DOMAIN=adstg.org           certificate lineage / optional apex name
+#   ALT_DOMAIN=www.adstg.org   public login host (always included)
+#   APEX_ENABLED=0             set to 1 to also obtain a certificate for DOMAIN
+#   PASSWORD_LOGIN_ALWAYS=true keep /passwd_login usable when Telegram is on
 #   PORT=8090
 #   DB_NAME=adstg DB_USER=adstg
 #   CERT_EMAIL=                 optional Let's Encrypt account email
@@ -403,7 +406,7 @@ fi
 # ---- 10. summary -----------------------------------------------------------
 log "deployment complete"
 log "app:       http://127.0.0.1:$PORT"
-log "domain:    https://$DOMAIN"
+log "domain:    https://$ALT_DOMAIN"
 log "health:    $(curl -fsS "http://127.0.0.1:$PORT/readyz")"
 if [[ -f "$CERT_DIR/fullchain.pem" ]]; then
     if openssl x509 -in "$CERT_DIR/cert.pem" -noout -text 2>/dev/null | grep -q "DNS:$ALT_DOMAIN"; then
