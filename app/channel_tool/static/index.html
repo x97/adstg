@@ -335,13 +335,17 @@
                        placeholder="123456789:AA...（从 BotFather 获取）">
               </label>
               <label>允许登录的 Telegram 用户 ID
-                <input id="telegram-login-allowed" type="text" inputmode="numeric"
-                       placeholder="例如 123456789, 987654321（@userinfobot 可查）">
+                <div id="telegram-login-allowed-box" class="tag-input">
+                  <input id="telegram-login-allowed" type="text" inputmode="numeric"
+                         autocomplete="off"
+                         placeholder="输入 ID 后按回车、逗号或空格">
+                </div>
+                <span class="muted small-text">@userinfobot 可查；添加多个用户，点击气泡上的 × 删除</span>
               </label>
               <div id="telegram-login-token-state" class="muted small-text"></div>
               <div id="telegram-login-note" class="muted small-text"></div>
               <div class="row between wrap">
-                <span class="muted small-text">启用后密码登录自动关闭；清除 Token 可恢复。</span>
+                <span class="muted small-text">启用后默认登录页只显示 Telegram 授权；/passwd_login 仍可密码登录。</span>
                 <div class="row wrap">
                   <button type="button" id="telegram-login-clear" class="ghost danger-text">清除 Token</button>
                   <button type="submit" id="telegram-login-save" class="primary">保存</button>

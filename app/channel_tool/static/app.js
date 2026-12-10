@@ -33,6 +33,7 @@ const state = {
   botToken: null,
   botAccountFilter: "",
   telegramLoginConfig: null,
+  telegramLoginAllowedIds: [],
   botDescriptionPhotoUrl: null,
   botPictureObjectUrl: null,
   botPictureFile: null,
@@ -670,7 +671,15 @@ function renderChannels() {
     const content = document.createElement("button");
     content.type = "button";
     content.className = "ghost small";
-    content.textContent = "定时内容";
+    content.title = "定时内容";
+    content.setAttribute("aria-label", "定时内容");
+    const contentFull = document.createElement("span");
+    contentFull.className = "desktop-label";
+    contentFull.textContent = "定时内容";
+    const contentShort = document.createElement("span");
+    contentShort.className = "mobile-label";
+    contentShort.textContent = "定时";
+    content.append(contentFull, contentShort);
     content.addEventListener("click", () => {
       openContentForChannel(channel.id);
     });
@@ -1887,6 +1896,108 @@ function telegramLoginBotLabel(data) {
   return data.bot_id ? `${username} · ID ${data.bot_id}` : username;
 }
 
+function renderTelegramLoginAllowedIds() {
+  const box = $("telegram-login-allowed-box");
+  const input = $("telegram-login-allowed");
+  if (!box || !input) return;
+  for (const tag of box.querySelectorAll(".tag")) tag.remove();
+  for (const id of state.telegramLoginAllowedIds) {
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    const label = document.createElement("span");
+    label.textContent = id;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "tag-remove";
+    remove.setAttribute("aria-label", `删除用户 ${id}`);
+    remove.textContent = "×";
+    remove.addEventListener("click", (event) => {
+      event.stopPropagation();
+      state.telegramLoginAllowedIds = state.telegramLoginAllowedIds.filter(
+        (item) => item !== id
+      );
+      renderTelegramLoginAllowedIds();
+      input.focus();
+    });
+    tag.append(label, remove);
+    box.insertBefore(tag, input);
+  }
+}
+
+function setTelegramLoginAllowedIds(values) {
+  const ids = [];
+  for (const value of values || []) {
+    const text = String(value).trim();
+    if (/^\d+$/.test(text) && Number(text) > 0 && !ids.includes(text)) {
+      ids.push(text);
+    }
+  }
+  ids.sort((a, b) => Number(a) - Number(b));
+  state.telegramLoginAllowedIds = ids;
+  renderTelegramLoginAllowedIds();
+}
+
+function commitTelegramLoginAllowedIds(raw) {
+  if (!raw || !raw.trim()) return;
+  const next = [...state.telegramLoginAllowedIds];
+  let changed = false;
+  for (const part of raw.split(/[\s,，]+/)) {
+    const text = part.trim();
+    if (!text) continue;
+    if (!/^\d+$/.test(text) || Number(text) <= 0) continue;
+    if (next.includes(text)) continue;
+    if (next.length >= 50) {
+      toast("最多允许 50 个 Telegram 用户 ID", "error");
+      break;
+    }
+    next.push(text);
+    changed = true;
+  }
+  next.sort((a, b) => Number(a) - Number(b));
+  state.telegramLoginAllowedIds = next;
+  if (changed) renderTelegramLoginAllowedIds();
+  $("telegram-login-allowed").value = "";
+}
+
+function bindTelegramLoginAllowedInput() {
+  const input = $("telegram-login-allowed");
+  const box = $("telegram-login-allowed-box");
+  if (!input || !box) return;
+  input.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Enter" ||
+      event.key === "," ||
+      event.key === "，" ||
+      event.key === " "
+    ) {
+      event.preventDefault();
+      commitTelegramLoginAllowedIds(input.value);
+    } else if (event.key === "Backspace" && !input.value) {
+      state.telegramLoginAllowedIds.pop();
+      renderTelegramLoginAllowedIds();
+    }
+  });
+  input.addEventListener("paste", (event) => {
+    const text = event.clipboardData?.getData("text") || "";
+    if (!text) return;
+    event.preventDefault();
+    commitTelegramLoginAllowedIds(`${input.value} ${text}`);
+  });
+  input.addEventListener("input", () => {
+    if (/[\s,，]/.test(input.value)) {
+      commitTelegramLoginAllowedIds(input.value);
+    }
+  });
+  input.addEventListener("blur", () => {
+    commitTelegramLoginAllowedIds(input.value);
+  });
+  box.addEventListener("click", (event) => {
+    if (event.target !== input && !event.target.closest(".tag-remove")) {
+      input.focus();
+    }
+  });
+}
+
 function renderTelegramLoginConfig() {
   const data = state.telegramLoginConfig;
   if (!data) return;
@@ -1895,7 +2006,7 @@ function renderTelegramLoginConfig() {
   tokenInput.placeholder = data.configured
     ? `${telegramLoginBotLabel(data)} 已配置，留空保持不变`
     : "123456789:AA...（从 BotFather 获取）";
-  $("telegram-login-allowed").value = (data.allowed_ids || []).join(", ");
+  setTelegramLoginAllowedIds(data.allowed_ids || []);
   $("telegram-login-token-state").textContent = data.configured
     ? `当前登录机器人：${telegramLoginBotLabel(data)}${
         data.legacy ? "（旧版机器人选择，保存新 Token 后会替换）" : ""
@@ -1904,7 +2015,7 @@ function renderTelegramLoginConfig() {
 
   const badge = $("telegram-login-badge");
   if (data.active) {
-    badge.textContent = "已启用 · 密码登录已关闭";
+    badge.textContent = "已启用";
   } else if (data.configured) {
     badge.textContent = "待填写允许的用户 ID";
   } else {
@@ -1913,7 +2024,7 @@ function renderTelegramLoginConfig() {
   badge.classList.toggle("ok", Boolean(data.active));
   badge.classList.toggle("warn", !data.active);
   $("telegram-login-note").textContent = data.active
-    ? "登录页当前只允许 Telegram 授权登录。需要在 BotFather 用 /setdomain 将域名设置为 CHANNEL_TOOL_PUBLIC_URL 的域名。"
+    ? "默认登录页只显示 Telegram 授权登录；密码入口保留在 /passwd_login。需要在 BotFather 用 /setdomain 将域名设置为 CHANNEL_TOOL_PUBLIC_URL 的域名。"
     : data.configured
       ? "请确认已在 BotFather 执行 /setdomain 并设置 CHANNEL_TOOL_PUBLIC_URL；填写允许用户 ID 后启用，密码登录会自动关闭。"
       : "请先在 BotFather 执行 /setdomain 并设置 CHANNEL_TOOL_PUBLIC_URL；启用后密码登录会自动关闭。";
@@ -1924,6 +2035,7 @@ async function loadAuthLoginView() {
 }
 
 async function saveTelegramLoginConfig() {
+  commitTelegramLoginAllowedIds($("telegram-login-allowed").value);
   const button = $("telegram-login-save");
   const token = $("telegram-login-token").value.trim();
   setBusyButton(button, true, "保存中…");
@@ -1934,14 +2046,14 @@ async function saveTelegramLoginConfig() {
       headers: JSON_HEADERS,
       body: JSON.stringify({
         bot_token: token || null,
-        allowed_ids: $("telegram-login-allowed").value,
+        allowed_ids: state.telegramLoginAllowedIds.join(", "),
       }),
     });
     state.telegramLoginConfig = data;
     renderTelegramLoginConfig();
     toast(
       data.active
-        ? "已启用 Telegram 登录，密码登录已关闭"
+        ? "已启用 Telegram 登录"
         : "已保存；填写 Token 和允许用户后启用"
     );
   } catch (error) {
@@ -2123,6 +2235,7 @@ async function syncBots() {
     setBusyButton(button, false);
   }
 }
+bindTelegramLoginAllowedInput();
 $("telegram-login-form").addEventListener("submit", (event) => {
   event.preventDefault();
   void saveTelegramLoginConfig();

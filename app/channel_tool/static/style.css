@@ -3531,3 +3531,179 @@ tbody tr:hover {
     font-size: 17px;
   }
 }
+
+/* ---- Telegram login allow-list tags ------------------------------------ */
+
+.tag-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 46px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--panel) 88%, var(--bg));
+  cursor: text;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.tag-input:focus-within {
+  border-color: var(--primary);
+  box-shadow: var(--focus);
+}
+
+.tag-input input {
+  flex: 1 1 150px;
+  width: auto;
+  min-width: 120px;
+  min-height: 0;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.tag-input input:focus-visible {
+  border: 0;
+  box-shadow: none;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 4px 5px 4px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 12%, var(--panel));
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.tag-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tag-remove:hover {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+/* ---- compact one-line channel rows on phones -------------------------- */
+
+.mobile-label {
+  display: none;
+}
+
+@media (max-width: 680px) {
+  #view-channels .responsive-table {
+    overflow: visible;
+  }
+
+  #view-channels .responsive-table table {
+    display: table;
+    width: 100%;
+    min-width: 0;
+    table-layout: fixed;
+  }
+
+  #view-channels .responsive-table thead {
+    display: none;
+  }
+
+  #view-channels .responsive-table tbody {
+    display: table-row-group;
+  }
+
+  #view-channels .responsive-table tr {
+    display: table-row;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  #view-channels .responsive-table td {
+    display: table-cell;
+    padding: 10px 4px;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    overflow: hidden;
+    vertical-align: middle;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  #view-channels .responsive-table td::before {
+    display: none;
+  }
+
+  #view-channels .cell-title {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  #view-channels .cell-sub {
+    display: none;
+  }
+
+  #view-channels td:nth-child(2),
+  #view-channels td:nth-child(4),
+  #view-channels td:nth-child(5),
+  #view-channels td:nth-child(6) {
+    display: none;
+  }
+
+  #view-channels td:nth-child(1) {
+    width: 40%;
+  }
+
+  #view-channels td:nth-child(3) {
+    width: 26%;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  #view-channels td:nth-child(7) {
+    width: 34%;
+    overflow: visible;
+    padding-left: 2px;
+    text-align: right;
+  }
+
+  #view-channels td:nth-child(7) button {
+    min-height: 28px;
+    padding: 4px 7px;
+    font-size: 12px;
+  }
+
+  #view-channels td:nth-child(7) button + button {
+    margin-left: 3px;
+  }
+
+  .desktop-label {
+    display: none;
+  }
+
+  .mobile-label {
+    display: inline;
+  }
+}
