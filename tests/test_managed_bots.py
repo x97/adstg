@@ -639,3 +639,188 @@ async def test_account_manager_bot_lifecycle(tmp_path: Any) -> None:
         assert error.value.code == "BOT_TRANSFERRED"
     finally:
         await manager._store.close()
+
+
+# ---- paginated /mybots discovery ----------------------------------------
+
+
+TOKEN_THREE = "555555555:abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"
+
+
+class PagedBotFatherClient:
+    def __init__(self) -> None:
+        self.bots = [
+            ("Demo One", "demo_one_bot", TOKEN_ONE),
+            ("Demo Two", "demo_two_bot", TOKEN_TWO),
+            ("Demo Three", "demo_three_bot", TOKEN_THREE),
+        ]
+        self.pages = [
+            [bot[0] for bot in self.bots[:2]],
+            [bot[0] for bot in self.bots[2:]],
+        ]
+        self.messages: list[PagedMessage] = []
+        self.sent: list[str] = []
+        self._next_id = 1
+        self.add("list", 0)
+
+    def add(
+        self, kind: str, page: int = 0, label: str = ""
+    ) -> PagedMessage:
+        message = PagedMessage(self, self._next_id, kind, page, label)
+        self._next_id += 1
+        self.messages.append(message)
+        return message
+
+    async def get_messages(self, peer: str, limit: int = 10) -> list[Any]:
+        return list(self.messages)
+
+    async def send_message(self, peer: str, text: str) -> None:
+        self.sent.append(text)
+        if text == "/mybots":
+            self.add("list", 0)
+            return
+        raise AssertionError(f"unexpected BotFather message: {text}")
+
+    def token_for(self, label: str) -> str:
+        for name, _username, token in self.bots:
+            if name == label:
+                return token
+        raise AssertionError(f"unknown label: {label}")
+
+    def handle_click(self, message: PagedMessage, text: str) -> None:
+        if message.kind == "list":
+            if text == ">>":
+                self.add("list", message.page + 1)
+            elif text == "<<":
+                self.add("list", message.page - 1)
+            else:
+                self.add("menu", message.page, text)
+        elif message.kind == "menu":
+            if text == "API Token":
+                self.add("token", message.page, message.label)
+            elif text == "Bot Settings":
+                self.add("settings", message.page, message.label)
+        elif message.kind == "settings" and text == "API Token":
+            self.add("token", message.page, message.label)
+
+
+class PagedMessage:
+    def __init__(
+        self,
+        client: PagedBotFatherClient,
+        message_id: int,
+        kind: str,
+        page: int,
+        label: str,
+    ) -> None:
+        self.client = client
+        self.id = message_id
+        self.kind = kind
+        self.page = page
+        self.label = label
+        self.out = False
+        self.buttons = self._buttons()
+        self.raw_text = self._text()
+
+    def _buttons(self) -> list[list[FakeButton]]:
+        if self.kind == "list":
+            labels = self.client.pages[self.page]
+            rows = [
+                [FakeButton(label) for label in labels[index : index + 2]]
+                for index in range(0, len(labels), 2)
+            ]
+            nav: list[FakeButton] = []
+            if self.page > 0:
+                nav.append(FakeButton("<<"))
+            if self.page < len(self.client.pages) - 1:
+                nav.append(FakeButton(">>"))
+            if nav:
+                rows.append(nav)
+            return rows
+        if self.kind == "menu":
+            return [[FakeButton("API Token")], [FakeButton("Bot Settings")]]
+        if self.kind == "settings":
+            return [[FakeButton("API Token")]]
+        return None  # type: ignore[return-value]
+
+    def _text(self) -> str:
+        if self.kind == "list":
+            return "Choose a bot from the list below:"
+        if self.kind == "menu":
+            username = next(
+                username
+                for name, username, _token in self.client.bots
+                if name == self.label
+            )
+            return f"Alright, here is what I can do with @{username}:"
+        if self.kind == "settings":
+            return "Bot Settings"
+        return f"Use this token to access the HTTP API: {self.client.token_for(self.label)}"
+
+    async def click(
+        self, i: int, j: int, password: str | None = None
+    ) -> None:
+        self.client.handle_click(self, self.buttons[i][j].text)
+
+
+async def test_botfather_lists_paginated_mybots() -> None:
+    client = PagedBotFatherClient()
+    father = BotFatherService(timeout_seconds=0.5)
+    results = await father.list_owned_bots(FakeService(client))  # type: ignore[arg-type]
+    assert [item["label"] for item in results] == [
+        "Demo One",
+        "Demo Two",
+        "Demo Three",
+    ]
+    assert [item["token"] for item in results] == [
+        TOKEN_ONE,
+        TOKEN_TWO,
+        TOKEN_THREE,
+    ]
+    assert client.sent.count("/mybots") >= 4
+
+
+async def test_account_manager_sync_imports_botfather_bots(
+    tmp_path: Any,
+) -> None:
+    manager = AccountManager(_settings(tmp_path))
+    await manager._store.init()
+    owner = FakeOwnerService()
+    await manager._store.upsert_account(
+        "acc",
+        {"id": 1, "username": "owner", "first_name": "Owner"},
+    )
+
+    class SyncFather:
+        async def list_owned_bots(self, service: Any) -> list[dict[str, Any]]:
+            return [
+                {"label": "Demo One", "token": TOKEN_ONE},
+                {"label": "Demo Two", "token": TOKEN_TWO},
+            ]
+
+    class SyncApi:
+        async def get_me(self, token: str) -> dict[str, Any]:
+            if token == TOKEN_ONE:
+                return {"id": 111, "username": "demo_one_bot", "name": "Demo One"}
+            return {"id": 222, "username": "demo_two_bot", "name": "Demo Two"}
+
+    async def ensure_authorized(session_name: str) -> Any:
+        assert session_name == "acc"
+        return owner
+
+    manager.ensure_authorized = ensure_authorized  # type: ignore[method-assign]
+    manager._botfather = SyncFather()  # type: ignore[assignment]
+    manager._bot_api = SyncApi()  # type: ignore[assignment]
+    try:
+        result = await manager.sync_bots()
+        assert result["synced"] == 2
+        assert result["skipped"] == 0
+        assert result["errors"] == []
+        bots = await manager._store.list_managed_bots()
+        assert {bot["username"] for bot in bots} == {
+            "demo_one_bot",
+            "demo_two_bot",
+        }
+        assert all(bot["owner_session"] == "acc" for bot in bots)
+    finally:
+        await manager._store.close()

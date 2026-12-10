@@ -43,6 +43,20 @@ _ERROR_HINTS = (
     "7 day",
 )
 _YES_RE = re.compile(r"yes|sure|confirm|revoke|ok|agree", re.IGNORECASE)
+_NEXT_PAGE_RE = re.compile(r"^(?:>>|»|next(?:\s+page)?)$", re.IGNORECASE)
+_PREV_PAGE_RE = re.compile(r"^(?:<<|«|<|previous(?:\s+page)?)$", re.IGNORECASE)
+_NON_BOT_LABELS = frozenset(
+    {
+        "cancel",
+        "back",
+        "back to bots",
+        "back to bot list",
+        "back to bots list",
+        "add bot",
+        "new bot",
+        "create bot",
+    }
+)
 
 
 def image_dimensions(data: bytes) -> tuple[int, int, str]:
@@ -461,6 +475,193 @@ class BotFatherService:
                 f"BotFather 转让未完成：{_sanitize(reply.raw_text)}",
                 status=502,
             )
+
+    # ---- owned bot discovery -------------------------------------------
+
+    async def list_owned_bots(
+        self,
+        service: ChannelToolService,
+    ) -> list[dict[str, Any]]:
+        """List every bot in BotFather's paginated /mybots menu.
+
+        BotFather has no API for this: it shows a paginated inline keyboard
+        (``<<`` / ``>>``). Tokens are fetched from each bot's API Token menu so
+        the caller can validate the bot with getMe and store it.
+        """
+        async with service.client_session() as client:
+            pages = await self._collect_bot_pages(client)
+            if not pages:
+                return []
+            results: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for page_index, buttons in enumerate(pages):
+                for _, _, label in buttons:
+                    key = label.casefold()
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    try:
+                        token = await self._fetch_bot_token(
+                            client, page_index, label
+                        )
+                    except ToolError as exc:
+                        results.append(
+                            {
+                                "label": label,
+                                "page": page_index,
+                                "token": None,
+                                "error": exc.message,
+                            }
+                        )
+                        continue
+                    results.append(
+                        {
+                            "label": label,
+                            "page": page_index,
+                            "token": token,
+                        }
+                    )
+            return results
+
+    async def _collect_bot_pages(self, client: Any) -> list[list[tuple[int, int, str]]]:
+        message = await self._open_mybots(client)
+        pages: list[list[tuple[int, int, str]]] = []
+        seen_signatures: set[tuple[tuple[str, ...], ...]] = set()
+        while message is not None and len(pages) < 50:
+            signature = self._button_signature(message)
+            if signature in seen_signatures:
+                break
+            seen_signatures.add(signature)
+            bots = self._bot_buttons(message)
+            if bots:
+                pages.append(bots)
+            next_button = self._find_button(message, _NEXT_PAGE_RE.pattern)
+            if next_button is None:
+                break
+            i, j, _ = next_button
+            baseline = message
+            await message.click(i, j)
+            message = await self._wait_change(client, baseline)
+        return pages
+
+    async def _fetch_bot_token(
+        self,
+        client: Any,
+        page_index: int,
+        label: str,
+    ) -> str:
+        message = await self._open_mybots(client)
+        for _ in range(page_index):
+            next_button = self._find_button(message, _NEXT_PAGE_RE.pattern)
+            if next_button is None:
+                raise ToolError(
+                    "BOT_NOT_FOUND",
+                    "BotFather 列表页数不足，找不到该机器人",
+                    status=404,
+                )
+            i, j, _ = next_button
+            baseline = message
+            await message.click(i, j)
+            message = await self._wait_change(client, baseline)
+
+        button = self._find_button(message, rf"^{re.escape(label)}$")
+        if button is None:
+            button = self._find_button(message, re.escape(label))
+        if button is None:
+            raise ToolError(
+                "BOT_NOT_FOUND",
+                f"BotFather 列表中找不到 {label}",
+                status=404,
+            )
+        i, j, _ = button
+        baseline = message
+        await message.click(i, j)
+        menu = await self._wait_for_button(
+            client, baseline, r"api token|bot settings|edit bot"
+        )
+
+        api_button = self._find_button(menu, r"api token")
+        if api_button is None:
+            settings_button = self._find_button(menu, r"bot settings")
+            if settings_button is None:
+                raise ToolError(
+                    "BOT_TOKEN_MENU_MISSING",
+                    f"BotFather 没有显示 {label} 的 API Token 入口",
+                    status=502,
+                )
+            i, j, _ = settings_button
+            baseline = menu
+            await menu.click(i, j)
+            menu = await self._wait_for_button(client, baseline, r"api token")
+            api_button = self._find_button(menu, r"api token")
+            if api_button is None:
+                raise ToolError(
+                    "BOT_TOKEN_MENU_MISSING",
+                    f"BotFather 没有显示 {label} 的 API Token 入口",
+                    status=502,
+                )
+
+        i, j, _ = api_button
+        baseline = menu
+        await menu.click(i, j)
+        return await self._wait_for_token(client, baseline)
+
+    async def _open_mybots(self, client: Any) -> Any:
+        baseline = await self._latest(client)
+        await client.send_message("BotFather", "/mybots")
+        message = await self._wait_change(client, baseline)
+        if message is None:
+            raise ToolError(
+                "BOTFATHER_TIMEOUT",
+                "BotFather 没有返回机器人列表",
+                status=504,
+            )
+        return message
+
+    async def _wait_for_token(self, client: Any, baseline: Any) -> str:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._timeout
+        while loop.time() < deadline:
+            latest = await self._latest(client)
+            if latest is not None and (
+                baseline is None
+                or latest.id > baseline.id
+                or (latest.raw_text or "") != (baseline.raw_text or "")
+                or self._button_signature(latest)
+                != self._button_signature(baseline)
+            ):
+                text = latest.raw_text or ""
+                match = BOT_TOKEN_RE.search(text)
+                if match is not None:
+                    return match.group(1)
+                if self._looks_like_error(text):
+                    raise ToolError(
+                        "BOT_TOKEN_FAILED",
+                        f"BotFather 没有返回 API Token：{_sanitize(text)}",
+                        status=502,
+                    )
+                baseline = latest
+            await asyncio.sleep(self._poll)
+        raise ToolError(
+            "BOTFATHER_TIMEOUT",
+            "等待 BotFather 返回 API Token 超时",
+            status=504,
+        )
+
+    @classmethod
+    def _bot_buttons(cls, message: Any) -> list[tuple[int, int, str]]:
+        buttons: list[tuple[int, int, str]] = []
+        for i, row in enumerate(message.buttons or []):
+            for j, button in enumerate(row):
+                text = (getattr(button, "text", "") or "").strip()
+                if not text:
+                    continue
+                if _NEXT_PAGE_RE.match(text) or _PREV_PAGE_RE.match(text):
+                    continue
+                if text.casefold() in _NON_BOT_LABELS:
+                    continue
+                buttons.append((i, j, text))
+        return buttons
 
     # ---- BotFather message helpers --------------------------------------
 

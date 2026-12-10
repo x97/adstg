@@ -813,50 +813,98 @@ class AccountManager:
         return self._bot_public(bot, self._bot_owner_view(bot))
 
     async def sync_bots(self) -> dict[str, Any]:
-        """Refresh managed bots from the Bot API without creating new bots."""
-        bots = await self._store.list_managed_bots()
+        """Import/refresh bots from BotFather's paginated /mybots menu."""
+        existing = {
+            str(bot.get("username") or "").casefold(): bot
+            for bot in await self._store.list_managed_bots()
+        }
         synced = 0
         skipped = 0
         errors: list[dict[str, Any]] = []
-        for bot in bots:
-            if bot.get("transferred_at"):
+        seen_usernames: set[str] = set()
+        accounts = await self._store.list_accounts(active_only=True)
+        if not accounts:
+            errors.append(
+                {
+                    "username": "",
+                    "message": "没有已启用的 Telegram 账号，无法读取 /mybots",
+                }
+            )
+        for account in accounts:
+            session_name = str(account["session_name"])
+            try:
+                service = await self.ensure_authorized(session_name)
+            except ToolError as exc:
                 skipped += 1
-                continue
-            owner = str(bot.get("owner_session") or "")
-            service = self._services.get(owner)
-            telegram = service.status().get("telegram", {}) if service else {}
-            if telegram.get("status") != "authorized":
-                skipped += 1
+                errors.append(
+                    {"username": session_name, "message": exc.message}
+                )
                 continue
             try:
-                info = await self._bot_api.get_me(str(bot.get("token") or ""))
-                username = str(info.get("username") or "").strip()
-                name = str(info.get("name") or bot.get("name") or "").strip()
-                if username and (
-                    username != bot.get("username") or name != bot.get("name")
-                ):
-                    await self._store.update_managed_bot_identity(
-                        int(bot["id"]),
-                        name=name or str(bot["name"]),
-                        username=username,
-                    )
-                synced += 1
+                discovered = await self._botfather.list_owned_bots(service)
             except ToolError as exc:
                 errors.append(
-                    {
-                        "id": int(bot["id"]),
-                        "username": str(bot.get("username") or ""),
-                        "message": exc.message,
-                    }
+                    {"username": session_name, "message": exc.message}
                 )
-            except Exception as exc:  # noqa: BLE001 - one bot must not abort sync
+                continue
+            except Exception as exc:  # noqa: BLE001 - one account must not abort sync
                 errors.append(
-                    {
-                        "id": int(bot["id"]),
-                        "username": str(bot.get("username") or ""),
-                        "message": str(exc)[:200],
-                    }
+                    {"username": session_name, "message": str(exc)[:200]}
                 )
+                continue
+
+            for item in discovered:
+                label = str(item.get("label") or "")
+                token = str(item.get("token") or "")
+                if not token:
+                    skipped += 1
+                    errors.append(
+                        {
+                            "username": label,
+                            "message": str(
+                                item.get("error") or "无法从 BotFather 读取 token"
+                            )[:200],
+                        }
+                    )
+                    continue
+                try:
+                    info = await self._bot_api.get_me(token)
+                except ToolError as exc:
+                    skipped += 1
+                    errors.append(
+                        {"username": label, "message": exc.message}
+                    )
+                    continue
+                except Exception as exc:  # noqa: BLE001
+                    skipped += 1
+                    errors.append(
+                        {"username": label, "message": str(exc)[:200]}
+                    )
+                    continue
+                username = str(info.get("username") or "").strip()
+                if not username:
+                    skipped += 1
+                    errors.append(
+                        {"username": label, "message": "Bot API 没有返回 username"}
+                    )
+                    continue
+                key = username.casefold()
+                if key in seen_usernames:
+                    continue
+                seen_usernames.add(key)
+                current = existing.get(key)
+                await self._store.save_managed_bot(
+                    bot_id=int(info["id"]),
+                    username=username,
+                    name=str(info.get("name") or label or username),
+                    token=token,
+                    owner_session=session_name,
+                    description=str((current or {}).get("description") or ""),
+                    short_description=str(
+                        (current or {}).get("short_description") or ""
+                    ),
+                )
+                synced += 1
         return {
             "bots": await self.list_bots(),
             "synced": synced,
