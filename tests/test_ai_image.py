@@ -8,6 +8,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.channel_tool.ai_image import (
+    _TEXT_SAFE_AREAS,
+    AVATAR_LAYOUTS,
+    AVATAR_STYLES,
+    LAYOUTS,
+    STYLES,
     TARGETS,
     AIImageService,
     _download_reason,
@@ -121,6 +126,28 @@ def test_build_prompt_for_avatar_and_banner() -> None:
     assert "夜游广州" in seedream
     assert "发现城市另一面" in seedream
     assert "准确排版" in seedream
+
+
+def test_every_layout_has_safe_area_and_styles_validate() -> None:
+    assert set(LAYOUTS) <= set(_TEXT_SAFE_AREAS)
+    for style in STYLES:
+        prompt = build_prompt(
+            target="ad_photo", title="城市夜游", style=style, layout="right"
+        )
+        assert STYLES[style] in prompt
+    for style in AVATAR_STYLES:
+        prompt = build_prompt(
+            target="bot_avatar",
+            title="",
+            style=style,
+            layout="grid",
+            show_text=False,
+        )
+        assert AVATAR_STYLES[style] in prompt
+    for layout in AVATAR_LAYOUTS:
+        build_prompt(
+            target="bot_avatar", title="", layout=layout, show_text=False
+        )
 
 
 async def test_zhipu_service_generate_and_config(tmp_path: Any) -> None:

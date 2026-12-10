@@ -3337,6 +3337,23 @@ tbody tr:hover {
 
 /* ---- traffic / third-party orders -------------------------------------- */
 
+.traffic-tabs {
+  flex-wrap: wrap;
+}
+
+#traffic-panel-records,
+#traffic-panel-order {
+  margin-top: 18px;
+}
+
+.traffic-order-tabs {
+  margin-top: 10px;
+}
+
+.traffic-order-card {
+  max-width: 760px;
+}
+
 .traffic-config-row {
   display: flex;
   align-items: flex-start;

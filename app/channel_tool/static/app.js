@@ -51,7 +51,8 @@ const state = {
   trafficSites: [],
   trafficServices: [],
   trafficOrders: [],
-  trafficTab: "order",
+  trafficTab: "records",
+  trafficOrderFilter: "once",
   trafficLoaded: false,
   accountType: "telegram",
   accountTypeLoaded: { telegram: true, ads: false, ai: false },
@@ -5144,6 +5145,7 @@ function showTrafficTab(tab) {
     button.classList.toggle("active", active);
     button.setAttribute("aria-selected", active ? "true" : "false");
   }
+  $("traffic-panel-records").hidden = tab !== "records";
   $("traffic-panel-order").hidden = tab !== "order";
   $("traffic-panel-config").hidden = tab !== "config";
 }
@@ -5191,21 +5193,48 @@ function updateTrafficMinHint() {
   quantity.min = String(service.min_quantity);
 }
 
+function showTrafficOrderFilter(filter) {
+  state.trafficOrderFilter = filter === "recurring" ? "recurring" : "once";
+  renderTrafficOrders();
+}
+
 function renderTrafficOrders() {
   const body = $("traffic-orders-body");
   const table = $("traffic-orders-table");
   const empty = $("traffic-orders-empty");
+  const filter =
+    state.trafficOrderFilter === "recurring" ? "recurring" : "once";
+  for (const button of document.querySelectorAll(
+    "[data-traffic-order-filter]"
+  )) {
+    const active = button.dataset.trafficOrderFilter === filter;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", active ? "true" : "false");
+  }
+  const orders = state.trafficOrders.filter(
+    (order) => (order.kind === "recurring" ? "recurring" : "once") === filter
+  );
   body.replaceChildren();
-  $("traffic-order-count").textContent = `${state.trafficOrders.length} 条`;
-  if (!state.trafficOrders.length) {
+  $("traffic-order-count").textContent =
+    orders.length === state.trafficOrders.length
+      ? `${orders.length} 条`
+      : `${orders.length} / ${state.trafficOrders.length} 条`;
+  if (!orders.length) {
     table.hidden = true;
     empty.hidden = false;
-    empty.textContent = "还没有下单记录。";
+    if (!state.trafficOrders.length) {
+      empty.textContent = "还没有下单记录。";
+    } else {
+      empty.textContent =
+        filter === "recurring"
+          ? "没有周期下单记录。"
+          : "没有一次性下单记录。";
+    }
     return;
   }
   empty.hidden = true;
   table.hidden = false;
-  for (const order of state.trafficOrders) {
+  for (const order of orders) {
     const row = document.createElement("tr");
     const serviceCell = makeEl("td");
     serviceCell.dataset.label = "服务";
@@ -5444,8 +5473,11 @@ async function submitTrafficOrder(event) {
       );
       $("traffic-order-result").hidden = true;
     }
+    state.trafficOrderFilter =
+      order.kind === "recurring" ? "recurring" : "once";
     state.trafficLoaded = false;
     await loadTraffic(true);
+    showTrafficTab("records");
   } catch (error) {
     showResult($("traffic-order-result"), error.message, true);
   } finally {
@@ -6174,6 +6206,14 @@ const AI_STYLES = {
     ["geometric", "几何抽象"],
     ["guochao", "国潮印章"],
     ["neon", "霓虹符号"],
+    ["gradient", "渐变徽章"],
+    ["line", "单线极简"],
+    ["clay", "黏土质感"],
+    ["pixel", "像素图标"],
+    ["watercolor", "水彩手绘"],
+    ["anime", "二次元"],
+    ["sticker", "贴纸风"],
+    ["metallic", "金属徽章"],
   ],
   banner: [
     ["tech", "科技未来"],
@@ -6183,6 +6223,16 @@ const AI_STYLES = {
     ["guochao", "国潮东方"],
     ["photo", "写实摄影"],
     ["illustration", "手绘插画"],
+    ["flat", "扁平插画"],
+    ["gradient", "渐变玻璃"],
+    ["ink", "水墨国风"],
+    ["retro", "复古海报"],
+    ["pixel", "像素风"],
+    ["clay", "黏土 3D"],
+    ["luxury", "黑金轻奢"],
+    ["anime", "二次元"],
+    ["watercolor", "水彩手绘"],
+    ["isometric", "等距 3D"],
   ],
 };
 
@@ -6192,12 +6242,23 @@ const AI_LAYOUTS = {
     ["ring", "文字环绕"],
     ["stacked", "图形在上"],
     ["monogram", "单字徽章"],
+    ["badge", "徽章底板"],
+    ["orbit", "星环环绕"],
+    ["offset", "对角错位"],
+    ["grid", "网格分区"],
   ],
   banner: [
     ["center", "居中聚焦"],
     ["left", "左文右图"],
+    ["right", "右文左图"],
     ["top", "上文下图"],
+    ["bottom", "上图下文"],
     ["diagonal", "对角动势"],
+    ["emblem", "徽章居中"],
+    ["frame", "画框构图"],
+    ["split", "左右分屏"],
+    ["band", "底部横幅"],
+    ["corner", "角落标题"],
   ],
 };
 
@@ -6775,9 +6836,35 @@ function drawAiTextOverlay(context, width, height, options) {
     gradient.addColorStop(0.78, "rgba(0,0,0,0)");
     context.fillStyle = gradient;
     context.fillRect(0, 0, width, height);
+  } else if (layout === "split") {
+    const gradient = context.createLinearGradient(0, 0, width * 0.62, 0);
+    gradient.addColorStop(0, "rgba(0,0,0,0.82)");
+    gradient.addColorStop(0.5, "rgba(0,0,0,0.58)");
+    gradient.addColorStop(1, "rgba(0,0,0,0)");
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, width, height);
+  } else if (layout === "right") {
+    const gradient = context.createLinearGradient(width, 0, width * 0.22, 0);
+    gradient.addColorStop(0, "rgba(0,0,0,0.64)");
+    gradient.addColorStop(0.48, "rgba(0,0,0,0.34)");
+    gradient.addColorStop(1, "rgba(0,0,0,0)");
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, width, height);
   } else if (layout === "top") {
     const gradient = context.createLinearGradient(0, 0, 0, height * 0.72);
     gradient.addColorStop(0, "rgba(0,0,0,0.66)");
+    gradient.addColorStop(1, "rgba(0,0,0,0)");
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, width, height);
+  } else if (
+    layout === "bottom" ||
+    layout === "emblem" ||
+    layout === "frame" ||
+    layout === "corner"
+  ) {
+    const gradient = context.createLinearGradient(0, height, 0, height * 0.3);
+    gradient.addColorStop(0, "rgba(0,0,0,0.7)");
+    gradient.addColorStop(0.55, "rgba(0,0,0,0.32)");
     gradient.addColorStop(1, "rgba(0,0,0,0)");
     context.fillStyle = gradient;
     context.fillRect(0, 0, width, height);
@@ -6803,7 +6890,11 @@ function drawAiTextOverlay(context, width, height, options) {
 
   const maxTextWidth = isAvatar
     ? width * 0.78
-    : layout === "left" || layout === "diagonal"
+    : layout === "left" ||
+        layout === "right" ||
+        layout === "split" ||
+        layout === "diagonal" ||
+        layout === "corner"
       ? width * 0.55
       : width * 0.82;
   let titleSize = Math.round(width * (isAvatar ? 0.1 : 0.072));
@@ -6833,6 +6924,20 @@ function drawAiTextOverlay(context, width, height, options) {
     subtitleGap +
     subtitleLines.length * subtitleLineHeight;
 
+  const bandHeight = Math.min(
+    Math.round(height * 0.7),
+    Math.max(
+      Math.round(height * 0.36),
+      Math.round(blockHeight + height * 0.07)
+    )
+  );
+  if (!isAvatar && layout === "band") {
+    context.fillStyle = "rgba(0,0,0,0.62)";
+    context.fillRect(0, height - bandHeight, width, bandHeight);
+    context.fillStyle = accent;
+    context.fillRect(0, height - bandHeight, width, 4);
+  }
+
   let x;
   let y;
   let align;
@@ -6840,7 +6945,11 @@ function drawAiTextOverlay(context, width, height, options) {
     x = width / 2;
     y = height - blockHeight - height * 0.08;
     align = "center";
-  } else if (layout === "left") {
+  } else if (layout === "right") {
+    x = width * 0.94;
+    y = (height - blockHeight) / 2;
+    align = "right";
+  } else if (layout === "left" || layout === "split") {
     x = width * 0.06;
     y = (height - blockHeight) / 2;
     align = "left";
@@ -6848,6 +6957,22 @@ function drawAiTextOverlay(context, width, height, options) {
     x = width / 2;
     y = height * 0.1;
     align = "center";
+  } else if (
+    layout === "bottom" ||
+    layout === "emblem" ||
+    layout === "frame"
+  ) {
+    x = width / 2;
+    y = height - blockHeight - height * 0.1;
+    align = "center";
+  } else if (layout === "band") {
+    x = width / 2;
+    y = height - bandHeight + (bandHeight - blockHeight) / 2;
+    align = "center";
+  } else if (layout === "corner") {
+    x = width * 0.06;
+    y = height - blockHeight - height * 0.1;
+    align = "left";
   } else if (layout === "diagonal") {
     x = width * 0.06;
     y = height * 0.58;
@@ -7219,7 +7344,20 @@ for (const button of document.querySelectorAll("[data-traffic-tab]")) {
     showTrafficTab(button.dataset.trafficTab)
   );
 }
+for (const button of document.querySelectorAll(
+  "[data-traffic-order-filter]"
+)) {
+  button.addEventListener("click", () =>
+    showTrafficOrderFilter(button.dataset.trafficOrderFilter)
+  );
+}
 $("traffic-refresh").addEventListener("click", () => void loadTraffic(true));
+$("traffic-order-open").addEventListener("click", () =>
+  showTrafficTab("order")
+);
+$("traffic-order-back").addEventListener("click", () =>
+  showTrafficTab("records")
+);
 $("traffic-kind").addEventListener("change", () => {
   const recurring = $("traffic-kind").value === "recurring";
   $("traffic-recurring-fields").hidden = !recurring;

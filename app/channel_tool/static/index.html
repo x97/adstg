@@ -631,75 +631,92 @@
               </div>
             </div>
             <div id="traffic-note" class="banner warn" hidden></div>
-            <div class="ads-tabs" role="tablist" aria-label="引流视图">
-              <button type="button" id="traffic-tab-order" class="ads-tab active"
-                      data-traffic-tab="order" role="tab" aria-selected="true">下单</button>
+            <div class="ads-tabs traffic-tabs" role="tablist" aria-label="引流视图">
+              <button type="button" id="traffic-tab-records" class="ads-tab active"
+                      data-traffic-tab="records" role="tab" aria-selected="true">下单记录</button>
+              <button type="button" id="traffic-tab-order" class="ads-tab"
+                      data-traffic-tab="order" role="tab" aria-selected="false">下单</button>
               <button type="button" id="traffic-tab-config" class="ads-tab"
                       data-traffic-tab="config" role="tab" aria-selected="false">服务配置</button>
             </div>
           </div>
 
-          <div id="traffic-panel-order">
-            <div class="detail-columns">
-              <section class="subcard">
-                <h3>下单</h3>
-                <form id="traffic-order-form" class="stack">
-                  <label>服务
-                    <select id="traffic-service" required></select>
-                  </label>
-                  <label>目标链接
-                    <input id="traffic-link" type="text" maxlength="1000"
-                           placeholder="https://t.me/..." required>
-                  </label>
-                  <div class="grid two">
-                    <label>数量
-                      <input id="traffic-quantity" type="number" min="1" value="100" required>
-                    </label>
-                    <label>下单类型
-                      <select id="traffic-kind">
-                        <option value="once">一次性下单</option>
-                        <option value="recurring">周期下单</option>
-                      </select>
-                    </label>
-                  </div>
-                  <div id="traffic-recurring-fields" class="grid two" hidden>
-                    <label>天数
-                      <input id="traffic-days" type="number" min="1" max="365" value="7">
-                    </label>
-                    <label>每天时间
-                      <input id="traffic-time" type="time" value="10:00">
-                    </label>
-                  </div>
-                  <p id="traffic-min-hint" class="muted small-text"></p>
-                  <button type="submit" class="primary">提交下单</button>
-                </form>
-                <div id="traffic-order-result" class="result" hidden></div>
-              </section>
-
-              <section class="subcard">
-                <div class="row between wrap">
-                  <h3>下单记录</h3>
+          <div id="traffic-panel-records">
+            <section class="subcard">
+              <div class="row between wrap">
+                <h3>下单记录</h3>
+                <div class="row wrap">
                   <span id="traffic-order-count" class="muted small-text"></span>
+                  <button type="button" id="traffic-order-open" class="primary small">下单</button>
                 </div>
-                <div id="traffic-orders-empty" class="empty" hidden></div>
-                <div class="table-wrap responsive-table">
-                  <table id="traffic-orders-table" class="data-table" hidden>
-                    <thead>
-                      <tr>
-                        <th>服务</th>
-                        <th>目标</th>
-                        <th>数量</th>
-                        <th>类型</th>
-                        <th>状态</th>
-                        <th>下次下单</th>
-                        <th></th>
-                      </tr>
-                    </thead>
-                    <tbody id="traffic-orders-body"></tbody>
-                  </table>
+              </div>
+              <div class="ads-tabs traffic-order-tabs" role="tablist"
+                   aria-label="下单记录筛选">
+                <button type="button" class="ads-tab active"
+                        data-traffic-order-filter="once" role="tab"
+                        aria-selected="true">一次性</button>
+                <button type="button" class="ads-tab"
+                        data-traffic-order-filter="recurring" role="tab"
+                        aria-selected="false">周期下单</button>
+              </div>
+              <div id="traffic-orders-empty" class="empty" hidden></div>
+              <div class="table-wrap responsive-table">
+                <table id="traffic-orders-table" class="data-table" hidden>
+                  <thead>
+                    <tr>
+                      <th>服务</th>
+                      <th>目标</th>
+                      <th>数量</th>
+                      <th>类型</th>
+                      <th>状态</th>
+                      <th>下次下单</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="traffic-orders-body"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <div id="traffic-panel-order" hidden>
+            <section class="subcard traffic-order-card">
+              <div class="row between wrap">
+                <h3>下单</h3>
+                <button type="button" id="traffic-order-back" class="ghost small">返回下单记录</button>
+              </div>
+              <form id="traffic-order-form" class="stack">
+                <label>服务
+                  <select id="traffic-service" required></select>
+                </label>
+                <label>目标链接
+                  <input id="traffic-link" type="text" maxlength="1000"
+                         placeholder="https://t.me/..." required>
+                </label>
+                <div class="grid two">
+                  <label>数量
+                    <input id="traffic-quantity" type="number" min="1" value="100" required>
+                  </label>
+                  <label>下单类型
+                    <select id="traffic-kind">
+                      <option value="once">一次性下单</option>
+                      <option value="recurring">周期下单</option>
+                    </select>
+                  </label>
                 </div>
-              </section>
-            </div>
+                <div id="traffic-recurring-fields" class="grid two" hidden>
+                  <label>天数
+                    <input id="traffic-days" type="number" min="1" max="365" value="7">
+                  </label>
+                  <label>每天时间
+                    <input id="traffic-time" type="time" value="10:00">
+                  </label>
+                </div>
+                <p id="traffic-min-hint" class="muted small-text"></p>
+                <button type="submit" class="primary">提交下单</button>
+              </form>
+              <div id="traffic-order-result" class="result" hidden></div>
+            </section>
           </div>
 
           <div id="traffic-panel-config" hidden>
