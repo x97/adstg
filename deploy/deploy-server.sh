@@ -68,14 +68,23 @@ if ! id -u "$APP_USER" >/dev/null 2>&1; then
 fi
 
 # ---- 3. source checkout ----------------------------------------------------
-if [[ -d "$SOURCE_DIR/.git" ]]; then
-    log "updating source checkout $SOURCE_DIR"
-    git -C "$SOURCE_DIR" fetch --depth=1 origin "$DEPLOY_REVISION"
-    git -C "$SOURCE_DIR" reset --hard FETCH_HEAD
-else
-    log "cloning $REPO_URL to $SOURCE_DIR"
-    rm -rf "$SOURCE_DIR"
-    git clone --depth=1 --branch "$DEPLOY_REVISION" "$REPO_URL" "$SOURCE_DIR"
+# Update the checkout first, then re-exec so the rest of this run comes from
+# the freshly pulled script. Without this, git replacing the running file can
+# mix an old and a new version of the deploy logic.
+if [[ "${ADSTG_DEPLOY_REEXEC:-0}" != "1" ]]; then
+    if [[ -d "$SOURCE_DIR/.git" ]]; then
+        log "updating source checkout $SOURCE_DIR"
+        git -C "$SOURCE_DIR" fetch --depth=1 origin "$DEPLOY_REVISION"
+        git -C "$SOURCE_DIR" reset --hard FETCH_HEAD
+    else
+        log "cloning $REPO_URL to $SOURCE_DIR"
+        rm -rf "$SOURCE_DIR"
+        git clone --depth=1 --branch "$DEPLOY_REVISION" "$REPO_URL" "$SOURCE_DIR"
+    fi
+    [[ -f "$SOURCE_DIR/pyproject.toml" ]] || die "source checkout is incomplete"
+    [[ -f "$SOURCE_DIR/docs/schema.sql" ]] || die "docs/schema.sql is missing"
+    export ADSTG_DEPLOY_REEXEC=1
+    exec bash "$SOURCE_DIR/deploy/deploy-server.sh" "$@"
 fi
 [[ -f "$SOURCE_DIR/pyproject.toml" ]] || die "source checkout is incomplete"
 [[ -f "$SOURCE_DIR/docs/schema.sql" ]] || die "docs/schema.sql is missing"
