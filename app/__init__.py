@@ -1,0 +1,1 @@
+"""AutoTgPost application package."""

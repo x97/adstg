@@ -1,0 +1,1191 @@
+"""Telegram Ads account management, aggregation and moderation overview."""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import re
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from app.channel_tool.ads_api import AdsApiClient
+from app.channel_tool.botfather import image_dimensions
+from app.channel_tool.service import ToolError
+from app.channel_tool.store import ChannelStore
+from app.config import Settings
+
+_STATUS_LABELS = {
+    "active": "投放中",
+    "in_review": "审核中",
+    "declined": "审核未通过",
+    "ready_for_review": "待提交审核",
+    "on_hold": "已搁置",
+    "stopped": "已停止",
+}
+_STATUS_ORDER = {
+    "active": 0,
+    "in_review": 1,
+    "ready_for_review": 2,
+    "declined": 3,
+    "on_hold": 4,
+    "stopped": 5,
+}
+_REVIEW_STATUSES = {"in_review", "declined", "ready_for_review", "on_hold"}
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_AD_CHANNEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
+_AD_TITLE_MAX_BYTES = 128
+_AD_TEXT_MAX = 160
+_AD_URL_MAX = 256
+_AD_PHOTO_MAX_BYTES = 5 * 1024 * 1024
+_AD_PHOTO_SIZE = (640, 360)
+_AD_CHANNEL_MAX = 100
+_CHANNEL_CACHE_SECONDS = 300.0
+_CHANNEL_ERROR_MESSAGES = {
+    "CHANNEL_TOO_SMALL": (
+        "目标频道订阅人数不足 1000；Telegram Ads 要求投放频道至少有 "
+        "1000 订阅者"
+    ),
+    "CHANNEL_ID_INVALID": "频道链接无效，请使用公开频道 @username",
+    "CHANNEL_ID_UNKNOWN": "无法识别该频道，请先确认频道链接",
+    "CHANNEL_NOT_FOUND": "找不到该频道，请确认它是公开频道",
+    "CHANNEL_PRIVATE": "私有频道不能作为投流目标",
+    "CHANNEL_BANNED": "该频道已被限制，不能作为投流目标",
+}
+
+
+@dataclass(frozen=True)
+class AdsAccount:
+    account_id: str
+    title: str
+    currency: str
+    spent_budget: float
+    remaining_budget: float
+    ads_budget: float
+    token_row_id: int
+    token_label: str
+    is_primary: bool
+    token: str
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "account_id": self.account_id,
+            "title": self.title,
+            "currency": self.currency,
+            "spent_budget": self.spent_budget,
+            "remaining_budget": self.remaining_budget,
+            "ads_budget": self.ads_budget,
+            "token_id": self.token_row_id,
+            "token_label": self.token_label,
+            "is_primary": self.is_primary,
+        }
+
+
+class AdsService:
+    """Loads Ads API tokens, discovers their ad accounts and aggregates ads."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        store: ChannelStore,
+        api: AdsApiClient | None = None,
+        *,
+        profile_resolver: (
+            Callable[[str], Awaitable[dict[str, Any]]] | None
+        ) = None,
+        cache_seconds: float = 60.0,
+    ) -> None:
+        self._settings = settings
+        self._store = store
+        self._api = api or AdsApiClient(
+            proxy=settings.telegram_ads_proxy or settings.telegram_proxy
+        )
+        self._profile_resolver = profile_resolver
+        self._cache_seconds = cache_seconds
+        self._cache_at = 0.0
+        self._cache_accounts: list[AdsAccount] = []
+        self._cache_errors: list[dict[str, Any]] = []
+        self._channel_cache: dict[
+            tuple[str, str], tuple[float, dict[str, Any]]
+        ] = {}
+        self._profile_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._lock = asyncio.Lock()
+
+    async def close(self) -> None:
+        await self._api.close()
+
+    # ---- tokens ----------------------------------------------------------
+
+    async def list_tokens(self) -> list[dict[str, Any]]:
+        rows = await self._store.list_ads_tokens()
+        return [self._public_token(row) for row in rows]
+
+    async def add_token(self, token: str, label: str = "") -> dict[str, Any]:
+        clean_token = (token or "").strip()
+        if not clean_token:
+            raise ToolError(
+                "ADS_TOKEN_REQUIRED",
+                "请输入 Telegram Ads API token",
+                status=400,
+            )
+        if len(clean_token) > 4096:
+            raise ToolError(
+                "ADS_TOKEN_INVALID",
+                "API token 长度不正确",
+                status=400,
+            )
+        current = await self._api.get_current_account(clean_token)
+        if not current:
+            raise ToolError(
+                "ADS_ACCOUNT_EMPTY",
+                "该 token 没有返回广告账号信息",
+                status=502,
+            )
+        account_id = str(current.get("account_id") or "")
+        title = str(current.get("title") or "")
+        currency = str(current.get("currency") or "")
+        clean_label = (label or "").strip()[:64]
+        row = await self._store.save_ads_token(
+            token=clean_token,
+            label=clean_label,
+            account_id=account_id,
+            account_title=title,
+            currency=currency,
+        )
+        await self._invalidate()
+        return self._public_token(row)
+
+    async def delete_token(self, token_row_id: int) -> None:
+        row = await self._store.get_ads_token(token_row_id)
+        if row is None:
+            raise ToolError("ADS_TOKEN_NOT_FOUND", "Ads token 不存在", status=404)
+        await self._store.delete_ads_token(token_row_id)
+        await self._invalidate()
+
+    async def _invalidate(self) -> None:
+        self._cache_at = 0.0
+        self._cache_accounts = []
+        self._cache_errors = []
+        self._channel_cache.clear()
+
+    @staticmethod
+    def _public_token(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "label": str(row.get("label") or ""),
+            "account_id": str(row.get("account_id") or ""),
+            "account_title": str(row.get("account_title") or ""),
+            "currency": str(row.get("currency") or ""),
+            "last_error": row.get("last_error"),
+            "last_checked_at": row.get("last_checked_at"),
+            "created_at": row.get("created_at"),
+        }
+
+    # ---- accounts --------------------------------------------------------
+
+    async def list_accounts(
+        self, *, force: bool = False
+    ) -> tuple[list[AdsAccount], list[dict[str, Any]]]:
+        now = time.monotonic()
+        if (
+            not force
+            and self._cache_at
+            and now - self._cache_at < self._cache_seconds
+        ):
+            return list(self._cache_accounts), list(self._cache_errors)
+
+        async with self._lock:
+            if (
+                not force
+                and self._cache_at
+                and now - self._cache_at < self._cache_seconds
+            ):
+                return list(self._cache_accounts), list(self._cache_errors)
+
+            rows = await self._store.list_ads_tokens()
+            results = await asyncio.gather(
+                *(self._load_token_accounts(row) for row in rows)
+            )
+            accounts: list[AdsAccount] = []
+            errors: list[dict[str, Any]] = []
+            for token_accounts, token_errors in results:
+                accounts.extend(token_accounts)
+                errors.extend(token_errors)
+
+            chosen: dict[str, AdsAccount] = {}
+            for account in accounts:
+                existing = chosen.get(account.account_id)
+                if existing is None or (
+                    account.is_primary and not existing.is_primary
+                ):
+                    chosen[account.account_id] = account
+
+            self._cache_accounts = sorted(
+                chosen.values(), key=lambda item: item.title.lower()
+            )
+            self._cache_errors = errors
+            self._cache_at = time.monotonic()
+            return list(self._cache_accounts), list(self._cache_errors)
+
+    async def _load_token_accounts(
+        self, row: dict[str, Any]
+    ) -> tuple[list[AdsAccount], list[dict[str, Any]]]:
+        token = str(row.get("token") or "")
+        token_row_id = int(row["id"])
+        label = (
+            str(row.get("label") or "").strip()
+            or str(row.get("account_title") or "").strip()
+            or f"Token #{token_row_id}"
+        )
+        errors: list[dict[str, Any]] = []
+        try:
+            current = await self._api.get_current_account(token)
+        except ToolError as exc:
+            await self._store.update_ads_token_check(
+                token_row_id,
+                last_error=exc.message,
+            )
+            errors.append(
+                {
+                    "token_id": token_row_id,
+                    "token_label": label,
+                    "code": exc.code,
+                    "message": exc.message,
+                }
+            )
+            return [], errors
+
+        related: list[dict[str, Any]] = []
+        try:
+            related = await self._api.get_related_accounts(token)
+        except ToolError as exc:
+            # Non-agency advertiser accounts cannot list related accounts;
+            # the primary account is still perfectly usable.
+            if exc.code not in {"ADS_FORBIDDEN", "ADS_MAIN_ACCOUNT_REQUIRED"}:
+                errors.append(
+                    {
+                        "token_id": token_row_id,
+                        "token_label": label,
+                        "code": exc.code,
+                        "message": f"关联账号读取失败：{exc.message}",
+                    }
+                )
+
+        accounts = [self._account(current, row, label, True)]
+        for item in related:
+            account_id = str(item.get("account_id") or "")
+            if account_id and account_id != accounts[0].account_id:
+                accounts.append(self._account(item, row, label, False))
+
+        primary = accounts[0]
+        await self._store.update_ads_token_check(
+            token_row_id,
+            account_id=primary.account_id,
+            account_title=primary.title,
+            currency=primary.currency,
+            last_error=None,
+        )
+        return accounts, errors
+
+    @staticmethod
+    def _account(
+        item: dict[str, Any],
+        token_row: dict[str, Any],
+        label: str,
+        is_primary: bool,
+    ) -> AdsAccount:
+        return AdsAccount(
+            account_id=str(item.get("account_id") or ""),
+            title=str(item.get("title") or "")
+            or str(token_row.get("account_title") or "")
+            or f"Account {item.get('account_id')}",
+            currency=str(item.get("currency") or ""),
+            spent_budget=_as_float(item.get("spent_budget")),
+            remaining_budget=_as_float(item.get("remaining_budget")),
+            ads_budget=_as_float(item.get("ads_budget")),
+            token_row_id=int(token_row["id"]),
+            token_label=label,
+            is_primary=is_primary,
+            token=str(token_row.get("token") or ""),
+        )
+
+    # ---- overview --------------------------------------------------------
+
+    async def overview(
+        self,
+        *,
+        force: bool = False,
+        account_ids: set[str] | None = None,
+    ) -> dict[str, Any]:
+        accounts, account_errors = await self.list_accounts(force=force)
+        selected = [
+            account
+            for account in accounts
+            if account_ids is None or account.account_id in account_ids
+        ]
+
+        semaphore = asyncio.Semaphore(4)
+
+        async def fetch(
+            account: AdsAccount,
+        ) -> tuple[
+            AdsAccount,
+            list[dict[str, Any]],
+            bool,
+            dict[str, Any] | None,
+        ]:
+            async with semaphore:
+                try:
+                    raw_ads, truncated = await self._api.get_ads(
+                        account.token, account.account_id
+                    )
+                    return account, raw_ads, truncated, None
+                except ToolError as exc:
+                    return account, [], False, {
+                        "token_id": account.token_row_id,
+                        "token_label": account.token_label,
+                        "account_id": account.account_id,
+                        "account_title": account.title,
+                        "code": exc.code,
+                        "message": exc.message,
+                    }
+
+        results = await asyncio.gather(*(fetch(account) for account in selected))
+        ads: list[dict[str, Any]] = []
+        errors = list(account_errors)
+        truncated: list[dict[str, Any]] = []
+        for account, raw_ads, was_truncated, error in results:
+            if error is not None:
+                errors.append(error)
+                continue
+            ads.extend(
+                self._ad(item, account) for item in raw_ads
+            )
+            if was_truncated:
+                truncated.append(
+                    {
+                        "account_id": account.account_id,
+                        "account_title": account.title,
+                    }
+                )
+
+        ads.sort(
+            key=lambda item: (
+                _STATUS_ORDER.get(str(item["status"]), 99),
+                -int(item.get("created_date") or 0),
+            )
+        )
+        review = [item for item in ads if item["status"] in _REVIEW_STATUSES]
+        summary = self._summary(accounts, selected, ads)
+        return {
+            "accounts": [account.public() for account in accounts],
+            "ads": ads,
+            "review": review,
+            "summary": summary,
+            "errors": errors,
+            "truncated": truncated,
+            "fetched_at": datetime.now(UTC).isoformat(),
+        }
+
+    @staticmethod
+    def _ad(item: dict[str, Any], account: AdsAccount) -> dict[str, Any]:
+        status = str(item.get("status") or "")
+        decline_raw = item.get("decline_reason")
+        decline: dict[str, str] | None = None
+        photo_raw = item.get("photo")
+        photo: dict[str, str] | None = None
+        if isinstance(photo_raw, dict):
+            photo_url = str(photo_raw.get("photo_url") or "").strip()
+            if photo_url:
+                photo = {
+                    "photo_id": str(photo_raw.get("photo_id") or ""),
+                    "photo_url": photo_url,
+                }
+        if isinstance(decline_raw, dict):
+            description = _plain_text(str(decline_raw.get("description_html") or ""))
+            text = str(decline_raw.get("text") or "").strip()
+            if text or description:
+                decline = {
+                    "text": text,
+                    "description": description,
+                }
+        return {
+            "ad_id": _as_int(item.get("ad_id")),
+            "account_id": account.account_id,
+            "account_title": account.title,
+            "token_id": account.token_row_id,
+            "currency": str(item.get("currency") or account.currency or ""),
+            "title": str(item.get("title") or ""),
+            "text": str(item.get("text") or ""),
+            "status": status,
+            "status_label": _STATUS_LABELS.get(status, status or "未知"),
+            "decline_reason": decline,
+            "photo": photo,
+            "promote_url": str(item.get("promote_url") or ""),
+            "cpm": _as_float(item.get("cpm")),
+            "impression_frequency": _as_optional_int(
+                item.get("impression_frequency")
+            ),
+            "show_userpic": bool(item.get("show_userpic")),
+            "views": _as_int(item.get("views")),
+            "opens": _as_int(item.get("opens")),
+            "clicks": _as_int(item.get("clicks")),
+            "actions": _as_int(item.get("actions")),
+            "action_type": item.get("action_type"),
+            "spent_budget": _as_float(item.get("spent_budget")),
+            "remaining_budget": _as_float(item.get("remaining_budget")),
+            "daily_spent_budget": _as_optional_float(
+                item.get("daily_spent_budget")
+            ),
+            "daily_budget_limit": _as_optional_float(
+                item.get("daily_budget_limit")
+            ),
+            "is_paused": bool(item.get("is_paused")),
+            "created_date": _as_int(item.get("created_date")),
+            "activate_date": _as_optional_int(item.get("activate_date")),
+            "deactivate_date": _as_optional_int(item.get("deactivate_date")),
+        }
+
+    @staticmethod
+    def _summary(
+        accounts: list[AdsAccount],
+        selected: list[AdsAccount],
+        ads: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        counts: dict[str, int] = {}
+        review_count = 0
+        views = 0
+        clicks = 0
+        opens = 0
+        actions = 0
+        spent_by_currency: dict[str, float] = {}
+        balance_by_currency: dict[str, float] = {}
+        remaining_by_currency: dict[str, float] = {}
+        for ad in ads:
+            status = str(ad["status"])
+            counts[status] = counts.get(status, 0) + 1
+            if status in _REVIEW_STATUSES:
+                review_count += 1
+            views += int(ad.get("views") or 0)
+            clicks += int(ad.get("clicks") or 0)
+            opens += int(ad.get("opens") or 0)
+            actions += int(ad.get("actions") or 0)
+            currency = str(ad.get("currency") or "")
+            spent_by_currency[currency] = spent_by_currency.get(
+                currency, 0.0
+            ) + float(ad.get("spent_budget") or 0)
+            remaining_by_currency[currency] = remaining_by_currency.get(
+                currency, 0.0
+            ) + float(ad.get("remaining_budget") or 0)
+        for account in selected:
+            currency = account.currency
+            balance_by_currency[currency] = balance_by_currency.get(
+                currency, 0.0
+            ) + float(account.remaining_budget or 0)
+            remaining_by_currency.setdefault(currency, 0.0)
+        return {
+            "account_count": len(accounts),
+            "selected_account_count": len(selected),
+            "ad_count": len(ads),
+            "review_count": review_count,
+            "status_counts": counts,
+            "views": views,
+            "clicks": clicks,
+            "opens": opens,
+            "actions": actions,
+            "spent_by_currency": spent_by_currency,
+            "balance_by_currency": balance_by_currency,
+            "remaining_by_currency": remaining_by_currency,
+        }
+
+    # ---- target / promoted channel lookup -------------------------------
+
+    async def resolve_channels(
+        self,
+        account_id: str,
+        *,
+        promote_url: str = "",
+        channel_links: str = "",
+    ) -> dict[str, Any]:
+        """Resolve the promoted object and every target channel.
+
+        Target channels use the official ``getTargetChannel`` eligibility
+        check (public channels with at least 1000 subscribers).  The promoted
+        link may be a channel or a bot and uses a connected Telegram account
+        for its name/avatar, so a small promoted channel and bot links work.
+        """
+        account = await self._resolve_account(account_id)
+        targets = (
+            parse_target_channels(channel_links)
+            if (channel_links or "").strip()
+            else []
+        )
+        now = time.monotonic()
+        resolved_targets = await asyncio.gather(
+            *(
+                self._resolve_target_channel(account, channel, now)
+                for channel in targets
+            )
+        )
+        targets_info = [
+            info for info, _ in resolved_targets if info is not None
+        ]
+        target_errors = [
+            error for _, error in resolved_targets if error is not None
+        ]
+
+        promote_ref = _promote_channel(promote_url)
+        promote, promote_error = await self._resolve_promote_profile(
+            account, promote_ref, now
+        )
+        return {
+            "promote": promote,
+            "promote_error": promote_error,
+            "targets": targets_info,
+            "target_errors": target_errors,
+            "resolved_at": datetime.now(UTC).isoformat(),
+        }
+
+    async def _resolve_target_channel(
+        self,
+        account: AdsAccount,
+        channel: str,
+        now: float,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        key = (account.account_id, channel.lower())
+        cached = self._channel_cache.get(key)
+        if cached is not None and now - cached[0] < _CHANNEL_CACHE_SECONDS:
+            return dict(cached[1]), None
+        try:
+            raw = await self._api.get_target_channel(account.token, channel)
+        except ToolError as exc:
+            return None, self._channel_error(channel, exc)
+        channel_id = _as_int(raw.get("channel_id"))
+        if not channel_id:
+            return None, {
+                "channel": channel,
+                "code": "CHANNEL_NOT_FOUND",
+                "message": "Telegram Ads API 没有返回频道信息",
+            }
+        info = {
+            "channel": channel,
+            "kind": "channel",
+            "channel_id": channel_id,
+            "title": str(raw.get("title") or channel),
+            "username": str(raw.get("username") or "").lstrip("@"),
+            "photo_url": str(raw.get("photo_url") or ""),
+        }
+        self._channel_cache[key] = (now, info)
+        return dict(info), None
+
+    async def _resolve_promote_profile(
+        self,
+        account: AdsAccount,
+        ref: str,
+        now: float,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        if not ref:
+            return None, None
+        key = ref.lower()
+        cached = self._profile_cache.get(key)
+        if cached is not None and now - cached[0] < _CHANNEL_CACHE_SECONDS:
+            return dict(cached[1]), None
+
+        is_bot = key.endswith("bot")
+        resolver_error: ToolError | None = None
+        if self._profile_resolver is not None:
+            try:
+                profile = await self._profile_resolver(ref)
+            except ToolError as exc:
+                resolver_error = exc
+            except Exception as exc:
+                resolver_error = ToolError(
+                    "PROMOTE_PROFILE_FAILED",
+                    f"推广链接解析失败：{type(exc).__name__}",
+                    status=502,
+                )
+            else:
+                if profile:
+                    info = {
+                        "channel": ref,
+                        "kind": str(
+                            profile.get("kind")
+                            or ("bot" if is_bot else "channel")
+                        ),
+                        "channel_id": 0,
+                        "title": str(profile.get("title") or ref),
+                        "username": str(
+                            profile.get("username") or ""
+                        ).lstrip("@"),
+                        "photo_url": str(profile.get("photo_url") or ""),
+                    }
+                    self._profile_cache[key] = (now, info)
+                    return dict(info), None
+
+        # A small promoted channel can still be resolved by Ads for its
+        # metadata, though its avatar may be missing.  Bots have no useful
+        # getTargetChannel fallback.
+        if not is_bot:
+            try:
+                raw = await self._api.get_target_channel(
+                    account.token, ref
+                )
+            except ToolError as exc:
+                error = self._channel_error(ref, exc)
+                if resolver_error is not None:
+                    error = {
+                        "channel": ref,
+                        "code": resolver_error.code,
+                        "message": resolver_error.message,
+                    }
+                return None, error
+            channel_id = _as_int(raw.get("channel_id"))
+            if channel_id:
+                info = {
+                    "channel": ref,
+                    "kind": "channel",
+                    "channel_id": channel_id,
+                    "title": str(raw.get("title") or ref),
+                    "username": str(raw.get("username") or "").lstrip("@"),
+                    "photo_url": str(raw.get("photo_url") or ""),
+                }
+                self._profile_cache[key] = (now, info)
+                return dict(info), None
+
+        if resolver_error is not None:
+            return None, {
+                "channel": ref,
+                "code": resolver_error.code,
+                "message": resolver_error.message,
+            }
+        return None, {
+            "channel": ref,
+            "code": "PROMOTE_PROFILE_UNAVAILABLE",
+            "message": (
+                "未能解析推广机器人；预览将不显示头像，但可以正常创建"
+                if is_bot
+                else "未能解析推广链接；预览将不显示头像"
+            ),
+        }
+
+    @staticmethod
+    def _channel_error(channel: str, exc: ToolError) -> dict[str, Any]:
+        api_code = ""
+        if isinstance(exc.details, dict):
+            api_code = str(exc.details.get("api_code") or "")
+        message = (
+            _CHANNEL_ERROR_MESSAGES.get(api_code)
+            or _CHANNEL_ERROR_MESSAGES.get(exc.code)
+            or exc.message
+        )
+        return {
+            "channel": channel,
+            "code": api_code or exc.code,
+            "message": message,
+        }
+
+    async def fetch_channel_photo(self, url: str) -> tuple[bytes, str]:
+        return await self._api.fetch_channel_photo(url)
+
+    async def fetch_ad_photo(self, url: str) -> tuple[bytes, str]:
+        return await self._api.fetch_ad_photo(url)
+
+    # ---- create ----------------------------------------------------------
+
+    async def create_ad(
+        self,
+        account_id: str,
+        *,
+        title: str,
+        text: str,
+        promote_url: str,
+        cpm: float,
+        initial_budget: float,
+        channel_links: str,
+        photo_data: bytes | None = None,
+        show_userpic: bool = False,
+        impression_frequency: int | None = None,
+        is_paused: bool = False,
+        submit_for_review: bool = True,
+    ) -> dict[str, Any]:
+        account = await self._resolve_account(account_id)
+        clean_title = (title or "").strip()
+        clean_text = (text or "").strip()
+        clean_url = (promote_url or "").strip()
+        if not clean_title:
+            raise ToolError("ADS_TITLE_REQUIRED", "请填写广告标题", status=400)
+        if len(clean_title.encode("utf-8")) > _AD_TITLE_MAX_BYTES:
+            raise ToolError(
+                "ADS_TITLE_TOO_LONG",
+                "广告标题不能超过 128 字节（约 42 个汉字）",
+                status=400,
+            )
+        if not clean_text:
+            raise ToolError("ADS_TEXT_REQUIRED", "请填写广告文案", status=400)
+        if len(clean_text) > _AD_TEXT_MAX:
+            raise ToolError(
+                "ADS_TEXT_TOO_LONG",
+                "广告文案不能超过 160 个字符",
+                status=400,
+            )
+        if not re.match(r"^(https?://|tg://)", clean_url, re.IGNORECASE):
+            raise ToolError(
+                "ADS_URL_INVALID",
+                "推广链接必须以 https://、http:// 或 tg:// 开头",
+                status=400,
+            )
+        if len(clean_url) > _AD_URL_MAX:
+            raise ToolError(
+                "ADS_URL_TOO_LONG",
+                "推广链接不能超过 256 个字符",
+                status=400,
+            )
+        channels = parse_target_channels(channel_links)
+        try:
+            clean_cpm = float(cpm)
+        except (TypeError, ValueError):
+            raise ToolError("ADS_CPM_INVALID", "CPM 必须是数字", status=400) from None
+        if clean_cpm <= 0:
+            raise ToolError("ADS_CPM_INVALID", "CPM 必须大于 0", status=400)
+        try:
+            clean_budget = float(initial_budget)
+        except (TypeError, ValueError):
+            raise ToolError(
+                "ADS_BUDGET_INVALID", "初始预算必须是数字", status=400
+            ) from None
+        if clean_budget < 0:
+            raise ToolError(
+                "ADS_BUDGET_INVALID", "初始预算不能为负数", status=400
+            )
+        if not is_paused and submit_for_review and clean_budget <= 0:
+            raise ToolError(
+                "ADS_BUDGET_REQUIRED",
+                "要提交审核并开始投放，初始预算必须大于 0",
+                status=400,
+            )
+        if impression_frequency is not None and not 1 <= impression_frequency <= 4:
+            raise ToolError(
+                "ADS_FREQUENCY_INVALID",
+                "每日展示次数必须在 1–4 之间",
+                status=400,
+            )
+
+        photo_id: str | None = None
+        if photo_data:
+            if len(photo_data) > _AD_PHOTO_MAX_BYTES:
+                raise ToolError(
+                    "ADS_PHOTO_TOO_LARGE",
+                    "广告图片不能超过 5 MB",
+                    status=400,
+                )
+            try:
+                width, height, image_type = image_dimensions(photo_data)
+            except ValueError:
+                raise ToolError(
+                    "ADS_PHOTO_FORMAT",
+                    "广告图片必须是 JPG 或 PNG",
+                    status=400,
+                ) from None
+            if (width, height) != _AD_PHOTO_SIZE:
+                raise ToolError(
+                    "ADS_PHOTO_SIZE",
+                    f"广告图片尺寸必须是 640×360，当前图片为 {width}×{height}",
+                    status=400,
+                )
+            uploaded = await self._api.upload_ad_photo(
+                account.token,
+                account.account_id,
+                photo_data,
+                image_type=image_type,
+            )
+            photo_id = str(uploaded.get("photo_id") or "")
+            if not photo_id:
+                raise ToolError(
+                    "ADS_PHOTO_UPLOAD_FAILED",
+                    "广告图片上传失败，请稍后重试",
+                    status=502,
+                )
+
+        raw = await self._api.create_channel_ad(
+            account.token,
+            account.account_id,
+            title=clean_title,
+            text=clean_text,
+            promote_url=clean_url,
+            cpm=clean_cpm,
+            channel_ids=channels,
+            initial_budget=clean_budget,
+            photo_id=photo_id,
+            show_userpic=show_userpic and not photo_id,
+            impression_frequency=impression_frequency,
+            is_paused=is_paused,
+        )
+        ad_id = _as_int(raw.get("ad_id"))
+        if not ad_id:
+            raise ToolError(
+                "ADS_CREATE_FAILED",
+                "Telegram Ads API 没有返回新广告 ID",
+                status=502,
+            )
+        status = str(raw.get("status") or "")
+        if submit_for_review and not is_paused and status == "ready_for_review":
+            raw = await self._api.submit_ad_for_review(
+                account.token, account.account_id, ad_id
+            )
+        result = self._ad(raw, account)
+        result["created"] = True
+        return result
+
+    # ---- actions ---------------------------------------------------------
+
+    async def ad_action(
+        self,
+        account_id: str,
+        ad_id: int,
+        action: str,
+    ) -> dict[str, Any]:
+        actions = {
+            "pause": "pause_ad",
+            "resume": "resume_ad",
+            "submit_review": "submit_ad_for_review",
+        }
+        method_name = actions.get(action)
+        if method_name is None:
+            raise ToolError("ADS_ACTION_UNKNOWN", "不支持的广告操作", status=400)
+        if ad_id <= 0:
+            raise ToolError("ADS_AD_INVALID", "广告 ID 不正确", status=400)
+
+        account = await self._resolve_account(account_id)
+        method = getattr(self._api, method_name)
+        raw = await method(account.token, account.account_id, ad_id)
+        if not raw:
+            raise ToolError(
+                "ADS_ACTION_FAILED",
+                "Telegram Ads API 没有返回更新后的广告",
+                status=502,
+            )
+        return self._ad(raw, account)
+
+    async def edit_ad_title(
+        self, account_id: str, ad_id: int, title: str
+    ) -> dict[str, Any]:
+        if ad_id <= 0:
+            raise ToolError("ADS_AD_INVALID", "广告 ID 不正确", status=400)
+        clean_title = (title or "").strip()
+        if not clean_title:
+            raise ToolError("ADS_TITLE_REQUIRED", "请填写广告标题", status=400)
+        if len(clean_title.encode("utf-8")) > _AD_TITLE_MAX_BYTES:
+            raise ToolError(
+                "ADS_TITLE_TOO_LONG",
+                "广告标题不能超过 128 字节（约 42 个汉字）",
+                status=400,
+            )
+        account = await self._resolve_account(account_id)
+        raw = await self._api.edit_ad_title(
+            account.token, account.account_id, ad_id, clean_title
+        )
+        if not raw:
+            raise ToolError(
+                "ADS_ACTION_FAILED",
+                "Telegram Ads API 没有返回更新后的广告",
+                status=502,
+            )
+        return self._ad(raw, account)
+
+    async def edit_ad(
+        self,
+        account_id: str,
+        ad_id: int,
+        *,
+        title: str | None = None,
+        text: str | None = None,
+        promote_url: str | None = None,
+        cpm: float | None = None,
+        impression_frequency: int | None = None,
+    ) -> dict[str, Any]:
+        if ad_id <= 0:
+            raise ToolError("ADS_AD_INVALID", "广告 ID 不正确", status=400)
+        clean_title = title.strip() if title is not None else None
+        clean_text = text.strip() if text is not None else None
+        clean_url = promote_url.strip() if promote_url is not None else None
+        if clean_title is not None:
+            if not clean_title:
+                raise ToolError("ADS_TITLE_REQUIRED", "请填写广告标题", status=400)
+            if len(clean_title.encode("utf-8")) > _AD_TITLE_MAX_BYTES:
+                raise ToolError(
+                    "ADS_TITLE_TOO_LONG",
+                    "广告标题不能超过 128 字节（约 42 个汉字）",
+                    status=400,
+                )
+        if clean_text is not None:
+            if not clean_text:
+                raise ToolError("ADS_TEXT_REQUIRED", "请填写广告文案", status=400)
+            if len(clean_text) > _AD_TEXT_MAX:
+                raise ToolError(
+                    "ADS_TEXT_TOO_LONG",
+                    "广告文案不能超过 160 个字符",
+                    status=400,
+                )
+        if clean_url is not None:
+            if not re.match(r"^(https?://|tg://)", clean_url, re.IGNORECASE):
+                raise ToolError(
+                    "ADS_URL_INVALID",
+                    "推广链接必须以 https://、http:// 或 tg:// 开头",
+                    status=400,
+                )
+            if len(clean_url) > _AD_URL_MAX:
+                raise ToolError(
+                    "ADS_URL_TOO_LONG",
+                    "推广链接不能超过 256 个字符",
+                    status=400,
+                )
+        if cpm is not None:
+            try:
+                cpm = float(cpm)
+            except (TypeError, ValueError):
+                raise ToolError(
+                    "ADS_CPM_INVALID", "CPM 必须是数字", status=400
+                ) from None
+            if cpm <= 0:
+                raise ToolError("ADS_CPM_INVALID", "CPM 必须大于 0", status=400)
+        if impression_frequency is not None and not 1 <= impression_frequency <= 4:
+            raise ToolError(
+                "ADS_FREQUENCY_INVALID",
+                "每日展示次数必须在 1–4 之间",
+                status=400,
+            )
+        if all(
+            value is None
+            for value in (
+                clean_title,
+                clean_text,
+                clean_url,
+                cpm,
+                impression_frequency,
+            )
+        ):
+            raise ToolError(
+                "ADS_EDIT_EMPTY",
+                "没有需要修改的广告字段",
+                status=400,
+            )
+        account = await self._resolve_account(account_id)
+        raw = await self._api.edit_ad(
+            account.token,
+            account.account_id,
+            ad_id,
+            title=clean_title,
+            text=clean_text,
+            promote_url=clean_url,
+            cpm=cpm,
+            impression_frequency=impression_frequency,
+        )
+        if not raw:
+            raise ToolError(
+                "ADS_ACTION_FAILED",
+                "Telegram Ads API 没有返回更新后的广告",
+                status=502,
+            )
+        return self._ad(raw, account)
+
+    async def delete_ad(self, account_id: str, ad_id: int) -> dict[str, Any]:
+        """Delete an inactive ad and return its unused budget to the account.
+
+        Telegram requires the ad to be inactive for at least 10 minutes.  Any
+        remaining ad budget is withdrawn with ``decreaseAdBudget`` first so it
+        is not lost when the ad is removed.
+        """
+        if ad_id <= 0:
+            raise ToolError("ADS_AD_INVALID", "广告 ID 不正确", status=400)
+        account = await self._resolve_account(account_id)
+        raw = await self._api.get_ad_by_id(
+            account.token, account.account_id, ad_id
+        )
+        if raw is None:
+            raise ToolError(
+                "ADS_NOT_FOUND", "广告不存在或不属于该账号", status=404
+            )
+        status = str(raw.get("status") or "")
+        if status == "active":
+            raise ToolError(
+                "ADS_DELETE_ACTIVE",
+                "广告仍在投放，请先暂停并等待至少 10 分钟后再删除",
+                status=409,
+            )
+        remaining = _as_float(raw.get("remaining_budget"))
+        if remaining > 0:
+            try:
+                await self._api.decrease_ad_budget(
+                    account.token,
+                    account.account_id,
+                    ad_id,
+                    remaining,
+                )
+            except ToolError as exc:
+                raise ToolError(
+                    "ADS_DELETE_BUDGET_FAILED",
+                    f"删除前退回剩余预算失败：{exc.message}。"
+                    "删除要求广告已停止投放至少 10 分钟。",
+                    status=exc.status,
+                    details=exc.details,
+                ) from None
+        try:
+            deleted = await self._api.delete_ad(
+                account.token, account.account_id, ad_id
+            )
+        except ToolError as exc:
+            raise ToolError(
+                "ADS_DELETE_FAILED",
+                f"Telegram Ads 服务器删除失败：{exc.message}",
+                status=exc.status,
+                details=exc.details,
+            ) from None
+        if not deleted:
+            raise ToolError(
+                "ADS_DELETE_FAILED",
+                "Telegram Ads API 没有确认广告已删除",
+                status=502,
+            )
+        return {
+            "ad_id": ad_id,
+            "account_id": account.account_id,
+            "deleted": True,
+            "returned_budget": remaining,
+            "currency": account.currency,
+        }
+
+    async def _resolve_account(self, account_id: str) -> AdsAccount:
+        accounts, _ = await self.list_accounts()
+        for account in accounts:
+            if account.account_id == account_id:
+                return account
+        accounts, _ = await self.list_accounts(force=True)
+        for account in accounts:
+            if account.account_id == account_id:
+                return account
+        raise ToolError("ADS_ACCOUNT_NOT_FOUND", "广告账号不存在", status=404)
+
+
+def parse_target_channel(value: str) -> str:
+    """Parse one public t.me link or @username into ``@username``."""
+    raw = (value or "").strip()
+    if not raw:
+        raise ToolError(
+            "ADS_CHANNEL_INVALID",
+            "频道链接不能为空",
+            status=400,
+        )
+    if raw.startswith("@"):
+        name = raw[1:]
+    else:
+        name = re.sub(r"^https?://", "", raw, flags=re.IGNORECASE)
+        name = re.sub(
+            r"^(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/",
+            "",
+            name,
+            flags=re.IGNORECASE,
+        )
+        name = (
+            name.split("/", 1)[0]
+            .split("?", 1)[0]
+            .split("#", 1)[0]
+            .lstrip("@")
+        )
+    if (
+        not name
+        or name.startswith("+")
+        or name.lower() in {"joinchat", "c", "s"}
+        or not _AD_CHANNEL_RE.fullmatch(name)
+    ):
+        raise ToolError(
+            "ADS_CHANNEL_INVALID",
+            f"频道链接无效或不支持：{value}；请使用公开频道 t.me 链接或 @username",
+            status=400,
+        )
+    return f"@{name}"
+
+
+def parse_target_channels(value: str) -> list[str]:
+    """Parse t.me links/@usernames separated by whitespace, commas or newlines."""
+    parts = [part for part in re.split(r"[\s,，;；]+", value or "") if part]
+    if not parts:
+        raise ToolError(
+            "ADS_CHANNELS_REQUIRED",
+            "请至少填写一个目标频道链接",
+            status=400,
+        )
+    channels: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        channel = parse_target_channel(part)
+        key = channel.lower()
+        if key not in seen:
+            seen.add(key)
+            channels.append(channel)
+    if len(channels) > _AD_CHANNEL_MAX:
+        raise ToolError(
+            "ADS_CHANNEL_LIMIT",
+            f"目标频道最多 {_AD_CHANNEL_MAX} 个",
+            status=400,
+        )
+    return channels
+
+
+def _promote_channel(value: str) -> str:
+    """Return the channel part of a Telegram promotion URL, if it has one."""
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    if not (
+        raw.startswith("@")
+        or re.match(
+            r"^(?:https?://)?(?:www\.)?"
+            r"(?:t\.me|telegram\.me|telegram\.dog)/",
+            raw,
+            flags=re.IGNORECASE,
+        )
+    ):
+        return ""
+    try:
+        return parse_target_channel(raw)
+    except ToolError:
+        return ""
+
+
+def _plain_text(value: str) -> str:
+    text = _HTML_TAG_RE.sub(" ", value or "")
+    return " ".join(html.unescape(text).split())
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _as_optional_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _as_optional_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None

@@ -1,0 +1,55 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-autotg}
+      POSTGRES_USER: ${POSTGRES_USER:-autotg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-autotg}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docs/schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-autotg} -d ${POSTGRES_DB:-autotg}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  admin:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-autotg}:${POSTGRES_PASSWORD:-autotg}@db:5432/${POSTGRES_DB:-autotg}
+      CHANNEL_TOOL_HOST: 0.0.0.0
+      CHANNEL_TOOL_PORT: 8090
+    ports:
+      # Keep the app private; terminate TLS in Caddy/Nginx on the host.
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - ./data/channel_tool:/app/data/channel_tool
+      - ./data/images:/app/data/images
+      - ./content/clone:/app/content/clone:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen("http://127.0.0.1:8090/readyz", timeout=5)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  pgdata:

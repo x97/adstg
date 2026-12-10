@@ -1,0 +1,151 @@
+# adstg（AutoTgPost）
+
+Telegram 增长工作台：本地 FastAPI + Telethon + PostgreSQL，用网页管理多个 Telegram 账号、频道、定时内容、BotFather 机器人、克隆机器人、Telegram Ads 投流和 AI 生图。
+
+## 运行形态
+
+只有一个运行时：
+
+```bash
+python -m app.channel_tool
+```
+
+旧的 aiogram 主 Bot 运行时已删除，不再需要 `BOT_TOKEN` 或 Webhook 配置。
+
+## 功能
+
+- 多账号同时登录，汇总所有可管理频道
+- 创建频道、修改资料、转让频道
+- 定时内容：每个频道最多一个任务，支持预览、立即发送、暂停/恢复、删除和历史
+- BotFather 机器人：创建、资料、头像、落地页图、token、转让
+- 克隆机器人：网页创建、启停、主题、删除；一个机器人只能克隆一次
+- Telegram Ads：多账号汇总、账户余额、广告列表、审核、创建、编辑、删除和内嵌详情预览
+- 引流下单：配置第三方 SMM 网站/Token/服务，支持一次性下单和按天周期下单；只负责下单，不同步上游状态
+- AI 生图：智谱 CogView-4 / Seedream 5.5，生成头像、落地页图和推广图
+- 可选 Telegram 授权登录：用 BotFather 机器人和 `/setdomain` 校验
+- 左侧菜单 + 按 Tab 懒加载，桌面和手机自适应
+- 全部管理图标使用 SVG
+
+## 快速启动
+
+```bash
+cp .env.example .env
+# 填写 DATABASE_URL、CHANNEL_TOOL_PASSWORD；Telegram API ID/Hash
+# 在网页“账号”页为每个账号单独填写
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+python scripts/apply_migrations.py
+python -m app.channel_tool
+```
+
+访问 <http://127.0.0.1:8090>。
+
+本机没有 PostgreSQL 时，可用仓库自带的嵌入式开发库：
+
+```bash
+pip install -e ".[dev,embedded-db]"
+python scripts/dev_postgres.py
+```
+
+按脚本输出设置 `DATABASE_URL`，再启动 `python -m app.channel_tool`。
+
+## 必要配置
+
+```env
+DATABASE_URL=postgresql+asyncpg://...
+CHANNEL_TOOL_PASSWORD=...
+# SQLite 内的会话/Token 加密密钥；留空回退到 CLONE_TOKEN_KEY
+TOKEN_ENCRYPTION_KEY=一个长期稳定的随机字符串
+# Telegram 授权登录的公开 HTTPS 地址（可选）
+CHANNEL_TOOL_PUBLIC_URL=https://adstg.example.com
+
+# 克隆机器人
+CLONE_TOKEN_KEY=一个长期稳定的随机字符串
+CLONE_CONTENT_DIR=content/clone
+
+# 网络代理（需要时）
+TELEGRAM_PROXY=http://127.0.0.1:7897
+TELEGRAM_ADS_PROXY=http://127.0.0.1:7897
+```
+
+`BOT_TOKEN`、`WEBHOOK_*`、`SUPER_ADMIN_IDS` 等旧 Bot 配置不再需要。
+
+## Docker
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+只启动 PostgreSQL 和 `admin` 服务。网页端口只绑定 `127.0.0.1:8090`，
+请在宿主机上用 Caddy/Nginx 终止 HTTPS。
+
+## 部署
+
+生产部署（HTTPS、systemd、备份、恢复、升级、监控）见
+[`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md)。仓库内置：
+
+- `deploy/systemd/adstg.service`：单进程 systemd 服务
+- `deploy/caddy/Caddyfile`、`deploy/nginx/adstg.conf`：HTTPS 反向代理示例
+- `deploy/backup.sh` 与 systemd timer：PostgreSQL/SQLite/会话/媒体备份
+- `.github/workflows/ci.yml`：带 PostgreSQL 的 lint、类型检查和测试
+
+## Telegram 授权登录
+
+1. 在 BotFather 创建或选择登录机器人，执行 `/setdomain`，填写网页域名
+   （不含协议）；
+2. `.env` 设置 `CHANNEL_TOOL_PUBLIC_URL=https://你的域名` 并重启；
+3. 左侧进入「授权登录」，直接粘贴 Bot Token，填写允许登录的 Telegram
+   用户 ID（可用 `@userinfobot` 查询），保存。
+
+未配置 Token 或允许用户 ID 时 Telegram 按钮不会显示，密码登录可用。
+一旦两者都配置，登录页只显示 Telegram 授权登录，密码登录自动关闭；
+列表外的用户即使完成 Telegram 授权也会被拒绝。需要恢复密码登录时，在
+「授权登录」清除 Token，或临时设置 `CHANNEL_TOOL_PASSWORD_LOGIN_ALWAYS=true`。
+
+## 克隆机器人
+
+- 在网页「克隆」页粘贴 BotFather token，选择主题并启动；
+- 也可以在「机器人」列表点击「克隆」，自动带入该机器人的 token；
+- 一个机器人只能克隆一次；
+- 网页进程和旧 Bot 进程不能同时轮询同一个 token，否则 Telegram 返回 `409 Conflict`；
+- 机器人转让成功后，关联克隆会自动停止；
+- 克隆 token 使用 `CLONE_TOKEN_KEY` 加密保存。
+
+## 定时内容
+
+- 从「频道」列表点击「定时内容」：已有任务会直接进入工作区，没有任务会提示创建；
+- 侧栏「定时内容」默认显示所有频道的定时任务列表；
+- 每个频道最多一个未归档任务；
+- 删除任务会归档并清除未来计划，历史发送记录保留；
+- 频道转让、消失或不再由工具管理后，任务会自动归档。
+
+## 数据与安全
+
+- SQLite：账号会话、频道登记、机器人 token、Ads token、AI token、网页密码状态——
+  `data/channel_tool/channel_tool.db`
+- PostgreSQL：主题内容、频道桥接、定时任务、发送历史、克隆机器人
+- 图片：`data/images`
+- 默认只监听本机；SQLite 中的会话字符串、手机号、API Hash 和各类 token
+  使用 AES-SIV 加密，密钥来自 `TOKEN_ENCRYPTION_KEY`（留空回退到
+  `CLONE_TOKEN_KEY`）。密钥必须长期稳定，更换后旧数据无法解密。
+- 数据库和 `.env` 均包含敏感信息，请勿提交或公开。
+
+详细说明见 [`docs/CHANNEL_TOOL.md`](./docs/CHANNEL_TOOL.md)。
+
+## 测试
+
+```bash
+ruff check app tests
+mypy app
+pytest -q
+```
+
+设置 `TEST_DATABASE_URL` 可运行 PostgreSQL 集成测试（测试会重建 schema，
+必须使用一次性数据库）。CI 已自动提供该数据库。
+
+## 健康检查
+
+- `GET /healthz`：进程存活，无需登录
+- `GET /readyz`：SQLite、数据目录与 PostgreSQL 均可用；否则返回 503

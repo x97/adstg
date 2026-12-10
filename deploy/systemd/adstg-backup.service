@@ -1,0 +1,9 @@
+[Unit]
+Description=adstg backup
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/adstg-backup
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

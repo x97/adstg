@@ -1,0 +1,246 @@
+# Deployment
+
+This is the production checklist for a single-server adstg deployment.
+The app is a single FastAPI process with Telethon sessions and an in-process
+scheduler. Run exactly one instance; never use `--workers`.
+
+## 1. Server requirements
+
+| Resource | Minimum | Recommended |
+| --- | --- | --- |
+| CPU | 2 vCPU | 3+ vCPU |
+| RAM | 2 GB | 4 GB |
+| Disk | 40 GB SSD | 80 GB SSD |
+| OS | Debian 12 / Ubuntu 22.04+ | same |
+| Software | Python 3.12, PostgreSQL 16, Caddy or Nginx | same |
+
+2 GB works for a few Telegram accounts and modest cloning, but image generation,
+clone runtimes and PostgreSQL leave little headroom. If the VPS supports it,
+add a 2–4 GB swap file.
+
+Open only `80/443` in the firewall. Keep `8090` bound to `127.0.0.1`.
+
+## 2. First-time setup
+
+```bash
+sudo apt update
+sudo apt install -y python3.12 python3.12-venv postgresql postgresql-client caddy git
+sudo useradd --system --create-home --shell /usr/sbin/nologin adstg
+sudo mkdir -p /opt/adstg
+sudo chown adstg:adstg /opt/adstg
+sudo -u adstg git clone <repo-url> /opt/adstg
+```
+
+Create the database:
+
+```bash
+sudo -u postgres psql <<'SQL'
+CREATE USER autotg WITH PASSWORD 'replace-with-a-long-password';
+CREATE DATABASE autotg OWNER autotg;
+SQL
+```
+
+Install the app:
+
+```bash
+cd /opt/adstg
+sudo -u adstg python3.12 -m venv .venv
+sudo -u adstg .venv/bin/pip install --upgrade pip
+sudo -u adstg .venv/bin/pip install .
+sudo -u adstg cp .env.example .env
+sudo -u adstg chmod 600 .env
+```
+
+Edit `.env` and set at least:
+
+```env
+APP_ENV=production
+LOG_LEVEL=INFO
+DATABASE_URL=postgresql+asyncpg://autotg:PASSWORD@127.0.0.1:5432/autotg
+CHANNEL_TOOL_PASSWORD=<at-least-16-random-characters>
+CHANNEL_TOOL_HOST=127.0.0.1
+CHANNEL_TOOL_PORT=8090
+CHANNEL_TOOL_PUBLIC_URL=https://adstg.example.com
+# Optional: keep password login even after Telegram login is active.
+CHANNEL_TOOL_PASSWORD_LOGIN_ALWAYS=false
+CLONE_TOKEN_KEY=<long-random-secret; never change after clones exist>
+TOKEN_ENCRYPTION_KEY=<long-random-secret; encrypts SQLite credentials>
+ADMIN_ENABLE_SCHEDULER=true
+```
+
+Generate secrets without shell history surprises:
+
+```bash
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+```
+
+Apply the schema:
+
+```bash
+cd /opt/adstg
+sudo -u adstg .venv/bin/python scripts/apply_migrations.py
+```
+
+Start the service:
+
+```bash
+sudo install -m 0644 deploy/systemd/adstg.service /etc/systemd/system/adstg.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now adstg
+journalctl -u adstg -f
+curl -fsS http://127.0.0.1:8090/healthz
+curl -fsS http://127.0.0.1:8090/readyz
+```
+
+`/readyz` returns `503` until SQLite, the data directory and PostgreSQL are
+all reachable. With `APP_ENV=production`, startup refuses to proceed unless
+`CHANNEL_TOOL_PASSWORD` is at least 12 characters and
+`TOKEN_ENCRYPTION_KEY`/`CLONE_TOKEN_KEY` is at least 16 characters and not a
+sample placeholder.
+
+## 3. HTTPS reverse proxy
+
+Use Caddy for automatic certificates:
+
+```bash
+sudo cp deploy/caddy/Caddyfile /etc/caddy/Caddyfile
+sudo sed -i 's/adstg.example.com/your-domain.example/' /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+```
+
+Nginx users can adapt `deploy/nginx/adstg.conf` and obtain a certificate with
+`certbot --nginx -d your-domain.example`.
+
+Keep the app itself on `127.0.0.1:8090`; the proxy terminates TLS and forwards
+`X-Forwarded-Proto`. Session cookies are marked `Secure` whenever
+`CHANNEL_TOOL_PUBLIC_URL` starts with `https://`.
+
+## 4. Telegram OAuth login
+
+The optional “Login with Telegram” button needs a BotFather bot whose token is
+managed in adstg:
+
+1. Create or import a bot under **机器人** (BotFather).
+2. In BotFather run `/setdomain`, choose that bot and enter the bare domain,
+   e.g. `adstg.example.com` (no scheme, no path).
+3. Set `CHANNEL_TOOL_PUBLIC_URL=https://adstg.example.com` in `.env` and
+   restart adstg.
+4. Find your numeric Telegram user ID (for example via `@userinfobot`).
+5. Open the **授权登录** sidebar entry, paste the BotFather token, enter the
+   allowed user IDs (comma or space separated) and save. The token is verified
+   with `getMe` before it is stored.
+6. Log out and confirm the Telegram button authorizes and returns to the app.
+
+The bot token is encrypted in SQLite and never sent to Telegram’s OAuth page.
+As soon as both a token and allowed user IDs are configured, password login is
+disabled automatically and the login page shows only Telegram authorization.
+Everyone not on the allowlist is rejected. To recover from a Telegram outage,
+set `CHANNEL_TOOL_PASSWORD_LOGIN_ALWAYS=true` and restart, or clear the token
+from the 授权登录 page while still logged in. The OAuth redirect carries its
+signed payload in the URL fragment; `telegram-callback.js` decodes it and posts
+it to the app for HMAC verification.
+
+## 5. Backups
+
+`deploy/backup.sh` snapshots PostgreSQL (`pg_dump`), SQLite (online backup),
+Telethon sessions, `.env`, generated images and clone content, then applies
+retention. Install the daily timer:
+
+```bash
+sudo install -m 0750 deploy/backup.sh /usr/local/sbin/adstg-backup
+sudo install -m 0644 deploy/systemd/adstg-backup.service /etc/systemd/system/
+sudo install -m 0644 deploy/systemd/adstg-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now adstg-backup.timer
+sudo /usr/local/sbin/adstg-backup   # test once
+```
+
+Defaults: `/opt/adstg`, `/var/backups/adstg`, 14-day retention. Override with
+`APP_DIR`, `BACKUP_DIR`, `RETENTION_DAYS`, `INCLUDE_MEDIA=0`,
+`INCLUDE_CLONE=0` in the service unit.
+
+Copy backups off the server (rsync/rclone/S3). A backup on the same disk does
+not protect against disk failure.
+
+### Restore
+
+```bash
+sudo systemctl stop adstg
+sudo tar -xzf /var/backups/adstg/adstg-YYYY...tar.gz -C /tmp/adstg-restore
+# PostgreSQL
+pg_restore --clean --if-exists --no-owner \
+  --dbname=postgresql://autotg:PASSWORD@127.0.0.1:5432/autotg \
+  /tmp/adstg-restore/postgres.dump
+# SQLite (remove stale -wal/-shm first)
+sudo -u adstg cp /tmp/adstg-restore/channel_tool/channel_tool.db \
+  /opt/adstg/data/channel_tool/channel_tool.db
+sudo -u adstg rm -f /opt/adstg/data/channel_tool/channel_tool.db-wal \
+  /opt/adstg/data/channel_tool/channel_tool.db-shm
+# Sessions
+sudo -u adstg cp -p /tmp/adstg-restore/sessions/*.session* \
+  /opt/adstg/data/channel_tool/
+# Media
+sudo -u adstg tar -xzf /tmp/adstg-restore/images.tar.gz -C /opt/adstg/data
+sudo systemctl start adstg
+```
+
+Restore `.env` only if the secrets or database URL changed.
+
+## 6. Updates
+
+```bash
+cd /opt/adstg
+sudo -u adstg git pull --ff-only
+sudo -u adstg .venv/bin/pip install .
+sudo -u adstg .venv/bin/python scripts/apply_migrations.py
+sudo systemctl restart adstg
+curl -fsS http://127.0.0.1:8090/readyz
+```
+
+Always back up before applying migrations. Migrations are idempotent but not
+automatically reversible.
+
+## 7. Logs and monitoring
+
+systemd captures stdout/stderr in journald:
+
+```bash
+journalctl -u adstg --since today
+journalctl -u adstg -p warning
+```
+
+Bound journal size if the disk is small:
+
+```bash
+sudo mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nSystemMaxUse=1G\n' | \
+  sudo tee /etc/systemd/journald.conf.d/adstg.conf
+sudo systemctl restart systemd-journald
+```
+
+Caddy rotates its own access log via the `roll_size`/`roll_keep` directives;
+Nginx uses logrotate. Monitor:
+
+- `GET /healthz` — process is alive (no auth).
+- `GET /readyz` — SQLite, data dir and PostgreSQL are usable (no auth).
+- `journalctl -u adstg -p warning` for scheduler, clone and Telegram errors.
+
+## 8. Security notes
+
+- `.env`, SQLite, Telethon `.session` files and generated content contain
+  credentials. Keep `0600`/`0700` permissions and never commit them.
+- SQLite credentials are encrypted with AES-SIV using `TOKEN_ENCRYPTION_KEY`
+  (or `CLONE_TOKEN_KEY` as fallback): Telethon session strings, phone numbers,
+  API hashes, bot tokens and Ads/AI/traffic tokens. Keep the key stable — a
+  changed key makes existing secrets unreadable. The app still needs the
+  `.env` key to decrypt, so protect it with `0600` and restrict access.
+- Expose the app only over HTTPS. Do not put it on a public IP without a
+  password; the process refuses to bind non-loopback without
+  `CHANNEL_TOOL_PASSWORD`.
+- One process only: the Telethon session directory lock prevents a second
+  instance, and the scheduler assumes exclusive ownership.
+- Rotate the web password by editing `.env` and restarting; it invalidates
+  in-memory sessions.
+- Keep `CLONE_TOKEN_KEY` and `TOKEN_ENCRYPTION_KEY` stable. Changing either
+  makes existing clone bot tokens or SQLite credentials undecryptable.
+- Restrict SSH to keys and keep the OS and Python dependencies patched.

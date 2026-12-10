@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+from urllib.parse import urlparse
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+WEBHOOK_PATH = "/telegram/webhook"
+
+ALLOWED_UPDATES: tuple[str, ...] = (
+    "message",
+    "callback_query",
+    "my_chat_member",
+    "chat_member",
+)
+
+
+class Settings(BaseSettings):
+    """Runtime configuration loaded from environment / .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    app_name: str = "AutoTgPost"
+    app_env: str = "dev"
+    log_level: str = "INFO"
+
+    bot_token: SecretStr = SecretStr("")
+    telegram_proxy: str = ""
+    use_polling: bool = True
+    webhook_base_url: str = ""
+    webhook_secret: SecretStr = SecretStr("")
+    skip_webhook_setup: bool = False
+    disable_bot_runtime: bool = False
+
+    database_url: str = "postgresql+asyncpg://autotg:autotg@localhost:5432/autotg"
+
+    # Bot-level administrators. Comma/space separated Telegram user IDs.
+    super_admin_ids: str = ""
+    # Fernet key for encrypting clone bot tokens at rest.
+    clone_token_key: SecretStr = SecretStr("")
+    # Encrypts credentials/tokens in the local SQLite database. Falls back to
+    # CLONE_TOKEN_KEY when empty; keep it stable or stored secrets are lost.
+    token_encryption_key: SecretStr = SecretStr("")
+    max_clones_global: int = Field(default=20, ge=1, le=200)
+    max_clones_per_user: int = Field(default=20, ge=1, le=200)
+    clone_content_dir: str = "content/clone"
+
+    # Telethon user-account channel tool (local web UI).
+    channel_tool_password: SecretStr = SecretStr("")
+    channel_tool_host: str = "127.0.0.1"
+    channel_tool_port: int = Field(default=8090, ge=1, le=65535)
+    channel_tool_public_url: str = ""
+    # When Telegram login is active, password login is disabled unless this
+    # escape hatch is enabled (useful if Telegram becomes unreachable).
+    channel_tool_password_login_always: bool = False
+    channel_tool_session_dir: str = "data/channel_tool"
+    channel_tool_auth_ttl_hours: int = Field(default=12, ge=1, le=168)
+    channel_tool_db_path: str = "data/channel_tool/channel_tool.db"
+    channel_tool_sync_concurrency: int = Field(default=3, ge=1, le=10)
+    channel_tool_auto_connect: bool = True
+
+    # Telegram Ads (official promoteapi.telegram.org) integration.
+    telegram_ads_proxy: str = ""
+
+    # Zhipu AI image generation (CogView-4) for local avatar/banner previews.
+    zhipu_api_token: SecretStr = SecretStr("")
+    zhipu_api_base: str = "https://open.bigmodel.cn/api/paas/v4"
+    zhipu_image_model: str = "cogview-4"
+    zhipu_api_proxy: str = ""
+
+    # ByteDance Seedream 5.5 (Volcengine Ark) image generation.
+    seedream_api_token: SecretStr = SecretStr("")
+    seedream_api_base: str = "https://ark.cn-beijing.volces.com/api/v3"
+    seedream_image_model: str = "doubao-seedream-5-5-261028"
+    seedream_api_proxy: str = ""
+
+    terms_version: str = "2026-11-22"
+    default_timezone: str = "Asia/Shanghai"
+    onboarding_token_ttl_hours: int = Field(default=168, gt=0, le=720)
+    image_storage_dir: str = "data/images"
+    channel_reconcile_interval_hours: int = Field(default=6, ge=1, le=168)
+    scheduler_interval_seconds: int = Field(default=15, ge=5, le=300)
+    # The channel tool is now the primary runtime; disable only for local
+    # account-management-only runs or tests.
+    admin_enable_scheduler: bool = True
+    support_username: str = ""
+
+    @property
+    def webhook_url(self) -> str:
+        base = self.webhook_base_url.rstrip("/")
+        return f"{base}{WEBHOOK_PATH}"
+
+    @property
+    def super_admin_tg_ids(self) -> list[int]:
+        values: list[int] = []
+        for raw in self.super_admin_ids.replace(",", " ").split():
+            try:
+                value = int(raw)
+            except ValueError:
+                continue
+            if value > 0 and value not in values:
+                values.append(value)
+        return values
+
+    def validate_runtime(self) -> None:
+        """Fail fast with an actionable error before starting the bot runtime."""
+        if self.disable_bot_runtime:
+            return
+        if not self.bot_token.get_secret_value().strip():
+            raise RuntimeError("BOT_TOKEN is required")
+        if not self.use_polling:
+            if not self.webhook_base_url.strip():
+                raise RuntimeError("WEBHOOK_BASE_URL is required when USE_POLLING=false")
+            parsed = urlparse(self.webhook_base_url)
+            if parsed.scheme != "https" or not parsed.netloc:
+                raise RuntimeError("WEBHOOK_BASE_URL must be a valid https origin")
+            if parsed.path not in ("", "/"):
+                raise RuntimeError("WEBHOOK_BASE_URL must not contain a path")
+            if parsed.query or parsed.fragment:
+                raise RuntimeError("WEBHOOK_BASE_URL must not contain query or fragment")
+            if not self.webhook_secret.get_secret_value().strip():
+                raise RuntimeError("WEBHOOK_SECRET is required when USE_POLLING=false")

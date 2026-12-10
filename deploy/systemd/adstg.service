@@ -1,0 +1,29 @@
+[Unit]
+Description=adstg Telegram growth workbench
+Documentation=https://github.com/your-org/autotgpost
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=adstg
+Group=adstg
+WorkingDirectory=/opt/adstg
+EnvironmentFile=/opt/adstg/.env
+ExecStart=/opt/adstg/.venv/bin/python -m app.channel_tool
+Restart=on-failure
+RestartSec=5
+# Give the scheduler time to finish the current tick before shutdown.
+KillSignal=SIGINT
+TimeoutStopSec=75
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/adstg/data /opt/adstg/content
+LimitNOFILE=65536
+# Tokens and Telethon sessions live under data/; never run multiple workers.
+
+[Install]
+WantedBy=multi-user.target

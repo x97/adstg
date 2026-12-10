@@ -1,0 +1,1628 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>adstg · Telegram 增长工作台</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <svg class="svg-sprite" aria-hidden="true" focusable="false">
+    <symbol id="icon-channels" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+    <symbol id="icon-content" viewBox="0 0 24 24"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M16 8a5 5 0 0 1 0 8M19 5a9 9 0 0 1 0 14"/></symbol>
+    <symbol id="icon-bots" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M8 12h.01M16 12h.01M8 16h8"/></symbol>
+    <symbol id="icon-clone" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
+    <symbol id="icon-traffic" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></symbol>
+    <symbol id="icon-ads" viewBox="0 0 24 24"><path d="m3 17 6-6 4 4 8-8"/><path d="M14 7h7v7"/></symbol>
+    <symbol id="icon-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+    <symbol id="icon-sparkles" viewBox="0 0 24 24"><path d="m12 3 1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8z"/><path d="M19 14v4M17 16h4"/></symbol>
+    <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="icon-camera" viewBox="0 0 24 24"><path d="M14.5 4h-5L8 6H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/></symbol>
+  </svg>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <main class="shell">
+    <section id="gate" class="card gate">
+      <div class="gate-brand">
+        <img src="/logo.png" alt="adstg" class="brand-logo">
+        <div>
+          <strong>adstg</strong>
+          <span class="muted">Telegram 频道 · 内容 · 投流 · 克隆</span>
+        </div>
+      </div>
+      <div id="telegram-login-wrap" hidden>
+        <a id="telegram-login-link" class="telegram-login-button" href="/api/auth/telegram/start">
+          <svg class="ui-icon" aria-hidden="true"><use href="#icon-shield"></use></svg>
+          使用 Telegram 登录
+        </a>
+      </div>
+      <div id="gate-divider" class="gate-divider" hidden><span>或使用网页密码</span></div>
+      <div id="password-login-wrap">
+        <h2>网页访问密码</h2>
+        <form id="gate-form" class="stack">
+          <label>访问密码
+            <input id="gate-password" type="password" autocomplete="current-password" required>
+          </label>
+          <button type="submit" class="primary">进入</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="app" class="app-shell" hidden>
+      <aside class="sidebar card">
+        <button type="button" id="brand-home" class="sidebar-brand" aria-label="adstg 首页">
+          <img src="/logo.png" alt="" class="brand-logo">
+          <div>
+            <strong>adstg</strong>
+            <span class="muted">Telegram 增长工作台</span>
+          </div>
+        </button>
+
+        <div class="sidebar-label">菜单</div>
+        <nav class="side-nav" aria-label="主菜单">
+          <button type="button" class="side-link active" data-view="channels">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-channels"></use></svg> 频道
+          </button>
+          <button type="button" class="side-link" data-view="content">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-content"></use></svg> 定时内容
+          </button>
+          <button type="button" class="side-link" data-view="bots">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-bots"></use></svg> 机器人
+          </button>
+          <button type="button" class="side-link" data-view="clones">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-clone"></use></svg> 克隆
+          </button>
+          <button type="button" class="side-link" data-view="traffic">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-traffic"></use></svg> 引流
+          </button>
+          <button type="button" class="side-link" data-view="ads">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-ads"></use></svg> 投流
+          </button>
+          <button type="button" class="side-link" data-view="accounts">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-user"></use></svg> 账号
+          </button>
+          <button type="button" class="side-link" data-view="auth-login">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-shield"></use></svg> 授权登录
+          </button>
+        </nav>
+
+        <div class="sidebar-section">
+          <span class="sidebar-label">账号</span>
+          <div id="account-chips" class="side-accounts"></div>
+        </div>
+
+        <div class="sidebar-actions">
+          <button type="button" id="sync-all" class="ghost">同步频道</button>
+          <button type="button" id="sync-bots" class="ghost">同步机器人</button>
+          <button type="button" id="logout-web" class="ghost">退出网页</button>
+        </div>
+      </aside>
+
+
+      <div class="content">
+        <div id="add-account-panel" class="card login-panel-card" hidden>
+          <div class="row between">
+            <h3 id="login-panel-title">添加 Telegram 账号</h3>
+            <button type="button" id="close-login-panel" class="ghost">关闭</button>
+          </div>
+
+          <form id="add-account-form" class="stack">
+            <div class="grid two">
+              <label>会话名
+                <input id="new-session" type="text" pattern="[A-Za-z0-9_-]{1,32}"
+                       maxlength="32" placeholder="例如 acc1" required>
+              </label>
+              <label>手机号（国际格式）
+                <input id="new-phone" type="tel" placeholder="+8613800138000"
+                       autocomplete="tel" required>
+              </label>
+            </div>
+            <div class="grid two">
+              <label>API ID
+                <input id="new-api-id" type="number" min="1" step="1"
+                       placeholder="从 my.telegram.org 获取" required>
+              </label>
+              <label>API Hash
+                <input id="new-api-hash" type="password" autocomplete="off"
+                       maxlength="128" placeholder="从 my.telegram.org 获取" required>
+              </label>
+            </div>
+            <p class="muted small-text">
+              API ID / API Hash 按账号分别保存到本机数据库；同一个账号以后可以留空 API Hash，使用已保存值。
+            </p>
+            <button type="submit" class="primary">发送验证码</button>
+          </form>
+
+          <form id="verify-code-form" class="stack" hidden>
+            <p id="verify-code-hint" class="muted"></p>
+            <label>验证码
+              <input id="verify-code" type="text" inputmode="numeric"
+                     autocomplete="one-time-code" required>
+            </label>
+            <div class="row wrap">
+              <button type="submit" class="primary">验证并登录</button>
+              <button type="button" id="resend-code" class="ghost">重新发送</button>
+              <button type="button" id="cancel-pending" class="ghost danger-text">取消登录</button>
+            </div>
+          </form>
+
+          <form id="verify-password-form" class="stack" hidden>
+            <p class="muted">该账号开启了两步验证，请输入 Telegram 两步验证密码。</p>
+            <label>两步验证密码
+              <input id="verify-password" type="password" autocomplete="off" required>
+            </label>
+            <div class="row wrap">
+              <button type="submit" class="primary">完成登录</button>
+              <button type="button" id="cancel-pending-2" class="ghost danger-text">取消登录</button>
+            </div>
+          </form>
+        </div>
+
+        <section id="view-channels" class="view">
+          <div class="card">
+            <div class="row between wrap">
+              <div>
+                <h2>全部频道</h2>
+                <p id="channels-summary" class="muted"></p>
+              </div>
+              <div class="row wrap">
+                <label class="inline">账号
+                  <select id="account-filter">
+                    <option value="">全部账号</option>
+                  </select>
+                </label>
+                <button type="button" id="refresh-channels" class="ghost">刷新 / 同步</button>
+                <button type="button" id="go-create" class="primary">创建频道</button>
+              </div>
+            </div>
+
+            <div id="channels-empty" class="empty" hidden></div>
+            <div class="table-wrap responsive-table">
+              <table id="channels-table" hidden>
+                <thead>
+                  <tr>
+                    <th>频道</th>
+                    <th>类型</th>
+                    <th>创建者</th>
+                    <th>当前所有者</th>
+                    <th>管理账号</th>
+                    <th>状态</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="channels-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-create" class="view" hidden>
+          <div class="card">
+            <div class="row between">
+              <h2>创建频道</h2>
+              <button type="button" id="back-from-create" class="ghost">返回频道列表</button>
+            </div>
+            <p class="muted">一次创建一个频道；创建者账号自动成为频道所有者（最高权限管理员）。</p>
+            <form id="create-form" class="stack">
+              <label>创建账号
+                <select id="create-account" required></select>
+              </label>
+              <div class="grid two">
+                <label>频道名称
+                  <input id="create-title" type="text" maxlength="128"
+                         placeholder="例如：每日好物" required>
+                </label>
+                <label>类型
+                  <select id="create-kind">
+                    <option value="channel">广播频道</option>
+                    <option value="group">超级群组</option>
+                  </select>
+                </label>
+              </div>
+              <label>简介（可选，最多 255 字）
+                <textarea id="create-about" maxlength="255" rows="2"
+                          placeholder="频道简介"></textarea>
+              </label>
+              <button type="submit" class="primary">创建频道</button>
+            </form>
+            <div id="create-result" class="result" hidden></div>
+          </div>
+        </section>
+
+        <section id="view-accounts" class="view" hidden>
+          <div class="card account-hub-card">
+            <div class="row between wrap">
+              <div>
+                <h2>账号与密钥</h2>
+              </div>
+              <button type="button" id="refresh-accounts" class="ghost">刷新当前</button>
+            </div>
+            <div class="account-type-grid" role="tablist" aria-label="账号类型">
+              <button type="button" class="account-type-card active" data-account-type="telegram"
+                      role="tab" aria-selected="true">
+                <span class="account-type-icon"><svg class="ui-icon" aria-hidden="true"><use href="#icon-user"></use></svg></span>
+                <span class="account-type-copy">
+                  <strong>Telegram 账号</strong>
+                  <small id="account-type-telegram-meta">登录、连接与频道权限</small>
+                </span>
+                <span class="account-type-arrow">›</span>
+              </button>
+              <button type="button" class="account-type-card" data-account-type="ads"
+                      role="tab" aria-selected="false">
+                <span class="account-type-icon"><svg class="ui-icon" aria-hidden="true"><use href="#icon-ads"></use></svg></span>
+                <span class="account-type-copy">
+                  <strong>投流账号</strong>
+                  <small id="account-type-ads-meta">Telegram Ads API Token</small>
+                </span>
+                <span class="account-type-arrow">›</span>
+              </button>
+              <button type="button" class="account-type-card" data-account-type="ai"
+                      role="tab" aria-selected="false">
+                <span class="account-type-icon"><svg class="ui-icon" aria-hidden="true"><use href="#icon-sparkles"></use></svg></span>
+                <span class="account-type-copy">
+                  <strong>AI 生图服务</strong>
+                  <small id="account-type-ai-meta">CogView / Seedream Token</small>
+                </span>
+                <span class="account-type-arrow">›</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="account-panel-telegram" class="account-type-panel">
+          <div class="card">
+            <div class="row between wrap">
+              <div>
+                <h3>Telegram 用户账号</h3>
+              </div>
+              <button type="button" id="add-account-open" class="primary">添加 Telegram 账号</button>
+            </div>
+            <div id="accounts-list" class="account-list"></div>
+          </div>
+
+          </div>
+
+          <div id="account-panel-ads" class="account-type-panel" hidden>
+          <div class="card" id="ads-tokens-card">
+            <div class="row between wrap">
+              <div>
+                <h3>投流账号 / API Token</h3>
+              </div>
+              <button type="button" id="ads-add-token-open" class="primary">添加 API Token</button>
+            </div>
+            <div id="ads-token-list" class="stack"></div>
+          </div>
+
+          </div>
+
+          <div id="account-panel-ai" class="account-type-panel" hidden>
+          <div class="card" id="ai-config-card">
+            <div class="row between wrap">
+              <div>
+                <h3>AI 生图 / 多服务</h3>
+              </div>
+              <span id="ai-config-badge" class="badge">检查中…</span>
+            </div>
+            <div id="ai-config-status-list" class="row wrap ai-provider-status-list"></div>
+            <form id="ai-config-form" class="stack">
+              <label>生图服务
+                <select id="ai-config-provider"></select>
+              </label>
+              <label><span id="ai-config-token-label">API Token</span>
+                <input id="ai-config-token" type="password" autocomplete="off"
+                       placeholder="粘贴 API Token">
+              </label>
+              <div class="row between wrap">
+                <span id="ai-config-source" class="muted small-text"></span>
+                <div class="row wrap">
+                  <a class="ghost button-link" id="ai-config-token-link"
+                     href="https://bigmodel.cn/usercenter/proj-mgmt/apikeys"
+                     target="_blank" rel="noreferrer">获取 Token</a>
+                  <a class="ghost button-link" id="ai-config-activation-link"
+                     href="https://console.volcengine.com/ark/region:ark+cn-beijing/openManagement?LLM=%7B%7D"
+                     target="_blank" rel="noreferrer" hidden>开通模型</a>
+                  <button type="button" id="ai-config-clear" class="ghost danger-text" disabled>清除</button>
+                  <button type="submit" class="primary">保存 Token</button>
+                </div>
+              </div>
+            </form>
+            <p id="ai-config-note" class="muted small-text" hidden></p>
+            <div id="ai-config-result" class="result" hidden></div>
+          </div>
+          </div>
+        </section>
+
+        <section id="view-auth-login" class="view" hidden>
+          <div class="card" id="telegram-login-card">
+            <div class="row between wrap">
+              <div>
+                <h2>Telegram 授权登录</h2>
+                <span id="telegram-login-badge" class="badge">检查中…</span>
+              </div>
+            </div>
+            <form id="telegram-login-form" class="stack">
+              <label>登录机器人 Bot Token
+                <input id="telegram-login-token" type="password" autocomplete="off"
+                       placeholder="123456789:AA...（从 BotFather 获取）">
+              </label>
+              <label>允许登录的 Telegram 用户 ID
+                <input id="telegram-login-allowed" type="text" inputmode="numeric"
+                       placeholder="例如 123456789, 987654321（@userinfobot 可查）">
+              </label>
+              <div id="telegram-login-token-state" class="muted small-text"></div>
+              <div id="telegram-login-note" class="muted small-text"></div>
+              <div class="row between wrap">
+                <span class="muted small-text">启用后密码登录自动关闭；清除 Token 可恢复。</span>
+                <div class="row wrap">
+                  <button type="button" id="telegram-login-clear" class="ghost danger-text">清除 Token</button>
+                  <button type="submit" id="telegram-login-save" class="primary">保存</button>
+                </div>
+              </div>
+            </form>
+            <div id="telegram-login-result" class="result" hidden></div>
+          </div>
+        </section>
+
+        <section id="view-content" class="view" hidden>
+          <div class="card" id="content-list-panel">
+            <div class="row between wrap">
+              <div>
+                <h2>定时任务</h2>
+              </div>
+              <button type="button" id="content-list-refresh" class="ghost">刷新</button>
+            </div>
+            <div id="content-list-empty" class="empty" hidden></div>
+            <div class="table-wrap responsive-table">
+              <table id="campaign-list-table" class="data-table" hidden>
+                <thead>
+                  <tr>
+                    <th>频道</th>
+                    <th>主题</th>
+                    <th>状态</th>
+                    <th>频率</th>
+                    <th>下次发送</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="campaign-list-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="content-workspace" hidden>
+          <div class="card">
+            <div class="row between wrap">
+              <div>
+                <button type="button" id="content-workspace-back" class="ghost">← 返回定时任务</button>
+                <h2>频道定时内容</h2>
+                <p class="muted">选择频道，浏览主题内容，设置自动发送计划。</p>
+              </div>
+              <button type="button" id="content-refresh" class="ghost">刷新</button>
+            </div>
+
+            <div class="row wrap content-toolbar">
+              <label class="inline">频道
+                <select id="content-channel"></select>
+              </label>
+            </div>
+
+            <div id="content-unavailable" class="banner warn" hidden></div>
+
+            <div id="content-detail-columns" class="detail-columns">
+              <section id="themes-section" class="subcard">
+                <h3>主题与内容</h3>
+                <div id="themes-empty" class="empty" hidden></div>
+                <div class="table-wrap responsive-table">
+                  <table id="themes-table" hidden>
+                    <thead>
+                      <tr>
+                        <th>主题</th>
+                        <th>来源</th>
+                        <th>版本</th>
+                        <th>可用内容</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody id="themes-body"></tbody>
+                  </table>
+                </div>
+                <div id="content-items" class="content-items" hidden></div>
+              </section>
+
+              <section id="campaign-section" class="subcard">
+                <h3>定时内容计划</h3>
+                <div id="campaign-empty" class="muted" hidden>选择频道后查看计划。</div>
+                <div id="campaign-panel" hidden>
+                  <div class="row between wrap">
+                    <div>
+                      <span id="campaign-status" class="badge"></span>
+                      <span id="campaign-summary" class="muted"></span>
+                    </div>
+                    <div class="row wrap">
+                      <button type="button" id="campaign-pause" class="ghost small">暂停</button>
+                      <button type="button" id="campaign-resume" class="primary small">恢复</button>
+                    </div>
+                  </div>
+                  <p id="campaign-reason" class="banner warn" hidden></p>
+                  <div class="row wrap campaign-actions">
+                    <button type="button" id="campaign-preview" class="ghost">预览下一条</button>
+                    <button type="button" id="campaign-send-now" class="primary">立即发送</button>
+                    <button type="button" id="campaign-history" class="ghost">刷新历史</button>
+                    <button type="button" id="campaign-delete" class="ghost danger-text">删除定时内容</button>
+                  </div>
+                  <div id="campaign-deliveries" class="table-wrap responsive-table"></div>
+                </div>
+
+                <form id="campaign-form" class="stack" hidden>
+                  <p class="muted">该频道还没有定时内容计划。选择一个有可用内容的主题。</p>
+                  <label>主题
+                    <select id="campaign-topic" required></select>
+                  </label>
+                  <div class="grid two">
+                    <label>频率
+                      <select id="campaign-frequency">
+                        <option value="interval_days">每隔 N 天</option>
+                        <option value="weekly">每周 N 次</option>
+                        <option value="monthly">每月 N 次</option>
+                      </select>
+                    </label>
+                    <label>次数 / 间隔
+                      <input id="campaign-value" type="number" min="1" max="365" value="1" required>
+                    </label>
+                  </div>
+                  <div class="grid two">
+                    <label>抖动天数
+                      <input id="campaign-jitter" type="number" min="0" max="3" value="1">
+                    </label>
+                    <label>时区
+                      <input id="campaign-timezone" type="text" maxlength="64"
+                             value="Asia/Shanghai" required>
+                    </label>
+                  </div>
+                  <label class="checkbox">
+                    <input id="campaign-strict" type="checkbox">
+                    严格时间（无抖动，使用固定时间）
+                  </label>
+                  <div class="grid two">
+                    <label>严格时间
+                      <input id="campaign-strict-time" type="time" value="10:00">
+                    </label>
+                    <label>补发窗口（小时）
+                      <input id="campaign-catchup" type="number" min="0" max="24" value="2">
+                    </label>
+                  </div>
+                  <div class="grid two">
+                    <label>时间窗开始
+                      <input id="campaign-window-start" type="time" value="09:00">
+                    </label>
+                    <label>时间窗结束
+                      <input id="campaign-window-end" type="time" value="21:00">
+                    </label>
+                  </div>
+                  <div class="grid two">
+                    <label>最小间隔（分钟）
+                      <input id="campaign-min-gap" type="number" min="0" value="720">
+                    </label>
+                    <label>每日上限
+                      <input id="campaign-max-per-day" type="number" min="1" max="5" value="1">
+                    </label>
+                  </div>
+                  <button type="submit" class="primary">创建并启用</button>
+                </form>
+                <div id="campaign-form-result" class="result" hidden></div>
+              </section>
+            </div>
+
+            <div id="preview-panel" class="subcard preview-panel" hidden>
+              <div class="row between">
+                <h3>下一条预览</h3>
+                <button type="button" id="preview-close" class="ghost">关闭</button>
+              </div>
+              <div id="preview-body"></div>
+            </div>
+          </div>
+          </div>
+        </section>
+
+        <section id="view-bots" class="view" hidden>
+          <div class="card">
+            <div class="row between wrap">
+              <div>
+                <h2>机器人</h2>
+              </div>
+              <div class="row wrap">
+                <label class="inline">账号
+                  <select id="bot-account-filter">
+                    <option value="">全部账号</option>
+                  </select>
+                </label>
+                <button type="button" id="bots-refresh" class="ghost">刷新</button>
+                <button type="button" id="bot-create-open" class="primary">创建机器人</button>
+              </div>
+            </div>
+
+            <div id="bot-create-panel" class="subcard" hidden>
+              <div class="row between">
+                <h3>创建机器人</h3>
+                <button type="button" id="bot-create-close" class="ghost">关闭</button>
+              </div>
+              <form id="bot-create-form" class="stack">
+                <label>创建账号
+                  <select id="bot-owner-session" required></select>
+                </label>
+                <div class="grid two">
+                  <label>机器人名称
+                    <input id="bot-create-name" type="text" maxlength="64"
+                           placeholder="例如：我的助手" required>
+                  </label>
+                  <label>username
+                    <input id="bot-create-username" type="text" maxlength="32"
+                           placeholder="my_helper_bot" required>
+                  </label>
+                </div>
+                <p class="muted small-text">
+                  username 必须以 <code>bot</code> 结尾；BotFather 创建通常需要几秒到几十秒。
+                </p>
+                <div class="row end">
+                  <button type="button" id="bot-create-cancel" class="ghost">取消</button>
+                  <button type="submit" class="primary">创建</button>
+                </div>
+              </form>
+              <div id="bot-create-result" class="result" hidden></div>
+            </div>
+
+            <div id="bots-empty" class="empty" hidden></div>
+            <div id="bots-list" class="bot-grid"></div>
+          </div>
+        </section>
+
+        <section id="view-clones" class="view" hidden>
+          <div class="card">
+            <div class="row between wrap">
+              <div>
+                <h2>克隆机器人</h2>
+              </div>
+              <div class="row wrap">
+                <button type="button" id="clones-refresh" class="ghost">刷新</button>
+                <button type="button" id="clone-create-open" class="primary">创建克隆</button>
+              </div>
+            </div>
+
+            <div id="clone-note" class="banner warn" hidden></div>
+
+            <div id="clone-editor" class="subcard clone-editor" hidden>
+              <div class="row between wrap">
+                <div>
+                  <h3 id="clone-editor-title">创建克隆机器人</h3>
+                  <p id="clone-editor-subtitle" class="muted small-text">
+                    验证 token 后保存到 PostgreSQL，可选择立即启动。
+                  </p>
+                </div>
+                <button type="button" id="clone-editor-close" class="ghost">关闭</button>
+              </div>
+              <form id="clone-form" class="stack">
+                <div id="clone-edit-bot" class="clone-edit-bot" hidden></div>
+                <label id="clone-token-field">BotFather token
+                  <input id="clone-token" type="password" autocomplete="off"
+                         placeholder="123456789:AA..." required>
+                </label>
+                <fieldset class="clone-themes-field">
+                  <legend>提供哪些主题</legend>
+                  <div id="clone-theme-options" class="clone-theme-options"></div>
+                </fieldset>
+                <label id="clone-auto-start-field" class="checkbox">
+                  <input id="clone-auto-start" type="checkbox" checked>
+                  创建后立即启动
+                </label>
+                <div class="row end wrap">
+                  <button type="button" id="clone-editor-cancel" class="ghost">取消</button>
+                  <button type="submit" id="clone-submit" class="primary">创建</button>
+                </div>
+              </form>
+              <div id="clone-result" class="result" hidden></div>
+            </div>
+
+            <div id="clones-empty" class="empty" hidden></div>
+            <div id="clones-list" class="clone-grid"></div>
+          </div>
+        </section>
+
+        <section id="view-traffic" class="view" hidden>
+          <div class="card" id="traffic-header-card">
+            <div class="row between wrap">
+              <div>
+                <h2>引流下单</h2>
+              </div>
+              <div class="row wrap">
+                <button type="button" id="traffic-refresh" class="ghost">刷新</button>
+              </div>
+            </div>
+            <div id="traffic-note" class="banner warn" hidden></div>
+            <div class="ads-tabs" role="tablist" aria-label="引流视图">
+              <button type="button" id="traffic-tab-order" class="ads-tab active"
+                      data-traffic-tab="order" role="tab" aria-selected="true">下单</button>
+              <button type="button" id="traffic-tab-config" class="ads-tab"
+                      data-traffic-tab="config" role="tab" aria-selected="false">服务配置</button>
+            </div>
+          </div>
+
+          <div id="traffic-panel-order">
+            <div class="detail-columns">
+              <section class="subcard">
+                <h3>下单</h3>
+                <form id="traffic-order-form" class="stack">
+                  <label>服务
+                    <select id="traffic-service" required></select>
+                  </label>
+                  <label>目标链接
+                    <input id="traffic-link" type="text" maxlength="1000"
+                           placeholder="https://t.me/..." required>
+                  </label>
+                  <div class="grid two">
+                    <label>数量
+                      <input id="traffic-quantity" type="number" min="1" value="100" required>
+                    </label>
+                    <label>下单类型
+                      <select id="traffic-kind">
+                        <option value="once">一次性下单</option>
+                        <option value="recurring">周期下单</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div id="traffic-recurring-fields" class="grid two" hidden>
+                    <label>天数
+                      <input id="traffic-days" type="number" min="1" max="365" value="7">
+                    </label>
+                    <label>每天时间
+                      <input id="traffic-time" type="time" value="10:00">
+                    </label>
+                  </div>
+                  <p id="traffic-min-hint" class="muted small-text"></p>
+                  <button type="submit" class="primary">提交下单</button>
+                </form>
+                <div id="traffic-order-result" class="result" hidden></div>
+              </section>
+
+              <section class="subcard">
+                <div class="row between wrap">
+                  <h3>下单记录</h3>
+                  <span id="traffic-order-count" class="muted small-text"></span>
+                </div>
+                <div id="traffic-orders-empty" class="empty" hidden></div>
+                <div class="table-wrap responsive-table">
+                  <table id="traffic-orders-table" class="data-table" hidden>
+                    <thead>
+                      <tr>
+                        <th>服务</th>
+                        <th>目标</th>
+                        <th>数量</th>
+                        <th>类型</th>
+                        <th>状态</th>
+                        <th>下次下单</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody id="traffic-orders-body"></tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <div id="traffic-panel-config" hidden>
+            <div class="detail-columns">
+              <section class="subcard">
+                <h3>下单网站</h3>
+                <form id="traffic-site-form" class="stack">
+                  <label>名称
+                    <input id="traffic-site-name" type="text" maxlength="80"
+                           placeholder="例如：SMM 站" required>
+                  </label>
+                  <label>下单网站
+                    <input id="traffic-site-url" type="text" maxlength="500"
+                           placeholder="https://example.com" required>
+                  </label>
+                  <label>下单 Token
+                    <input id="traffic-site-token" type="password" autocomplete="off" required>
+                  </label>
+                  <label>接口路径
+                    <input id="traffic-site-path" type="text" maxlength="200"
+                           value="/api/v2" required>
+                  </label>
+                  <button type="submit" class="primary">添加上游网站</button>
+                </form>
+                <div id="traffic-site-result" class="result" hidden></div>
+                <div id="traffic-sites-list" class="stack"></div>
+              </section>
+
+              <section class="subcard">
+                <h3>下单服务</h3>
+                <form id="traffic-service-form" class="stack">
+                  <label>所属网站
+                    <select id="traffic-service-site" required></select>
+                  </label>
+                  <label>服务标题
+                    <input id="traffic-service-title" type="text" maxlength="120" required>
+                  </label>
+                  <div class="grid two">
+                    <label>服务 ID
+                      <input id="traffic-service-id" type="text" maxlength="120" required>
+                    </label>
+                    <label>最少数量
+                      <input id="traffic-service-min" type="number" min="1" value="1" required>
+                    </label>
+                  </div>
+                  <button type="submit" class="primary">添加服务</button>
+                </form>
+                <div id="traffic-service-result" class="result" hidden></div>
+                <div id="traffic-services-list" class="stack"></div>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-ads" class="view" hidden>
+          <div class="card" id="ads-header-card">
+            <div class="row between wrap">
+              <div>
+                <h2>Telegram Ads 投流</h2>
+              </div>
+              <div class="row wrap">
+                <button type="button" id="ads-refresh" class="ghost">刷新</button>
+              </div>
+            </div>
+
+            <div id="ads-service-note" class="banner warn" hidden></div>
+            <div id="ads-errors" class="stack" hidden></div>
+            <div id="ads-empty" class="empty" hidden></div>
+          </div>
+
+          <div id="ads-dashboard" hidden>
+            <div class="ads-tabs" role="tablist" aria-label="投流视图">
+              <button type="button" id="ads-tab-list" class="ads-tab active"
+                      data-ads-tab="list" role="tab" aria-selected="true">投流列表</button>
+              <button type="button" id="ads-tab-accounts" class="ads-tab"
+                      data-ads-tab="accounts" role="tab" aria-selected="false">投流账号</button>
+            </div>
+
+            <div id="ads-panel-list">
+              <div class="card" id="ads-table-card" hidden>
+                <div class="row between wrap">
+                  <div>
+                    <h3>广告列表</h3>
+                    <span id="ads-fetched" class="muted small-text"></span>
+                  </div>
+                  <div class="row wrap">
+                    <button type="button" id="ads-create-open" class="primary">创建投流</button>
+                    <span id="ads-table-count" class="muted small-text"></span>
+                  </div>
+                </div>
+                <div class="row between wrap ads-toolbar">
+                  <div class="row wrap">
+                    <label class="ads-filter">账号
+                      <select id="ads-account-filter">
+                        <option value="">全部账号</option>
+                      </select>
+                    </label>
+                    <label class="ads-filter">状态
+                      <select id="ads-status-filter">
+                        <option value="">全部状态</option>
+                        <option value="active">投放中</option>
+                        <option value="in_review">审核中</option>
+                        <option value="ready_for_review">待提交审核</option>
+                        <option value="declined">审核未通过</option>
+                        <option value="on_hold">已搁置</option>
+                        <option value="stopped">已停止</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
+                <div class="table-wrap responsive-table" id="ads-table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>账号</th>
+                        <th>广告</th>
+                        <th>状态</th>
+                        <th>审核</th>
+                        <th>浏览</th>
+                        <th>点击</th>
+                        <th>花费</th>
+                        <th>余额</th>
+                        <th>CPM</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody id="ads-table-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div id="ads-panel-accounts" hidden>
+              <div class="card">
+                <div class="row between wrap">
+                  <div>
+                    <h3>投流账号</h3>
+                  </div>
+                </div>
+                <div class="row between wrap ads-toolbar">
+                  <div class="row wrap">
+                    <label class="ads-filter">账号
+                      <select id="ads-account-tab-filter">
+                        <option value="">全部账号</option>
+                      </select>
+                    </label>
+                    <label class="ads-filter">状态
+                      <select id="ads-account-tab-status">
+                        <option value="">全部状态</option>
+                        <option value="active">投放中</option>
+                        <option value="in_review">审核中</option>
+                        <option value="ready_for_review">待提交审核</option>
+                        <option value="declined">审核未通过</option>
+                        <option value="on_hold">已搁置</option>
+                        <option value="stopped">已停止</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
+                <div id="ads-summary" class="metric-grid"></div>
+                <div id="ads-account-summary" class="ads-account-grid"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-bot-detail" class="view" hidden>
+          <div class="card">
+            <div class="row between wrap">
+              <button type="button" id="bot-detail-back" class="ghost">← 返回机器人列表</button>
+              <span id="bot-detail-badge" class="badge"></span>
+            </div>
+
+            <div class="tg-profile-hero">
+              <div class="tg-avatar-editor">
+                <img id="bot-detail-avatar" class="tg-avatar-img" alt="机器人头像" hidden>
+                <div id="bot-detail-avatar-placeholder" class="tg-avatar-placeholder" aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="#icon-bots"></use></svg></div>
+                <button type="button" id="bot-avatar-edit" class="tg-avatar-camera"
+                        title="更换机器人头像" aria-label="更换机器人头像"><svg class="ui-icon" aria-hidden="true"><use href="#icon-camera"></use></svg></button>
+              </div>
+              <h2 id="bot-detail-name"></h2>
+              <p id="bot-detail-meta" class="muted"></p>
+            </div>
+
+            <div id="bot-detail-warning" class="banner warn" hidden></div>
+
+            <div class="bot-description-card">
+              <div class="bot-description-frame">
+                <img id="bot-description-image" alt="机器人落地页图" hidden>
+                <div id="bot-description-placeholder" class="bot-description-placeholder">
+                  落地页图 640 × 360
+                </div>
+              </div>
+              <div class="bot-description-copy">
+                <span class="tg-setting-label">落地页图（Description Picture）</span>
+                <span class="tg-setting-value muted">
+                  640 × 360 · 显示在落地页简介上方
+                </span>
+              </div>
+              <div class="row end wrap">
+                <button type="button" id="bot-picture-ai-open" class="ghost small">AI 生图</button>
+                <button type="button" id="bot-picture-edit" class="tg-edit-btn">编辑</button>
+              </div>
+            </div>
+
+            <div class="tg-setting-list">
+              <div class="tg-setting-row">
+                <div class="tg-setting-copy">
+                  <span class="tg-setting-label">名称</span>
+                  <span id="bot-name-value" class="tg-setting-value"></span>
+                </div>
+                <button type="button" id="bot-name-edit" class="tg-edit-btn">编辑</button>
+              </div>
+
+              <div class="tg-setting-row">
+                <div class="tg-setting-copy">
+                  <span class="tg-setting-label">落地页简介</span>
+                  <span id="bot-description-value" class="tg-setting-value"></span>
+                </div>
+                <button type="button" id="bot-description-edit" class="tg-edit-btn">编辑</button>
+              </div>
+
+              <div class="tg-setting-row">
+                <div class="tg-setting-copy">
+                  <span class="tg-setting-label">关于（资料页 About）</span>
+                  <span id="bot-about-value" class="tg-setting-value"></span>
+                </div>
+                <button type="button" id="bot-about-edit" class="tg-edit-btn">编辑</button>
+              </div>
+
+              <div class="tg-setting-row">
+                <div class="tg-setting-copy">
+                  <span class="tg-setting-label">机器人头像</span>
+                </div>
+                <button type="button" id="bot-photo-edit" class="tg-edit-btn">编辑</button>
+              </div>
+
+              <div class="tg-setting-row">
+                <div class="tg-setting-copy">
+                  <span class="tg-setting-label">Bot Token</span>
+                  <code id="bot-token-value" class="bot-token-value">••••••••••••••••</code>
+                </div>
+                <div class="row wrap tg-row-actions">
+                  <button type="button" id="bot-token-reveal" class="tg-check-btn">显示</button>
+                  <button type="button" id="bot-token-copy" class="tg-check-btn">复制</button>
+                  <button type="button" id="bot-token-regenerate" class="tg-edit-btn">重新生成</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="tg-transfer-zone">
+              <div>
+                <h3>转让机器人</h3>
+                <p class="muted">目标用户必须先启动过该机器人；转让不可撤销，需要所有者账号的 2FA 密码。</p>
+              </div>
+              <button type="button" id="bot-transfer-open" class="primary danger">转让机器人</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-detail" class="view" hidden>
+          <div class="card">
+            <div class="row between wrap">
+              <button type="button" id="detail-back" class="ghost">← 返回频道列表</button>
+              <span id="detail-badge" class="badge"></span>
+            </div>
+
+            <div class="tg-profile-hero">
+              <div class="tg-avatar-editor">
+                <img id="detail-avatar" class="tg-avatar-img" alt="频道头像" hidden>
+                <div id="detail-avatar-placeholder" class="tg-avatar-placeholder" aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="#icon-content"></use></svg></div>
+                <button type="button" id="detail-avatar-edit" class="tg-avatar-camera"
+                        title="更换头像" aria-label="更换头像"><svg class="ui-icon" aria-hidden="true"><use href="#icon-camera"></use></svg></button>
+              </div>
+              <h2 id="detail-title"></h2>
+              <p id="detail-meta" class="muted"></p>
+            </div>
+
+            <div id="detail-warning" class="banner warn" hidden></div>
+
+            <div class="tg-setting-list">
+              <div class="tg-setting-row">
+                <div class="tg-setting-copy">
+                  <span class="tg-setting-label">频道名称</span>
+                  <span id="detail-name-value" class="tg-setting-value"></span>
+                </div>
+                <button type="button" id="detail-name-edit" class="tg-edit-btn">编辑</button>
+              </div>
+
+              <div class="tg-setting-row">
+                <div class="tg-setting-copy">
+                  <span class="tg-setting-label">频道简介</span>
+                  <span id="detail-about-value" class="tg-setting-value"></span>
+                </div>
+                <button type="button" id="detail-about-edit" class="tg-edit-btn">编辑</button>
+              </div>
+
+              <div class="tg-setting-row">
+                <div class="tg-setting-copy">
+                  <span class="tg-setting-label">公开链接</span>
+                  <span id="detail-link-value" class="tg-setting-value"></span>
+                </div>
+                <div class="row wrap tg-row-actions">
+                  <button type="button" id="detail-link-check" class="tg-check-btn">检查</button>
+                  <button type="button" id="detail-link-edit" class="tg-edit-btn">编辑</button>
+                </div>
+              </div>
+
+              <div class="tg-setting-row">
+                <div class="tg-setting-copy">
+                  <span class="tg-setting-label">频道头像</span>
+                  <span id="detail-avatar-value" class="tg-setting-value muted">JPEG / PNG / WebP · ≤10 MB</span>
+                </div>
+                <button type="button" id="detail-avatar-row-edit" class="tg-edit-btn">编辑</button>
+              </div>
+            </div>
+
+            <div class="detail-grid">
+              <div><span class="detail-label">创建者</span><span id="detail-creator"></span></div>
+              <div><span class="detail-label">当前所有者</span><span id="detail-owner"></span></div>
+              <div><span class="detail-label">管理账号</span><span id="detail-members"></span></div>
+              <div><span class="detail-label">最后转让</span><span id="detail-transferred"></span></div>
+            </div>
+
+            <div class="tg-transfer-zone">
+              <div>
+                <h3>转让频道</h3>
+                <p class="muted">目标用户必须已经在频道里；转让前会自动提权。转让不可撤销。</p>
+              </div>
+              <button type="button" id="detail-transfer-open" class="primary danger">转让频道</button>
+            </div>
+          </div>
+        </section>
+
+        <dialog id="field-dialog" class="tg-dialog">
+          <div class="tg-dialog-head">
+            <h3 id="field-dialog-title">修改</h3>
+            <button type="button" id="field-dialog-close" class="ghost">关闭</button>
+          </div>
+          <form id="field-form" class="stack">
+            <label id="field-label-wrap">
+              <span id="field-label-text">内容</span>
+              <input id="field-input" type="text" autocomplete="off">
+              <textarea id="field-textarea" rows="4" hidden></textarea>
+            </label>
+            <div id="field-link-tools" class="row wrap" hidden>
+              <button type="button" id="field-check-link" class="ghost">检查链接可用性</button>
+              <span id="field-check-result" class="muted small-text"></span>
+            </div>
+            <p id="field-hint" class="muted small-text"></p>
+            <div class="row end">
+              <button type="button" id="field-cancel" class="ghost">取消</button>
+              <button type="submit" id="field-save" class="primary">保存</button>
+            </div>
+          </form>
+        </dialog>
+
+        <dialog id="avatar-dialog" class="tg-dialog">
+          <div class="tg-dialog-head">
+            <h3 id="avatar-dialog-title">频道头像</h3>
+            <button type="button" id="avatar-dialog-close" class="ghost">关闭</button>
+          </div>
+          <div class="tg-avatar-preview-wrap">
+            <img id="avatar-preview" alt="头像预览" hidden>
+            <div id="avatar-preview-placeholder" class="tg-avatar-placeholder" aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="#icon-content"></use></svg></div>
+          </div>
+          <label class="tg-file-label">选择图片
+            <input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp">
+          </label>
+          <p id="avatar-hint" class="muted small-text">JPEG / PNG / WebP，≤10 MB。选择后先预览，点击“保存头像”才会上传。</p>
+          <div class="row between wrap">
+            <button type="button" id="avatar-ai-generate" class="ghost">AI 生图</button>
+            <div class="row end">
+              <button type="button" id="avatar-cancel" class="ghost">取消</button>
+              <button type="button" id="avatar-save" class="primary">保存头像</button>
+            </div>
+          </div>
+          <div id="avatar-result" class="result" hidden></div>
+        </dialog>
+
+        <dialog id="bot-picture-dialog" class="tg-dialog tg-dialog-wide">
+          <div class="tg-dialog-head">
+            <h3>机器人落地页图</h3>
+            <button type="button" id="bot-picture-dialog-close" class="ghost">关闭</button>
+          </div>
+          <div class="bot-picture-preview-wrap">
+            <img id="bot-picture-preview" alt="落地页图预览" hidden>
+            <div id="bot-picture-placeholder" class="bot-description-placeholder">
+              640 × 360
+            </div>
+          </div>
+          <label class="tg-file-label">选择图片
+            <input id="bot-picture-file" type="file"
+                   accept="image/jpeg,image/png,image/webp,image/gif">
+          </label>
+          <p class="muted small-text">
+            落地页图显示在落地页简介上方，必须是 640×360。选择后会先在本地居中裁剪为
+            640×360 JPG，再点“保存落地页图”上传；GIF 只取第一帧。
+          </p>
+          <div class="row between wrap">
+            <div class="row wrap">
+              <button type="button" id="bot-picture-ai-generate" class="ghost">AI 生图</button>
+              <button type="button" id="bot-picture-clear" class="ghost danger-text">
+                移除落地页图
+              </button>
+            </div>
+            <div class="row end">
+              <button type="button" id="bot-picture-cancel" class="ghost">取消</button>
+              <button type="button" id="bot-picture-save" class="primary">保存落地页图</button>
+            </div>
+          </div>
+          <div id="bot-picture-result" class="result" hidden></div>
+        </dialog>
+
+        <dialog id="ads-token-dialog" class="tg-dialog">
+          <div class="tg-dialog-head">
+            <h3>添加 Telegram Ads API Token</h3>
+            <button type="button" id="ads-token-dialog-close" class="ghost">关闭</button>
+          </div>
+          <form id="ads-token-form" class="stack">
+            <p class="muted">
+              打开
+              <a href="https://ads.telegram.org/account/api" target="_blank" rel="noreferrer">
+                ads.telegram.org/account/api
+              </a>
+              登录后创建 token。可以添加多个 token；同一主账号下的关联账号会自动汇总。
+            </p>
+            <label>备注名称（可选）
+              <input id="ads-token-label" type="text" maxlength="64" placeholder="例如：主账号">
+            </label>
+            <label>API Token
+              <input id="ads-token-value" type="password" autocomplete="off" required>
+            </label>
+            <div class="row end">
+              <button type="button" id="ads-token-cancel" class="ghost">取消</button>
+              <button type="submit" class="primary">验证并保存</button>
+            </div>
+          </form>
+          <div id="ads-token-result" class="result" hidden></div>
+        </dialog>
+
+        <section id="ads-ad-panel" class="card ads-ad-panel" hidden>
+          <div class="tg-dialog-head">
+            <h3 id="ads-ad-dialog-title">广告详情</h3>
+            <button type="button" id="ads-ad-dialog-close" class="ghost">← 返回列表</button>
+          </div>
+          <div id="ads-ad-preview" class="ads-ad-preview ads-create-preview-card" hidden>
+            <div class="ads-create-preview-chat" id="ads-ad-preview-chat">
+              <svg class="ads-preview-wallpaper" aria-hidden="true">
+                <defs>
+                  <pattern id="ads-tg-doodles-detail" width="240" height="240"
+                           patternUnits="userSpaceOnUse">
+                    <g fill="none" stroke="#6cae65" stroke-width="2"
+                       stroke-linecap="round" stroke-linejoin="round"
+                       opacity=".4">
+                      <path d="M30 40l24-12-7 26-6-9-11-5z"/>
+                      <path d="M188 42c7-8 20 0 13 8-5 6-13 3-13 3s-8 3-13-3c-7-8 6-16 13-8z"/>
+                      <path d="M54 154l7 18 18 7-18 7-7 18-7-18-18-7 18-7z"/>
+                      <circle cx="174" cy="158" r="16"/>
+                      <path d="M158 158h32M174 142v32"/>
+                      <path d="M96 82c13-17 29 0 17 13S83 99 96 82z"/>
+                      <path d="M122 204q8-16 16 0t16 0"/>
+                      <path d="M208 104l-11 6 11 6"/>
+                      <path d="M16 212q8-14 16 0t16 0"/>
+                    </g>
+                  </pattern>
+                </defs>
+                <rect width="100%" height="100%" fill="url(#ads-tg-doodles-detail)"/>
+              </svg>
+              <div class="ads-create-preview-message">
+                <img id="ads-ad-preview-image" class="ads-create-preview-image"
+                     alt="广告预览图" hidden>
+                <div class="ads-create-preview-content">
+                  <div class="ads-create-preview-badges">
+                    <span class="ads-create-preview-ad">Ad</span>
+                    <span class="ads-create-preview-what">what's this?</span>
+                  </div>
+                  <div class="ads-create-preview-main">
+                    <div id="ads-ad-preview-avatar" class="ads-create-preview-avatar" hidden>
+                      <img id="ads-ad-preview-avatar-image" alt="推广频道头像" hidden>
+                      <span id="ads-ad-preview-avatar-fallback" aria-hidden="true">TG</span>
+                    </div>
+                    <div class="ads-create-preview-body">
+                      <strong id="ads-ad-preview-title" class="ads-create-preview-title"></strong>
+                      <p id="ads-ad-preview-text"></p>
+                    </div>
+                  </div>
+                  <div class="ads-create-preview-divider"></div>
+                  <span id="ads-ad-preview-url" class="ads-create-preview-cta">
+                    VIEW CHANNEL
+                  </span>
+                </div>
+              </div>
+              <div class="ads-create-preview-chrome" aria-hidden="true">
+                <span>×</span>
+                <span>⋮</span>
+              </div>
+            </div>
+            <div id="ads-ad-preview-note" class="muted small-text"></div>
+          </div>
+          <div id="ads-ad-detail" class="stack"></div>
+          <form id="ads-ad-edit-form" class="ads-ad-edit-form stack" hidden>
+            <label>广告标题（内部名称，不展示给用户）
+              <input id="ads-ad-edit-title" type="text" maxlength="128" required>
+            </label>
+            <label>广告文案（用户看到的内容）
+              <textarea id="ads-ad-edit-text" rows="3" maxlength="160" required></textarea>
+            </label>
+            <label>推广链接（频道 / 机器人 / 网站）
+              <input id="ads-ad-edit-url" type="text" maxlength="256" required>
+            </label>
+
+            <div class="ads-create-photo-box">
+              <div class="row between wrap ads-create-file-row">
+                <span class="ads-create-inline-label">广告图片（创建后不可修改）</span>
+              </div>
+              <div class="ads-create-photo-preview">
+                <img id="ads-ad-edit-photo" alt="广告图片" hidden>
+                <div id="ads-ad-edit-photo-placeholder" class="bot-description-placeholder">
+                  640 × 360
+                </div>
+              </div>
+            </div>
+
+            <div class="grid two">
+              <label>CPM
+                <input id="ads-ad-edit-cpm" type="number" min="0.0001" step="any"
+                       inputmode="decimal" required>
+              </label>
+              <label>每日展示次数 / 用户
+                <select id="ads-ad-edit-frequency">
+                  <option value="">不限</option>
+                  <option value="1">1 次</option>
+                  <option value="2">2 次</option>
+                  <option value="3">3 次</option>
+                  <option value="4">4 次</option>
+                </select>
+              </label>
+            </div>
+
+            <p class="muted small-text">
+              图片、目标频道等参数创建后不能修改；保存修改后再提交审核。
+            </p>
+            <div class="row end wrap">
+              <button type="button" id="ads-ad-edit-cancel" class="ghost">取消</button>
+              <button type="submit" class="primary">保存修改</button>
+            </div>
+            <div id="ads-ad-edit-result" class="result" hidden></div>
+          </form>
+          <div id="ads-ad-actions" class="row wrap"></div>
+          <div id="ads-ad-result" class="result" hidden></div>
+        </section>
+
+        <div id="ads-create-panel" class="ads-create-panel" hidden>
+          <div class="row between wrap">
+            <h3>创建 Telegram Ads 投流</h3>
+            <button type="button" id="ads-create-close" class="ghost">← 返回广告列表</button>
+          </div>
+          <form id="ads-create-form" class="stack">
+            <div class="grid two">
+              <label>广告账号
+                <select id="ads-create-account" required></select>
+              </label>
+              <label>初始状态
+                <select id="ads-create-status">
+                  <option value="active">Active（创建后提交审核）</option>
+                  <option value="on_hold">On Hold（暂不提交）</option>
+                </select>
+              </label>
+            </div>
+
+            <label>广告标题（内部名称，不展示给用户）
+              <input id="ads-create-title" type="text" maxlength="128"
+                     placeholder="例如：12 月频道推广" required>
+            </label>
+
+            <label>广告文案（用户看到的内容）
+              <textarea id="ads-create-text" rows="3" maxlength="160"
+                        placeholder="输入广告文案" required></textarea>
+              <span id="ads-create-text-count" class="muted small-text">0 / 160</span>
+            </label>
+
+            <label>推广链接（频道 / 机器人 / 网站）
+              <input id="ads-create-url" type="text"
+                     placeholder="https://t.me/your_channel 或 https://t.me/your_bot"
+                     required>
+            </label>
+            <div id="ads-create-promote-channel" class="ads-channel-resolution" hidden></div>
+
+            <div class="ads-create-photo-box">
+              <div class="row between wrap ads-create-file-row">
+                <label class="ads-create-file-field">广告图片（可选）
+                  <input id="ads-create-photo" type="file" accept="image/*">
+                </label>
+                <button type="button" id="ads-create-photo-ai" class="ghost">AI 生图</button>
+              </div>
+              <div class="ads-create-photo-preview">
+                <img id="ads-create-photo-preview" alt="广告图片预览" hidden>
+                <div id="ads-create-photo-placeholder" class="bot-description-placeholder">
+                  640 × 360
+                </div>
+              </div>
+              <p class="muted small-text">
+                选择任意图片后会自动居中裁剪成 640×360 JPG；上传到 Telegram 后不可在此修改。
+                已上传自定义图片时，会优先显示图片，不再显示频道/机器人头像。
+              </p>
+              <label class="checkbox">
+                <input id="ads-create-picture-toggle" type="checkbox">
+                未上传图片时显示推广频道/机器人头像
+              </label>
+            </div>
+
+            <div class="ads-create-inline-fields">
+              <label class="ads-create-inline-field">
+                <span class="ads-create-inline-label">CPM（<span id="ads-create-currency">账号币种</span>）</span>
+                <input id="ads-create-cpm" type="number" min="0.0001" step="any"
+                       inputmode="decimal" placeholder="例如 2" required>
+              </label>
+              <label class="ads-create-inline-field">
+                <span class="ads-create-inline-label">初始预算（<span id="ads-create-budget-currency">账号币种</span>）</span>
+                <input id="ads-create-budget" type="number" min="0" step="0.01"
+                       inputmode="decimal" placeholder="0.00" required>
+              </label>
+            </div>
+
+            <div class="grid two">
+              <label>每日展示次数 / 用户
+                <select id="ads-create-frequency">
+                  <option value="">不限</option>
+                  <option value="1">1 次</option>
+                  <option value="2">2 次</option>
+                  <option value="3">3 次</option>
+                  <option value="4">4 次</option>
+                </select>
+              </label>
+              <label class="ads-checkbox-field">
+                <span>提交审核</span>
+                <span class="muted small-text">
+                  Active 创建后会提交审核；On Hold 不提交。
+                </span>
+              </label>
+            </div>
+
+            <label>目标频道（支持多个 t.me 链接）
+              <textarea id="ads-create-channels" rows="3"
+                        placeholder="https://t.me/channel_one&#10;https://t.me/channel_two"
+                        required></textarea>
+            </label>
+            <p class="muted small-text">
+              每行一个，也可用逗号分隔；支持 t.me 公开链接、帖子链接或 @username，最多 100 个。
+              Telegram 不允许创建后再修改目标参数。
+            </p>
+            <div id="ads-create-channels-status" class="ads-channel-resolution" hidden></div>
+            <div id="ads-create-channels-list" class="ads-channel-list" hidden></div>
+
+            <div id="ads-create-preview-card" class="ads-create-preview-card" hidden>
+              <div class="ads-create-preview-chat" id="ads-create-preview-chat">
+                <svg class="ads-preview-wallpaper" aria-hidden="true">
+                  <defs>
+                    <pattern id="ads-tg-doodles" width="240" height="240"
+                             patternUnits="userSpaceOnUse">
+                      <g fill="none" stroke="#6cae65" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round"
+                         opacity=".4">
+                        <path d="M30 40l24-12-7 26-6-9-11-5z"/>
+                        <path d="M188 42c7-8 20 0 13 8-5 6-13 3-13 3s-8 3-13-3c-7-8 6-16 13-8z"/>
+                        <path d="M54 154l7 18 18 7-18 7-7 18-7-18-18-7 18-7z"/>
+                        <circle cx="174" cy="158" r="16"/>
+                        <path d="M158 158h32M174 142v32"/>
+                        <path d="M96 82c13-17 29 0 17 13S83 99 96 82z"/>
+                        <path d="M122 204q8-16 16 0t16 0"/>
+                        <path d="M208 104l-11 6 11 6"/>
+                        <path d="M16 212q8-14 16 0t16 0"/>
+                      </g>
+                    </pattern>
+                  </defs>
+                  <rect width="100%" height="100%" fill="url(#ads-tg-doodles)"/>
+                </svg>
+                <div class="ads-create-preview-message">
+                  <img id="ads-create-preview-image" class="ads-create-preview-image"
+                       alt="广告预览图" hidden>
+                  <div class="ads-create-preview-content">
+                    <div class="ads-create-preview-badges">
+                      <span class="ads-create-preview-ad">Ad</span>
+                      <span class="ads-create-preview-what">what's this?</span>
+                    </div>
+                    <div class="ads-create-preview-main">
+                      <div id="ads-create-preview-avatar" class="ads-create-preview-avatar" hidden>
+                        <img id="ads-create-preview-avatar-image" alt="推广频道头像" hidden>
+                        <span id="ads-create-preview-avatar-fallback" aria-hidden="true">TG</span>
+                      </div>
+                      <div class="ads-create-preview-body">
+                        <strong id="ads-create-preview-title" class="ads-create-preview-title"></strong>
+                        <p id="ads-create-preview-text"></p>
+                      </div>
+                    </div>
+                    <div class="ads-create-preview-divider"></div>
+                    <span id="ads-create-preview-url" class="ads-create-preview-cta">
+                      VIEW CHANNEL
+                    </span>
+                  </div>
+                </div>
+                <div class="ads-create-preview-chrome" aria-hidden="true">
+                  <span>×</span>
+                  <span>⋮</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="banner warn">
+              创建 Active 广告会按初始预算划拨资金并提交 Telegram 审核；预算可能被实际消耗。
+              审核通过后广告会自动开始投放。
+            </div>
+
+            <div class="row end">
+              <button type="button" id="ads-create-cancel" class="ghost">取消</button>
+              <button type="submit" id="ads-create-submit" class="primary">创建投流</button>
+            </div>
+          </form>
+          <div id="ads-create-result" class="result" hidden></div>
+        </div>
+
+        <dialog id="ai-image-dialog" class="tg-dialog tg-dialog-wide ai-image-dialog">
+          <div class="tg-dialog-head">
+            <div>
+              <h3>AI 生图</h3>
+              <p id="ai-image-target-label" class="muted small-text"></p>
+            </div>
+            <button type="button" id="ai-image-close" class="ghost">关闭</button>
+          </div>
+          <div class="ai-image-layout">
+            <form id="ai-image-form" class="stack ai-image-form">
+              <input id="ai-image-target" type="hidden">
+              <label class="ai-image-provider-row">生图服务
+                <select id="ai-image-provider"></select>
+              </label>
+              <div id="ai-image-title-grid" class="grid two ai-title-grid">
+                <label id="ai-image-title-field"><span id="ai-image-title-label">大标题</span>
+                  <input id="ai-image-title" type="text" maxlength="30"
+                         placeholder="例如：同城喝茶交流" required>
+                </label>
+                <label id="ai-image-subtitle-field">小标题（可选）
+                  <input id="ai-image-subtitle" type="text" maxlength="60"
+                         placeholder="例如：发现城市里的好茶">
+                </label>
+              </div>
+
+              <label id="ai-image-show-text-field" class="checkbox">
+                <input id="ai-image-show-text" type="checkbox">
+                <span id="ai-image-show-text-label">在图片中排版标题文字</span>
+              </label>
+              <p id="ai-image-text-note" class="muted small-text"></p>
+
+              <fieldset class="ai-choice-group">
+                <legend>主题色</legend>
+                <div class="ai-color-options">
+                  <label class="ai-color-option">
+                    <input type="radio" name="ai-color" value="auto" checked>
+                    <span class="ai-color-swatch ai-color-auto" aria-hidden="true"></span>
+                    <span>自动</span>
+                  </label>
+                  <label class="ai-color-option">
+                    <input type="radio" name="ai-color" value="#2f80ed">
+                    <span class="ai-color-swatch ai-swatch-blue" aria-hidden="true"></span>
+                    <span>科技蓝</span>
+                  </label>
+                  <label class="ai-color-option">
+                    <input type="radio" name="ai-color" value="#00a8a8">
+                    <span class="ai-color-swatch ai-swatch-teal" aria-hidden="true"></span>
+                    <span>青绿</span>
+                  </label>
+                  <label class="ai-color-option">
+                    <input type="radio" name="ai-color" value="#27ae60">
+                    <span class="ai-color-swatch ai-swatch-green" aria-hidden="true"></span>
+                    <span>翡翠</span>
+                  </label>
+                  <label class="ai-color-option">
+                    <input type="radio" name="ai-color" value="#8e44ad">
+                    <span class="ai-color-swatch ai-swatch-purple" aria-hidden="true"></span>
+                    <span>紫罗兰</span>
+                  </label>
+                  <label class="ai-color-option">
+                    <input type="radio" name="ai-color" value="#e84393">
+                    <span class="ai-color-swatch ai-swatch-pink" aria-hidden="true"></span>
+                    <span>玫红</span>
+                  </label>
+                  <label class="ai-color-option">
+                    <input type="radio" name="ai-color" value="#f2994a">
+                    <span class="ai-color-swatch ai-swatch-orange" aria-hidden="true"></span>
+                    <span>暖橙</span>
+                  </label>
+                  <label class="ai-color-option">
+                    <input type="radio" name="ai-color" value="#eb5757">
+                    <span class="ai-color-swatch ai-swatch-red" aria-hidden="true"></span>
+                    <span>中国红</span>
+                  </label>
+                  <label class="ai-color-option">
+                    <input type="radio" name="ai-color" value="#1f1f1f">
+                    <span class="ai-color-swatch ai-swatch-black" aria-hidden="true"></span>
+                    <span>黑金</span>
+                  </label>
+                  <label class="ai-color-option ai-color-custom">
+                    <input type="radio" name="ai-color" value="custom">
+                    <input id="ai-image-custom-color" type="color" value="#1f1f1f"
+                           aria-label="自定义主题色">
+                    <span>自定义</span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <fieldset class="ai-choice-group">
+                <legend id="ai-image-style-legend">图片风格</legend>
+                <div id="ai-image-style-options" class="ai-chip-options"></div>
+              </fieldset>
+
+              <fieldset class="ai-choice-group">
+                <legend id="ai-image-layout-legend">布局</legend>
+                <div id="ai-image-layout-options" class="ai-chip-options"></div>
+              </fieldset>
+
+              <label>画面内容 / 元素（建议填写）
+                <textarea id="ai-image-extra" rows="2" maxlength="200"
+                          placeholder="例如：城市夜景、茶文化、霓虹光效、留出右侧空间"></textarea>
+              </label>
+              <p id="ai-image-size-hint" class="muted small-text"></p>
+
+              <div class="row end">
+                <button type="button" id="ai-image-cancel" class="ghost">取消</button>
+                <button type="submit" id="ai-image-generate" class="primary">生成图片</button>
+              </div>
+              <details id="ai-image-prompt-wrap" class="ai-image-prompt" hidden>
+                <summary>查看本次提示词</summary>
+                <pre id="ai-image-prompt"></pre>
+              </details>
+            </form>
+
+            <div class="ai-image-preview-panel">
+              <div id="ai-image-frame" class="ai-image-frame">
+                <img id="ai-image-preview" alt="AI 生成预览" hidden>
+                <div id="ai-image-placeholder" class="bot-description-placeholder">
+                  生成结果会显示在这里
+                </div>
+              </div>
+              <p id="ai-image-status" class="muted small-text"></p>
+              <div class="row end wrap">
+                <button type="button" id="ai-image-regenerate" class="ghost" disabled>重新生成</button>
+                <button type="button" id="ai-image-use" class="primary" disabled>使用这张图</button>
+              </div>
+              <div id="ai-image-result" class="result" hidden></div>
+            </div>
+          </div>
+        </dialog>
+
+        <dialog id="transfer-dialog" class="tg-dialog">
+          <div class="tg-dialog-head">
+            <h3>转让频道</h3>
+            <button type="button" id="transfer-dialog-close" class="ghost">关闭</button>
+          </div>
+          <form id="transfer-form" class="stack">
+            <p class="muted">目标用户必须已经在频道里；工具不会自动邀请非成员。</p>
+            <label>目标用户 @username
+              <input id="transfer-target" type="text" placeholder="@username" required>
+            </label>
+            <label>所有者账号的两步验证密码（如已开启）
+              <input id="transfer-password" type="password" autocomplete="off"
+                     placeholder="未开启 2FA 可留空">
+            </label>
+            <label class="checkbox">
+              <input id="transfer-confirm" type="checkbox" required>
+              我确认转让不可撤销，并已核对目标用户。
+            </label>
+            <div class="row end">
+              <button type="button" id="transfer-cancel" class="ghost">取消</button>
+              <button type="submit" id="transfer-submit" class="primary danger">确认转让</button>
+            </div>
+          </form>
+          <div id="transfer-result" class="result" hidden></div>
+        </dialog>
+
+        <dialog id="bot-transfer-dialog" class="tg-dialog">
+          <div class="tg-dialog-head">
+            <h3>转让机器人</h3>
+            <button type="button" id="bot-transfer-dialog-close" class="ghost">关闭</button>
+          </div>
+          <form id="bot-transfer-form" class="stack">
+            <p class="muted">
+              目标用户必须先启动过该机器人。BotFather 还要求所有者开启两步验证超过
+              7 天、当前设备登录超过 24 小时。转让不可撤销。
+            </p>
+            <label>目标用户 @username
+              <input id="bot-transfer-target" type="text" placeholder="@username" required>
+            </label>
+            <label>所有者账号的两步验证密码
+              <input id="bot-transfer-password" type="password" autocomplete="off" required>
+            </label>
+            <label class="checkbox">
+              <input id="bot-transfer-confirm" type="checkbox" required>
+              我确认转让不可撤销，并已核对目标用户。
+            </label>
+            <div class="row end">
+              <button type="button" id="bot-transfer-cancel" class="ghost">取消</button>
+              <button type="submit" id="bot-transfer-submit" class="primary danger">确认转让</button>
+            </div>
+          </form>
+          <div id="bot-transfer-result" class="result" hidden></div>
+        </dialog>
+      </div>
+    </section>
+
+    <footer class="footer muted">
+      <p>所有 Telegram 操作通过 Telethon 用户会话执行。页面默认仅本机可访问；请勿公开暴露。</p>
+    </footer>
+  </main>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

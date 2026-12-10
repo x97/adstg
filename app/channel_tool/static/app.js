@@ -1,0 +1,7201 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+const state = {
+  accounts: [],
+  savedSessions: [],
+  channels: [],
+  filterAccount: "",
+  currentChannel: null,
+  pendingSession: null,
+  pendingPhones: {},
+  connectPoll: null,
+  bootSynced: false,
+  contentChannelId: null,
+  contentChannelTimezone: "Asia/Shanghai",
+  contentMode: "list",
+  contentList: [],
+  contentListLoaded: false,
+  contentThemes: [],
+  contentCampaign: null,
+  detailAboutChannelId: null,
+  detailAbout: null,
+  detailPhotoUrl: null,
+  fieldKind: null,
+  fieldTarget: "channel",
+  avatarTarget: "channel",
+  avatarObjectUrl: null,
+  bots: [],
+  currentBot: null,
+  botPhotoUrl: null,
+  botToken: null,
+  botAccountFilter: "",
+  telegramLoginConfig: null,
+  botDescriptionPhotoUrl: null,
+  botPictureObjectUrl: null,
+  botPictureFile: null,
+  adsTokens: [],
+  adsOverview: null,
+  clones: [],
+  cloneThemes: [],
+  cloneCipherEnabled: true,
+  cloneMaxGlobal: 0,
+  cloneMaxPerUser: 0,
+  cloneEditorMode: "",
+  cloneEditId: null,
+  clonesLoaded: false,
+  botClones: {},
+  trafficSites: [],
+  trafficServices: [],
+  trafficOrders: [],
+  trafficTab: "order",
+  trafficLoaded: false,
+  accountType: "telegram",
+  accountTypeLoaded: { telegram: true, ads: false, ai: false },
+  adsTab: "list",
+  adsDetailOpen: false,
+  adsAccountTabFilter: "",
+  adsAccountTabStatus: "",
+  viewLoaded: {},
+  viewLoading: {},
+  adsAccountFilter: "",
+  adsStatusFilter: "",
+  currentAd: null,
+  adsAdPreviewSeq: 0,
+  adsCreatePhotoFile: null,
+  adsCreatePhotoObjectUrl: null,
+  adsCreatePromoteChannel: null,
+  adsCreatePromoteError: null,
+  adsCreateTargetChannels: [],
+  adsCreateTargetErrors: [],
+  adsCreateChannelsLoading: false,
+  adsCreateChannelResolveTimer: null,
+  adsCreateChannelResolveSeq: 0,
+  aiConfig: null,
+  aiConfigProvider: "",
+  aiProvider: "",
+  aiTarget: null,
+  aiVariation: 0,
+  aiGeneration: null,
+  aiGenerating: false,
+  aiRequestSeq: 0,
+  avatarFile: null,
+};
+
+const STATUS_LABELS = {
+  authorized: "已连接",
+  awaiting_code: "待验证码",
+  awaiting_password: "待两步验证",
+  connecting: "连接中",
+  saved: "已保存",
+  no_session: "缺少登录会话",
+  missing_credentials: "缺少 API 凭据",
+  expired: "会话失效",
+  error: "异常",
+  disconnected: "未连接",
+  draft: "草稿",
+  active: "运行中",
+  paused: "已暂停",
+  blocked: "已阻塞",
+  archived: "已归档",
+};
+
+const STATUS_CLASSES = {
+  authorized: "ok",
+  awaiting_code: "warn",
+  awaiting_password: "warn",
+  connecting: "warn",
+  saved: "muted",
+  no_session: "danger",
+  missing_credentials: "danger",
+  expired: "danger",
+  error: "danger",
+  disconnected: "muted",
+  draft: "muted",
+  active: "ok",
+  paused: "warn",
+  blocked: "danger",
+  archived: "muted",
+};
+
+function toast(message, kind = "info") {
+  const element = $("toast");
+  element.textContent = message;
+  element.dataset.kind = kind;
+  element.hidden = false;
+  window.clearTimeout(toast.timer);
+  toast.timer = window.setTimeout(() => {
+    element.hidden = true;
+  }, 6000);
+}
+
+async function api(path, options = {}) {
+  let response;
+  try {
+    response = await fetch(path, {
+      credentials: "same-origin",
+      ...options,
+    });
+  } catch (error) {
+    throw new Error("无法连接工具服务，请确认服务仍在运行");
+  }
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    payload = null;
+  }
+  if (response.status === 401) {
+    showGate();
+  }
+  if (!payload || payload.ok !== true) {
+    const error = new Error(
+      payload?.error?.message || `请求失败（HTTP ${response.status}）`
+    );
+    error.code = payload?.error?.code;
+    error.status = response.status;
+    error.details = payload?.error?.details;
+    throw error;
+  }
+  return payload.data;
+}
+
+function withBusy(form, busy) {
+  const button = form.querySelector('button[type="submit"]');
+  if (!button) return;
+  if (busy) {
+    if (!button.dataset.label) button.dataset.label = button.textContent;
+    button.textContent = "处理中…";
+    button.disabled = true;
+  } else {
+    button.textContent = button.dataset.label || button.textContent;
+    button.disabled = false;
+  }
+}
+
+function setBusyButton(button, busy, busyText) {
+  if (!button) return;
+  if (busy) {
+    if (!button.dataset.label) button.dataset.label = button.textContent;
+    button.textContent = busyText || "处理中…";
+    button.disabled = true;
+  } else {
+    button.textContent = button.dataset.label || button.textContent;
+    button.disabled = false;
+  }
+}
+
+function showGate() {
+  $("gate").hidden = false;
+  $("app").hidden = true;
+  void refreshTelegramLogin();
+}
+
+function showApp() {
+  $("gate").hidden = true;
+  $("app").hidden = false;
+}
+
+function showView(name, load = true) {
+  for (const view of document.querySelectorAll(".view")) {
+    view.hidden = view.id !== `view-${name}`;
+  }
+  for (const link of document.querySelectorAll(".side-link")) {
+    const active =
+      link.dataset.view === name ||
+      (name === "bot-detail" && link.dataset.view === "bots") ||
+      (name === "detail" && link.dataset.view === "channels") ||
+      (name === "create" && link.dataset.view === "channels");
+    link.classList.toggle("active", active);
+  }
+  if (name === "create") {
+    renderCreateAccountSelect();
+  }
+  if (name === "content" && load) {
+    showContentList();
+  }
+  const loader = load ? viewLoader(name) : null;
+  if (
+    loader &&
+    !state.viewLoaded[name] &&
+    !state.viewLoading[name]
+  ) {
+    state.viewLoading[name] = true;
+    Promise.resolve()
+      .then(loader)
+      .catch((error) => toast(error.message, "error"))
+      .finally(() => {
+        state.viewLoading[name] = false;
+        state.viewLoaded[name] = true;
+      });
+  }
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function accountTypeMeta() {
+  const authorized = state.accounts.filter(
+    (account) => account.status === "authorized"
+  ).length;
+  $("account-type-telegram-meta").textContent = state.accounts.length
+    ? `${authorized}/${state.accounts.length} 个账号在线`
+    : "登录、连接与频道权限";
+  const adsMeta = $("account-type-ads-meta");
+  if (state.accountTypeLoaded.ads) {
+    adsMeta.textContent = state.adsTokens.length
+      ? `${state.adsTokens.length} 个 API Token`
+      : "还没有投流 Token";
+  } else {
+    adsMeta.textContent = "Telegram Ads API Token";
+  }
+  const aiMeta = $("account-type-ai-meta");
+  if (state.accountTypeLoaded.ai && state.aiConfig) {
+    const configured = Object.values(state.aiConfig.providers || {}).filter(
+      (item) => item.configured
+    ).length;
+    aiMeta.textContent = `${configured}/2 个生图服务已配置`;
+  } else {
+    aiMeta.textContent = "CogView / Seedream Token";
+  }
+}
+
+function showAccountType(type) {
+  state.accountType = type;
+  for (const card of document.querySelectorAll("[data-account-type]")) {
+    const active = card.dataset.accountType === type;
+    card.classList.toggle("active", active);
+    card.setAttribute("aria-selected", active ? "true" : "false");
+  }
+  for (const panel of document.querySelectorAll(".account-type-panel")) {
+    panel.hidden = panel.id !== `account-panel-${type}`;
+  }
+  accountTypeMeta();
+  if (type === "ads" && !state.accountTypeLoaded.ads) {
+    $("account-type-ads-meta").textContent = "正在加载投流账号…";
+    void loadAdsTokens(true).then(() => {
+      state.accountTypeLoaded.ads = true;
+      accountTypeMeta();
+    });
+  }
+  if (type === "ai" && !state.accountTypeLoaded.ai) {
+    $("account-type-ai-meta").textContent = "正在加载生图配置…";
+    void loadAiConfig().then(() => {
+      state.accountTypeLoaded.ai = true;
+      accountTypeMeta();
+    });
+  }
+}
+
+async function loadAccountsView() {
+  renderAccountsList();
+  showAccountType(state.accountType || "telegram");
+}
+
+function viewLoader(name) {
+  if (name === "channels") return () => loadChannels();
+  if (name === "accounts") return () => loadAccountsView();
+  if (name === "auth-login") return () => loadAuthLoginView();
+  if (name === "content") return () => loadContentHome();
+  if (name === "bots") return () => loadBots();
+  if (name === "clones") return () => loadClones();
+  if (name === "traffic") return () => loadTraffic();
+  if (name === "ads") return () => loadAds();
+  return null;
+}
+
+function statusLabel(status) {
+  return STATUS_LABELS[status] || status;
+}
+
+function statusClass(status) {
+  return STATUS_CLASSES[status] || "muted";
+}
+
+function fmtTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function displayName(account) {
+  return (account && (account.display_name || account.session_name)) || "—";
+}
+
+function memberText(channel) {
+  const members = channel.accounts || [];
+  if (!members.length) return "—";
+  const names = members.map((member) => member.display_name || member.session_name);
+  if (names.length <= 4) return names.join("、");
+  return `${names.slice(0, 4).join("、")} 等 ${names.length} 个`;
+}
+
+function renderAccountChips() {
+  const container = $("account-chips");
+  container.replaceChildren();
+  if (!state.accounts.length) {
+    const hint = document.createElement("span");
+    hint.className = "muted";
+    hint.textContent = "还没有账号，点击“添加账号”开始。";
+    container.append(hint);
+    return;
+  }
+  for (const account of state.accounts) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip";
+    if (state.filterAccount === account.session_name) chip.classList.add("active");
+    const dot = document.createElement("span");
+    dot.className = `dot ${statusClass(account.status)}`;
+    const name = document.createElement("span");
+    name.className = "chip-name";
+    name.textContent = account.display_name || account.session_name;
+    const status = document.createElement("span");
+    status.className = "chip-status";
+    status.textContent = statusLabel(account.status);
+    chip.append(dot, name, status);
+    chip.addEventListener("click", () => {
+      state.filterAccount = account.session_name;
+      $("account-filter").value = account.session_name;
+      showView("channels");
+      void loadChannels();
+    });
+    container.append(chip);
+  }
+}
+
+function renderAccountFilter() {
+  const select = $("account-filter");
+  select.replaceChildren();
+  const all = document.createElement("option");
+  all.value = "";
+  all.textContent = "全部账号";
+  select.add(all);
+  for (const account of state.accounts) {
+    const option = document.createElement("option");
+    option.value = account.session_name;
+    option.textContent = `${account.display_name || account.session_name}（${statusLabel(
+      account.status
+    )}）`;
+    select.add(option);
+  }
+  if (state.filterAccount && !state.accounts.some(
+    (account) => account.session_name === state.filterAccount
+  )) {
+    state.filterAccount = "";
+  }
+  select.value = state.filterAccount;
+}
+
+function renderCreateAccountSelect() {
+  const select = $("create-account");
+  select.replaceChildren();
+  const authorized = state.accounts.filter((account) => account.status === "authorized");
+  if (!authorized.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "（没有已连接账号，请先在账号管理里添加/连接）";
+    select.add(option);
+    select.disabled = true;
+  } else {
+    select.disabled = false;
+    for (const account of authorized) {
+      const option = document.createElement("option");
+      option.value = account.session_name;
+      option.textContent = `${account.display_name || account.session_name}`;
+      select.add(option);
+    }
+  }
+  const submit = $("create-form").querySelector('button[type="submit"]');
+  if (submit) submit.disabled = !authorized.length;
+}
+
+function accountActionButton(label, className, handler) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className || "ghost";
+  button.textContent = label;
+  button.addEventListener("click", handler);
+  return button;
+}
+
+function renderAccountsList() {
+  const container = $("accounts-list");
+  container.replaceChildren();
+  if (!state.accounts.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "还没有账号。点击上方“添加账号”登录第一个 Telegram 账号。";
+    container.append(empty);
+    accountTypeMeta();
+    return;
+  }
+  for (const account of state.accounts) {
+    const row = document.createElement("div");
+    row.className = "account-row";
+
+    const info = document.createElement("div");
+    info.className = "account-info";
+    const title = document.createElement("div");
+    title.className = "account-title";
+    const dot = document.createElement("span");
+    dot.className = `dot ${statusClass(account.status)}`;
+    const name = document.createElement("strong");
+    name.textContent = account.display_name || account.session_name;
+    const badge = document.createElement("span");
+    badge.className = `status-badge ${statusClass(account.status)}`;
+    badge.textContent = statusLabel(account.status);
+    title.append(dot, name, badge);
+    info.append(title);
+
+    const metaParts = [`会话名 ${account.session_name}`];
+    if (account.username) metaParts.push(`@${account.username}`);
+    if (account.tg_user_id) metaParts.push(`ID ${account.tg_user_id}`);
+    if (account.phone_masked) metaParts.push(account.phone_masked);
+    if (account.api_id) metaParts.push(`API ID ${account.api_id}`);
+    metaParts.push(account.has_credentials ? "API 已保存" : "缺少 API 凭据");
+    if (account.has_2fa === true) metaParts.push("已开启 2FA");
+    else if (account.has_2fa === false) metaParts.push("未开启 2FA");
+    if (account.last_sync_at) metaParts.push(`上次同步 ${fmtTime(account.last_sync_at)}`);
+    const meta = document.createElement("div");
+    meta.className = "account-meta muted";
+    meta.textContent = metaParts.join(" · ");
+    info.append(meta);
+
+    if (account.error) {
+      const error = document.createElement("div");
+      error.className = "account-error";
+      error.textContent = account.error;
+      info.append(error);
+    }
+    if (account.wait_seconds) {
+      const wait = document.createElement("div");
+      wait.className = "account-error";
+      wait.textContent = `Telegram 限流：请等待约 ${account.wait_seconds} 秒`;
+      info.append(wait);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "account-actions";
+
+    if (account.status === "authorized") {
+      actions.append(
+        accountActionButton("断开连接", "ghost", () => {
+          void disconnectAccount(account.session_name);
+        }),
+        accountActionButton("删除会话", "ghost danger-text", () => {
+          void removeAccount(account.session_name);
+        })
+      );
+    } else if (account.status === "saved") {
+      actions.append(
+        accountActionButton("连接", "primary", () => {
+          void connectAccount(account.session_name);
+        }),
+        accountActionButton("删除会话", "ghost danger-text", () => {
+          void removeAccount(account.session_name);
+        })
+      );
+    } else if (account.status === "awaiting_code") {
+      actions.append(
+        accountActionButton("继续验证", "primary", () => {
+          openPending(account.session_name);
+        }),
+        accountActionButton("取消登录", "ghost danger-text", () => {
+          void cancelPending(account.session_name);
+        })
+      );
+    } else if (account.status === "awaiting_password") {
+      actions.append(
+        accountActionButton("继续验证", "primary", () => {
+          openPending(account.session_name);
+        }),
+        accountActionButton("取消登录", "ghost danger-text", () => {
+          void cancelPending(account.session_name);
+        })
+      );
+    } else if (account.status === "connecting") {
+      const connecting = document.createElement("span");
+      connecting.className = "muted";
+      connecting.textContent = "正在连接…";
+      actions.append(connecting);
+    } else {
+      actions.append(
+        accountActionButton("重新登录", "primary", () => {
+          startRelogin(account.session_name);
+        })
+      );
+      if (account.session_file || account.is_active) {
+        actions.append(
+          accountActionButton("删除会话", "ghost danger-text", () => {
+            void removeAccount(account.session_name);
+          })
+        );
+      }
+    }
+
+    row.append(info, actions);
+    container.append(row);
+  }
+  accountTypeMeta();
+}
+
+function scheduleConnectPoll() {
+  window.clearTimeout(state.connectPoll);
+  if (state.accounts.some((account) => account.status === "connecting")) {
+    state.connectPoll = window.setTimeout(async () => {
+      try {
+        await loadAccounts();
+        await loadChannels(true);
+        if (
+          !state.bootSynced &&
+          state.accounts.some((account) => account.status === "authorized") &&
+          state.channels.length === 0
+        ) {
+          state.bootSynced = true;
+          await syncChannels(true);
+        }
+      } catch (error) {
+        // Keep polling; the next account refresh may resolve it.
+      }
+    }, 2000);
+  }
+}
+
+async function loadAccounts() {
+  const data = await api("/api/accounts");
+  state.accounts = data.accounts || [];
+  state.savedSessions = data.saved_sessions || [];
+  renderAccountChips();
+  renderAccountFilter();
+  renderCreateAccountSelect();
+  renderAccountsList();
+  scheduleConnectPoll();
+  return data;
+}
+
+async function loadChannels(silent = false) {
+  try {
+    const filter = state.filterAccount;
+    const query = filter ? `?account=${encodeURIComponent(filter)}` : "";
+    const data = await api(`/api/channels${query}`);
+    state.channels = data.channels || [];
+    renderChannels();
+  } catch (error) {
+    if (!silent) toast(error.message, "error");
+  }
+}
+
+function renderChannels() {
+  const authorized = state.accounts.filter(
+    (account) => account.status === "authorized"
+  ).length;
+  $("channels-summary").textContent = `${state.channels.length} 个频道 · ${authorized} 个账号在线`;
+
+  const empty = $("channels-empty");
+  const table = $("channels-table");
+  const body = $("channels-body");
+  body.replaceChildren();
+
+  if (!state.channels.length) {
+    table.hidden = true;
+    empty.hidden = false;
+    if (!state.accounts.length) {
+      empty.textContent = "还没有账号。请先添加并登录 Telegram 账号。";
+    } else if (!authorized) {
+      empty.textContent = "账号还没有连接或同步。请等待连接完成，或点击“刷新 / 同步”。";
+    } else {
+      empty.textContent = "还没有频道。可以创建频道，或点击“刷新 / 同步”。";
+    }
+    return;
+  }
+
+  empty.hidden = true;
+  table.hidden = false;
+  for (const channel of state.channels) {
+    const row = document.createElement("tr");
+
+    const titleCell = document.createElement("td");
+    titleCell.dataset.label = "频道";
+    const title = document.createElement("div");
+    title.className = "cell-title";
+    title.textContent = channel.title || String(channel.id);
+    const sub = document.createElement("div");
+    sub.className = "cell-sub";
+    sub.textContent = channel.username
+      ? `https://t.me/${channel.username} · ID ${channel.id}`
+      : `ID ${channel.id} · 未设公开链接`;
+    titleCell.append(title, sub);
+
+    const kindCell = document.createElement("td");
+    kindCell.dataset.label = "类型";
+    kindCell.textContent = channel.kind === "supergroup" ? "超级群组" : "频道";
+
+    const creatorCell = document.createElement("td");
+    creatorCell.dataset.label = "创建者";
+    if (channel.creator) {
+      creatorCell.textContent =
+        (channel.creator.display_name || channel.creator.session_name) +
+        (channel.creator_source === "inferred" ? "（推断）" : "");
+    } else {
+      creatorCell.textContent = "未知/外部";
+      creatorCell.className = "muted";
+    }
+
+    const ownerCell = document.createElement("td");
+    ownerCell.dataset.label = "当前所有者";
+    if (channel.owner) {
+      ownerCell.textContent = channel.owner.display_name || channel.owner.session_name;
+    } else {
+      ownerCell.textContent = "外部/未管理";
+      ownerCell.className = "muted";
+    }
+
+    const membersCell = document.createElement("td");
+    membersCell.dataset.label = "管理账号";
+    membersCell.textContent = memberText(channel);
+
+    const statusCell = document.createElement("td");
+    statusCell.dataset.label = "状态";
+    if (channel.transferred_to_username) {
+      statusCell.textContent = `已转让给 @${channel.transferred_to_username}`;
+      statusCell.className = "warn-text";
+    } else if (channel.owner) {
+      statusCell.textContent = "管理中";
+      statusCell.className = "ok-text";
+    } else {
+      statusCell.textContent = "无管理所有者";
+      statusCell.className = "muted";
+    }
+
+    const actionCell = document.createElement("td");
+    actionCell.dataset.label = "操作";
+    const detail = document.createElement("button");
+    detail.type = "button";
+    detail.className = "ghost small";
+    detail.textContent = "详情";
+    detail.addEventListener("click", () => {
+      void showDetail(channel.id);
+    });
+    const content = document.createElement("button");
+    content.type = "button";
+    content.className = "ghost small";
+    content.textContent = "定时内容";
+    content.addEventListener("click", () => {
+      openContentForChannel(channel.id);
+    });
+    actionCell.append(detail, content);
+
+    row.append(
+      titleCell,
+      kindCell,
+      creatorCell,
+      ownerCell,
+      membersCell,
+      statusCell,
+      actionCell
+    );
+    body.append(row);
+  }
+}
+
+async function syncChannels(silent = false) {
+  const buttons = [$("sync-all"), $("refresh-channels")];
+  buttons.forEach((button) => setBusyButton(button, true, "同步中…"));
+  try {
+    const data = await api("/api/accounts/sync", { method: "POST" });
+    await loadAccounts();
+    await loadChannels(true);
+    const errors = data.errors || {};
+    const names = Object.keys(errors);
+    if (names.length) {
+      const details = names
+        .slice(0, 3)
+        .map((name) => `${name}: ${errors[name]}`)
+        .join("；");
+      toast(`同步完成，${names.length} 个账号失败：${details}`, "error");
+    } else if (!silent) {
+      toast("频道同步完成");
+    }
+    return data;
+  } catch (error) {
+    toast(error.message, "error");
+    return null;
+  } finally {
+    buttons.forEach((button) => setBusyButton(button, false));
+  }
+}
+
+async function showDetail(channelId) {
+  try {
+    const channel = await api(`/api/channels/${channelId}`);
+    state.currentChannel = channel;
+    state.detailAboutChannelId = null;
+    state.detailAbout = null;
+    state.detailPhotoUrl = null;
+    const avatar = $("detail-avatar");
+    avatar.hidden = true;
+    avatar.removeAttribute("src");
+    $("detail-avatar-placeholder").hidden = false;
+    renderDetail(true);
+    showView("detail");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function renderDetail(resetForms = false) {
+  const channel = state.currentChannel;
+  if (!channel) return;
+  const title = channel.title || String(channel.id);
+  $("detail-title").textContent = title;
+  $("detail-name-value").textContent = title;
+
+  const metaParts = [
+    channel.username ? `@${channel.username}` : null,
+    `ID ${channel.id}`,
+    channel.kind === "supergroup" ? "超级群组" : "广播频道",
+    channel.updated_at ? `更新于 ${fmtTime(channel.updated_at)}` : null,
+  ].filter(Boolean);
+  $("detail-meta").textContent = metaParts.join(" · ");
+
+  const linkEl = $("detail-link-value");
+  linkEl.replaceChildren();
+  if (channel.username) {
+    const link = document.createElement("a");
+    link.href = `https://t.me/${channel.username}`;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = `t.me/${channel.username}`;
+    linkEl.append(link);
+    linkEl.className = "tg-setting-value";
+  } else {
+    linkEl.textContent = "未设置";
+    linkEl.className = "tg-setting-value muted";
+  }
+
+  const aboutEl = $("detail-about-value");
+  if (state.detailAboutChannelId === channel.id && state.detailAbout !== null) {
+    aboutEl.textContent = state.detailAbout || "未设置";
+    aboutEl.className = state.detailAbout
+      ? "tg-setting-value"
+      : "tg-setting-value muted";
+  } else if (!channel.owner_connected) {
+    aboutEl.textContent = "所有者账号未连接，连接后可读取";
+    aboutEl.className = "tg-setting-value muted";
+  } else {
+    aboutEl.textContent = "读取中…";
+    aboutEl.className = "tg-setting-value muted";
+  }
+
+  const creator = channel.creator;
+  $("detail-creator").textContent = creator
+    ? `${creator.display_name || creator.session_name}${
+        channel.creator_source === "inferred" ? "（推断）" : ""
+      }`
+    : "未知/外部";
+  $("detail-owner").textContent = channel.owner
+    ? channel.owner.display_name || channel.owner.session_name
+    : "外部/未管理";
+  $("detail-members").textContent = memberText(channel);
+
+  const badge = $("detail-badge");
+  if (channel.transferred_to_username) {
+    badge.textContent = `已转让给 @${channel.transferred_to_username}`;
+    badge.className = "badge warn";
+  } else if (channel.owner) {
+    badge.textContent = `所有者：${channel.owner.display_name || channel.owner.session_name}`;
+    badge.className = "badge ok";
+  } else {
+    badge.textContent = "无管理所有者";
+    badge.className = "badge muted";
+  }
+
+  $("detail-transferred").textContent = channel.transferred_at
+    ? `${channel.transferred_to_username ? "@" + channel.transferred_to_username : "外部用户"} · ${fmtTime(
+        channel.transferred_at
+      )}`
+    : "—";
+
+  const warning = $("detail-warning");
+  if (!channel.owner) {
+    warning.hidden = false;
+    warning.textContent =
+      "当前没有已管理的账号是该频道所有者，只能查看历史，无法修改或转让。";
+  } else if (!channel.owner_connected) {
+    warning.hidden = false;
+    warning.textContent = `所有者账号 ${channel.owner.display_name || channel.owner.session_name} 当前未连接；操作时会尝试自动连接。`;
+  } else {
+    warning.hidden = true;
+  }
+
+  const canOperate = Boolean(channel.can_edit && channel.owner);
+  $("detail-transfer-open").disabled = !canOperate;
+  $("transfer-submit").disabled = !canOperate;
+
+  const passwordInput = $("transfer-password");
+  passwordInput.required = Boolean(channel.owner_has_2fa);
+  passwordInput.placeholder = channel.owner_has_2fa
+    ? "该账号已开启 2FA，必须填写"
+    : "未开启 2FA 可留空";
+
+  if (resetForms) {
+    $("transfer-target").value = "";
+    $("transfer-password").value = "";
+    $("transfer-confirm").checked = false;
+    $("transfer-result").hidden = true;
+  }
+
+  void loadDetailExtras(channel);
+}
+
+async function loadDetailExtras(channel) {
+  if (!channel) return;
+  if (!channel.owner_connected) {
+    const image = $("detail-avatar");
+    image.hidden = true;
+    image.removeAttribute("src");
+    $("detail-avatar-placeholder").hidden = false;
+    state.detailPhotoUrl = null;
+    return;
+  }
+  void loadDetailAbout(channel.id);
+  loadDetailAvatar(channel.id);
+}
+
+async function loadDetailAbout(channelId) {
+  try {
+    const data = await api(`/api/channels/${channelId}/about`);
+    if (!state.currentChannel || state.currentChannel.id !== channelId) return;
+    state.detailAboutChannelId = channelId;
+    state.detailAbout = data.about || "";
+    const element = $("detail-about-value");
+    element.textContent = data.about || "未设置";
+    element.className = data.about
+      ? "tg-setting-value"
+      : "tg-setting-value muted";
+  } catch (error) {
+    if (!state.currentChannel || state.currentChannel.id !== channelId) return;
+    const element = $("detail-about-value");
+    element.textContent = "无法读取简介";
+    element.className = "tg-setting-value muted";
+  }
+}
+
+function loadDetailAvatar(channelId) {
+  const image = $("detail-avatar");
+  const placeholder = $("detail-avatar-placeholder");
+  const url = `/api/channels/${channelId}/photo?t=${Date.now()}`;
+  state.detailPhotoUrl = url;
+  image.onload = () => {
+    image.hidden = false;
+    placeholder.hidden = true;
+  };
+  image.onerror = () => {
+    image.hidden = true;
+    image.removeAttribute("src");
+    placeholder.hidden = false;
+    state.detailPhotoUrl = null;
+  };
+  image.src = url;
+}
+
+function openAddAccount() {
+  state.pendingSession = null;
+  $("login-panel-title").textContent = "添加 Telegram 账号";
+  $("add-account-panel").hidden = false;
+  $("add-account-form").hidden = false;
+  $("verify-code-form").hidden = true;
+  $("verify-password-form").hidden = true;
+  $("new-session").readOnly = false;
+  $("new-session").value = "";
+  $("new-phone").value = "";
+  $("new-api-id").value = "";
+  $("new-api-hash").value = "";
+  $("new-api-id").required = true;
+  $("new-api-hash").required = true;
+  $("add-account-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("new-phone").focus();
+}
+
+function startRelogin(sessionName) {
+  const account = state.accounts.find(
+    (item) => item.session_name === sessionName
+  );
+  state.pendingSession = null;
+  $("login-panel-title").textContent = `重新登录：${sessionName}`;
+  $("add-account-panel").hidden = false;
+  $("add-account-form").hidden = false;
+  $("verify-code-form").hidden = true;
+  $("verify-password-form").hidden = true;
+  $("new-session").readOnly = true;
+  $("new-session").value = sessionName;
+  $("new-phone").value = "";
+  $("new-api-id").value = account?.api_id ? String(account.api_id) : "";
+  $("new-api-hash").value = "";
+  $("new-api-id").required = !account?.api_id;
+  $("new-api-hash").required = !account?.has_credentials;
+  $("add-account-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("new-phone").focus();
+}
+
+function openPending(sessionName) {
+  const account = state.accounts.find(
+    (item) => item.session_name === sessionName
+  );
+  if (!account) {
+    toast("找不到该账号，请刷新", "error");
+    return;
+  }
+  state.pendingSession = sessionName;
+  $("add-account-panel").hidden = false;
+  $("add-account-form").hidden = true;
+  $("verify-password-form").hidden = account.status !== "awaiting_password";
+  $("verify-code-form").hidden = account.status !== "awaiting_code";
+  $("login-panel-title").textContent = `验证账号：${account.display_name || sessionName}`;
+  $("add-account-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+  if (account.status === "awaiting_code") {
+    $("verify-code-hint").textContent = account.phone_masked
+      ? `验证码已发送到 ${account.phone_masked}。`
+      : "验证码已发送。";
+    $("verify-code").value = "";
+    $("verify-code").focus();
+  } else if (account.status === "awaiting_password") {
+    $("verify-password").value = "";
+    $("verify-password").focus();
+  }
+}
+
+function showCodeForm(account) {
+  $("add-account-form").hidden = true;
+  $("verify-password-form").hidden = true;
+  $("verify-code-form").hidden = false;
+  $("verify-code-hint").textContent = account?.phone_masked
+    ? `验证码已发送到 ${account.phone_masked}。`
+    : "验证码已发送。";
+  $("verify-code").value = "";
+  $("verify-code").focus();
+}
+
+function showPasswordForm() {
+  $("add-account-form").hidden = true;
+  $("verify-code-form").hidden = true;
+  $("verify-password-form").hidden = false;
+  $("verify-password").value = "";
+  $("verify-password").focus();
+}
+
+function closeLoginPanel() {
+  $("add-account-panel").hidden = true;
+  state.pendingSession = null;
+}
+
+async function connectAccount(sessionName) {
+  try {
+    await api("/api/accounts/connect", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ session_name: sessionName }),
+    });
+    await loadAccounts();
+    await syncChannels(true);
+    toast(`已连接 ${sessionName}`);
+  } catch (error) {
+    toast(error.message, "error");
+    await loadAccounts();
+  }
+}
+
+async function disconnectAccount(sessionName) {
+  if (!window.confirm("断开后本进程不再使用该账号，但会保留会话，稍后可重新连接。继续？")) {
+    return;
+  }
+  try {
+    await api("/api/accounts/disconnect", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        session_name: sessionName,
+        delete_session: false,
+        force: false,
+      }),
+    });
+    await loadAccounts();
+    await loadChannels(true);
+    toast("已断开连接");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function removeAccount(sessionName) {
+  if (!window.confirm(`确定删除账号 ${sessionName} 的本机会话？`)) return;
+  try {
+    await api("/api/accounts/disconnect", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        session_name: sessionName,
+        delete_session: true,
+        force: false,
+      }),
+    });
+    await loadAccounts();
+    await loadChannels(true);
+    toast("已删除会话");
+  } catch (error) {
+    if (error.code === "ACCOUNT_OWNS_CHANNELS") {
+      if (
+        !window.confirm(
+          `${error.message}\n\n仍然强制移除？频道会保留创建者历史，但不再有管理账号。`
+        )
+      ) {
+        return;
+      }
+      try {
+        await api("/api/accounts/disconnect", {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({
+            session_name: sessionName,
+            delete_session: true,
+            force: true,
+          }),
+        });
+        await loadAccounts();
+        await loadChannels(true);
+        toast("已强制移除账号");
+      } catch (forceError) {
+        toast(forceError.message, "error");
+      }
+    } else {
+      toast(error.message, "error");
+    }
+  }
+}
+
+async function cancelPending(sessionName) {
+  if (!window.confirm("取消这次登录并清理本机该会话？")) return;
+  try {
+    await api("/api/accounts/disconnect", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        session_name: sessionName,
+        delete_session: true,
+        force: true,
+      }),
+    });
+    delete state.pendingPhones[sessionName];
+    closeLoginPanel();
+    await loadAccounts();
+    toast("已取消登录");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function submitTransfer(event) {
+  event.preventDefault();
+  const channel = state.currentChannel;
+  if (!channel) return;
+  const form = event.currentTarget;
+  const target = $("transfer-target").value.trim();
+  const password = $("transfer-password").value;
+  if (!target) {
+    toast("请输入目标 @username", "error");
+    return;
+  }
+  if (!$("transfer-confirm").checked) {
+    toast("请先勾选不可撤销确认", "error");
+    return;
+  }
+  if (
+    !window.confirm(
+      `确认把「${channel.title || channel.id}」转让给 ${target}？此操作不可撤销。`
+    )
+  ) {
+    return;
+  }
+  withBusy(form, true);
+  try {
+    const data = await api(`/api/channels/${channel.id}/transfer`, {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ target, password: password || null }),
+    });
+    const targetText = data.target.username
+      ? `@${data.target.username}`
+      : String(data.target.id);
+    await loadAccounts();
+    await loadChannels(true);
+    await refreshCurrentDetail();
+    showResult($("transfer-result"), `${data.message} 目标：${targetText}`, false);
+    toast("转让请求已执行");
+    $("transfer-target").value = "";
+    $("transfer-password").value = "";
+    $("transfer-confirm").checked = false;
+  } catch (error) {
+    toast(error.message, "error");
+    $("transfer-password").value = "";
+    if (error.code === "TRANSFER_PROMOTED_BUT_FAILED") {
+      await refreshCurrentDetail();
+    }
+    showResult($("transfer-result"), error.message, true);
+  } finally {
+    withBusy(form, false);
+    if (state.currentChannel && !$("view-detail").hidden) {
+      renderDetail(false);
+    }
+  }
+}
+
+function showResult(element, message, isError) {
+  element.hidden = false;
+  element.textContent = message;
+  element.classList.toggle("error", Boolean(isError));
+}
+
+async function refreshCurrentDetail() {
+  if (!state.currentChannel) return;
+  try {
+    const channel = await api(`/api/channels/${state.currentChannel.id}`);
+    state.currentChannel = channel;
+    renderDetail();
+  } catch (error) {
+    // The channel may have become unavailable after transfer; keep the list.
+  }
+}
+
+// ---- content & campaigns ------------------------------------------------
+
+const CAMPAIGN_REASON_LABELS = {
+  permission_missing: "发送账号没有该频道的发帖权限，或频道不可访问。",
+  sender_auth_expired: "发送账号的会话已失效，请重新登录后恢复。",
+  unknown_delivery: "上次发送结果不明，已暂停；请到频道人工核对。",
+  no_content: "该主题没有可用内容了。",
+  channel_not_managed: "频道已不在频道工具中，请先同步频道。",
+  migration_review_required: "旧 Bot 计划已暂停，请检查内容后手动恢复。",
+  bot_runtime_retired: "旧 Bot 运行时已停用。",
+};
+
+async function openContentForChannel(channelId) {
+  const id = Number(channelId);
+  state.contentChannelId = id;
+  showView("content", false);
+  showContentList();
+  try {
+    const data = await api(
+      `/api/tool/campaigns?tool_channel_id=${encodeURIComponent(id)}`
+    );
+    if (data.campaign) {
+      await openContentWorkspace(id);
+      return;
+    }
+    const confirmed = window.confirm(
+      "这个频道还没有定时内容，是否现在创建？"
+    );
+    if (confirmed) {
+      await openContentWorkspace(id);
+    } else {
+      await loadContentHome(true);
+    }
+  } catch (error) {
+    if (error.status !== 401) toast(error.message, "error");
+    await loadContentHome(true);
+  }
+}
+
+function renderContentChannelSelect() {
+  const select = $("content-channel");
+  select.replaceChildren();
+  if (!state.channels.length) {
+    select.append(new Option("没有可管理的频道", ""));
+    select.disabled = true;
+    return;
+  }
+  select.disabled = false;
+  for (const channel of state.channels) {
+    const title = channel.title || `ID ${channel.id}`;
+    const label = channel.username ? `${title} (@${channel.username})` : title;
+    select.append(new Option(label, String(channel.id)));
+  }
+  const wanted = Number(state.contentChannelId || 0);
+  const target = state.channels.some((channel) => Number(channel.id) === wanted)
+    ? wanted
+    : Number(state.channels[0].id);
+  select.value = String(target);
+  state.contentChannelId = target;
+}
+
+function campaignFrequencyText(campaign) {
+  if (campaign.frequency_type === "interval_days") {
+    return `每隔 ${campaign.frequency_value} 天`;
+  }
+  if (campaign.frequency_type === "weekly") {
+    return `每周 ${campaign.frequency_value} 次`;
+  }
+  return `每月 ${campaign.frequency_value} 次`;
+}
+
+function showContentList() {
+  state.contentMode = "list";
+  $("content-list-panel").hidden = false;
+  $("content-workspace").hidden = true;
+  $("preview-panel").hidden = true;
+}
+
+function renderCampaignList() {
+  const body = $("campaign-list-body");
+  const table = $("campaign-list-table");
+  const empty = $("content-list-empty");
+  body.replaceChildren();
+  if (!state.contentList.length) {
+    table.hidden = true;
+    empty.hidden = false;
+    empty.textContent =
+      "还没有定时任务。请到频道列表点击“定时内容”创建。";
+    return;
+  }
+  empty.hidden = true;
+  table.hidden = false;
+  for (const campaign of state.contentList) {
+    const row = document.createElement("tr");
+    const channelCell = document.createElement("td");
+    channelCell.dataset.label = "频道";
+    channelCell.append(
+      makeEl("div", "cell-title", campaign.channel_title || "未命名频道")
+    );
+    if (campaign.channel_username) {
+      channelCell.append(
+        makeEl("div", "cell-sub", `@${campaign.channel_username}`)
+      );
+    }
+    row.append(channelCell);
+
+    const topicCell = makeEl("td", null, campaign.topic_name || "—");
+    topicCell.dataset.label = "主题";
+    row.append(topicCell);
+
+    const statusCell = document.createElement("td");
+    statusCell.dataset.label = "状态";
+    statusCell.append(
+      makeEl(
+        "span",
+        `status-badge ${statusClass(campaign.status)}`,
+        statusLabel(campaign.status)
+      )
+    );
+    row.append(statusCell);
+
+    const frequencyCell = makeEl(
+      "td", null, campaignFrequencyText(campaign)
+    );
+    frequencyCell.dataset.label = "频率";
+    row.append(frequencyCell);
+
+    const nextCell = makeEl(
+      "td",
+      null,
+      campaign.next_run_at ? fmtTime(campaign.next_run_at) : "—"
+    );
+    nextCell.dataset.label = "下次发送";
+    row.append(nextCell);
+
+    const actionCell = document.createElement("td");
+    actionCell.dataset.label = "操作";
+    const manage = makeEl("button", "ghost small", "管理");
+    manage.type = "button";
+    manage.addEventListener("click", () =>
+      void openContentWorkspace(campaign.tool_channel_id)
+    );
+    const remove = makeEl("button", "ghost small danger-text", "删除");
+    remove.type = "button";
+    remove.addEventListener("click", () =>
+      void deleteCampaignFromList(campaign, remove)
+    );
+    actionCell.append(manage, remove);
+    row.append(actionCell);
+    body.append(row);
+  }
+}
+
+async function loadContentHome(force = false) {
+  if (state.contentListLoaded && !force) {
+    showContentList();
+    return;
+  }
+  showContentList();
+  const button = $("content-list-refresh");
+  setBusyButton(button, true, "加载中…");
+  try {
+    const data = await api("/api/tool/campaigns/list");
+    state.contentList = data.campaigns || [];
+    state.contentListLoaded = true;
+    renderCampaignList();
+  } catch (error) {
+    state.contentList = [];
+    state.contentListLoaded = false;
+    renderCampaignList();
+    $("content-list-empty").textContent =
+      error.status === 503
+        ? error.message
+        : error.message || "加载定时任务失败";
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function openContentWorkspace(channelId) {
+  state.contentChannelId = Number(channelId);
+  state.contentMode = "workspace";
+  $("content-list-panel").hidden = true;
+  $("content-workspace").hidden = false;
+  renderContentChannelSelect();
+  await loadContentWorkspace();
+}
+
+async function deleteCampaignFromList(campaign, button) {
+  if (
+    !window.confirm(
+      `删除「${campaign.channel_title || campaign.tool_channel_id}」的定时内容？\n\n` +
+        "删除后该频道不会再自动发送，历史发送记录会保留。"
+    )
+  ) {
+    return;
+  }
+  setBusyButton(button, true, "删除中…");
+  try {
+    await api(`/api/tool/campaigns/${encodeURIComponent(campaign.id)}`, {
+      method: "DELETE",
+    });
+    toast("定时内容已删除");
+    state.contentCampaign = null;
+    state.contentListLoaded = false;
+    await loadContentHome(true);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function loadContentWorkspace() {
+  const banner = $("content-unavailable");
+  banner.hidden = true;
+  $("preview-panel").hidden = true;
+  $("content-items").hidden = true;
+  $("content-items").replaceChildren();
+
+  if (!state.channels.length) {
+    await loadChannels(true);
+  }
+  renderContentChannelSelect();
+  const channelId = Number($("content-channel").value || 0);
+  if (!channelId) {
+    $("themes-table").hidden = true;
+    $("themes-empty").hidden = false;
+    $("themes-empty").textContent = "没有可管理的频道。请先同步频道。";
+    $("campaign-panel").hidden = true;
+    $("campaign-form").hidden = true;
+    $("campaign-empty").hidden = false;
+    $("campaign-empty").textContent = "没有可管理的频道。";
+    return;
+  }
+  state.contentChannelId = channelId;
+
+  try {
+    await loadThemes(channelId);
+    await loadCampaign(channelId);
+  } catch (error) {
+    if (error.status === 503) {
+      banner.textContent = error.message;
+      banner.hidden = false;
+      $("themes-table").hidden = true;
+      $("themes-empty").hidden = false;
+      $("themes-empty").textContent = "内容服务不可用。";
+      $("campaign-panel").hidden = true;
+      $("campaign-form").hidden = true;
+      $("campaign-empty").hidden = false;
+      $("campaign-empty").textContent = error.message;
+    } else if (error.status !== 401) {
+      toast(error.message, "error");
+    }
+  }
+}
+
+async function loadThemes(channelId) {
+  const data = await api(
+    `/api/tool/themes?tool_channel_id=${encodeURIComponent(channelId)}`
+  );
+  state.contentChannelTimezone =
+    (data.channel && data.channel.timezone) || "Asia/Shanghai";
+  state.contentThemes = data.themes || [];
+  renderThemes();
+}
+
+function renderThemes() {
+  const body = $("themes-body");
+  const empty = $("themes-empty");
+  const table = $("themes-table");
+  body.replaceChildren();
+
+  if (!state.contentThemes.length) {
+    table.hidden = true;
+    empty.hidden = false;
+    empty.textContent = "没有可用的主题内容。请先导入主题内容。";
+    return;
+  }
+  empty.hidden = true;
+  table.hidden = false;
+
+  for (const theme of state.contentThemes) {
+    const row = document.createElement("tr");
+
+    const nameCell = document.createElement("td");
+    nameCell.dataset.label = "主题";
+    const name = document.createElement("div");
+    name.className = "cell-title";
+    name.textContent = theme.name;
+    const description = document.createElement("div");
+    description.className = "cell-sub";
+    description.textContent = theme.description || "";
+    nameCell.append(name, description);
+
+    const scopeCell = document.createElement("td");
+    scopeCell.dataset.label = "来源";
+    scopeCell.textContent = theme.scope === "global" ? "全局" : "频道";
+
+    const versionCell = document.createElement("td");
+    versionCell.dataset.label = "版本";
+    if (theme.versions && theme.versions.length) {
+      const select = document.createElement("select");
+      select.className = "version-select";
+      for (const version of theme.versions) {
+        select.append(
+          new Option(
+            `${version.name}（${version.status}）`,
+            String(version.id)
+          )
+        );
+      }
+      if (theme.version_id) {
+        select.value = String(theme.version_id);
+      }
+      versionCell.append(select);
+    } else {
+      versionCell.textContent = "—";
+    }
+
+    const countCell = document.createElement("td");
+    countCell.dataset.label = "可用内容";
+    countCell.textContent = String(theme.approved_count || 0);
+
+    const actionCell = document.createElement("td");
+    actionCell.dataset.label = "操作";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ghost small";
+    button.textContent = "查看内容";
+    button.disabled = !(theme.versions && theme.versions.length);
+    button.addEventListener("click", () => {
+      const select = versionCell.querySelector("select");
+      const versionId = select ? Number(select.value) : theme.version_id;
+      if (versionId) {
+        void loadVersionItems(versionId, theme.name);
+      }
+    });
+    actionCell.append(button);
+
+    row.append(nameCell, scopeCell, versionCell, countCell, actionCell);
+    body.append(row);
+  }
+}
+
+async function loadVersionItems(versionId, themeName) {
+  const container = $("content-items");
+  container.hidden = false;
+  container.replaceChildren();
+  const title = document.createElement("h4");
+  title.textContent = `${themeName} · 内容`;
+  container.append(title);
+  try {
+    const data = await api(
+      `/api/tool/versions/${encodeURIComponent(versionId)}/items?limit=20`
+    );
+    title.textContent = `${themeName} · ${data.version.name}`;
+    if (!data.items.length) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "该版本没有内容。";
+      container.append(empty);
+      return;
+    }
+    for (const item of data.items) {
+      const card = document.createElement("article");
+      card.className = "content-item";
+      const meta = document.createElement("div");
+      meta.className = "content-item-meta";
+      meta.textContent = `#${item.seq} · ${item.status}` + (item.button ? " · 带按钮" : "");
+      const text = document.createElement("p");
+      text.className = "content-item-text";
+      text.textContent = item.text;
+      card.append(meta, text);
+      if (item.asset_ids && item.asset_ids.length) {
+        const thumbs = document.createElement("div");
+        thumbs.className = "content-thumbs";
+        for (const assetId of item.asset_ids) {
+          const image = document.createElement("img");
+          image.loading = "lazy";
+          image.src = `/api/tool/assets/${assetId}/image`;
+          image.alt = "内容图片";
+          thumbs.append(image);
+        }
+        card.append(thumbs);
+      }
+      container.append(card);
+    }
+  } catch (error) {
+    if (error.status !== 401) toast(error.message, "error");
+  }
+}
+
+async function loadCampaign(channelId) {
+  const data = await api(
+    `/api/tool/campaigns?tool_channel_id=${encodeURIComponent(channelId)}`
+  );
+  if (!data.campaign) {
+    $("campaign-timezone").value = state.contentChannelTimezone;
+  }
+  renderCampaign(data.campaign);
+}
+
+function campaignSummary(campaign) {
+  const frequency =
+    campaign.frequency_type === "interval_days"
+      ? `每隔 ${campaign.frequency_value} 天`
+      : campaign.frequency_type === "weekly"
+        ? `每周 ${campaign.frequency_value} 次`
+        : `每月 ${campaign.frequency_value} 次`;
+  const timing = campaign.strict_mode
+    ? `严格 ${campaign.strict_time}`
+    : `时间窗 ${campaign.window_start}–${campaign.window_end}`;
+  const next = campaign.next_run_at
+    ? ` · 下次 ${fmtTime(campaign.next_run_at)}`
+    : "";
+  return `${frequency} · ${timing} · ${campaign.timezone}${next}`;
+}
+
+function renderCampaign(campaign) {
+  const panel = $("campaign-panel");
+  const form = $("campaign-form");
+  const empty = $("campaign-empty");
+  $("preview-panel").hidden = true;
+
+  if (!campaign) {
+    state.contentCampaign = null;
+    panel.hidden = true;
+    empty.hidden = true;
+    form.hidden = false;
+    $("themes-section").hidden = true;
+    $("content-detail-columns").classList.add("is-creating");
+    $("campaign-deliveries").replaceChildren();
+    renderCampaignForm();
+    return;
+  }
+
+  state.contentCampaign = campaign;
+  $("themes-section").hidden = false;
+  $("content-detail-columns").classList.remove("is-creating");
+  panel.hidden = false;
+  empty.hidden = true;
+  form.hidden = true;
+
+  const badge = $("campaign-status");
+  badge.textContent = statusLabel(campaign.status);
+  badge.className = `badge ${statusClass(campaign.status)}`;
+  $("campaign-summary").textContent = campaignSummary(campaign);
+
+  const reason = $("campaign-reason");
+  if (campaign.blocked_reason) {
+    reason.hidden = false;
+    reason.textContent =
+      CAMPAIGN_REASON_LABELS[campaign.blocked_reason] ||
+      `已阻塞：${campaign.blocked_reason}`;
+  } else {
+    reason.hidden = true;
+    reason.textContent = "";
+  }
+
+  const active = campaign.status === "active";
+  $("campaign-pause").disabled = !active;
+  $("campaign-resume").disabled = !(
+    campaign.status === "paused" ||
+    campaign.status === "blocked" ||
+    campaign.status === "draft"
+  );
+  $("campaign-send-now").disabled = !active;
+  $("campaign-send-now").title = active ? "" : "请先恢复计划";
+  void loadDeliveries(campaign.id);
+}
+
+function renderCampaignForm() {
+  const select = $("campaign-topic");
+  const submit = $("campaign-form").querySelector('button[type="submit"]');
+  select.replaceChildren();
+  const usable = state.contentThemes.filter(
+    (theme) => theme.version_id && theme.approved_count > 0
+  );
+  if (!usable.length) {
+    select.append(new Option("没有可用内容", ""));
+    select.disabled = true;
+    if (submit) submit.disabled = true;
+    return;
+  }
+  select.disabled = false;
+  for (const theme of usable) {
+    select.append(
+      new Option(`${theme.name}（${theme.approved_count} 条）`, String(theme.topic_id))
+    );
+  }
+  if (submit) submit.disabled = false;
+}
+
+async function loadDeliveries(campaignId) {
+  const container = $("campaign-deliveries");
+  try {
+    const data = await api(
+      `/api/tool/campaigns/${encodeURIComponent(campaignId)}/deliveries?limit=20`
+    );
+    renderDeliveries(container, data.deliveries || []);
+  } catch (error) {
+    if (error.status !== 401) toast(error.message, "error");
+  }
+}
+
+function renderDeliveries(container, deliveries) {
+  container.replaceChildren();
+  if (!deliveries.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "还没有发送记录。";
+    container.append(empty);
+    return;
+  }
+  const table = document.createElement("table");
+  const head = document.createElement("tr");
+  for (const label of ["时间", "结果", "消息 ID", "错误"]) {
+    const cell = document.createElement("th");
+    cell.textContent = label;
+    head.append(cell);
+  }
+  const thead = document.createElement("thead");
+  thead.append(head);
+  table.append(thead);
+
+  const tbody = document.createElement("tbody");
+  for (const delivery of deliveries) {
+    const row = document.createElement("tr");
+    const time = document.createElement("td");
+    time.dataset.label = "时间";
+    time.textContent = fmtTime(delivery.created_at);
+    const status = document.createElement("td");
+    status.dataset.label = "结果";
+    status.textContent = delivery.status === "sent" ? "成功" : "失败";
+    status.className = delivery.status === "sent" ? "ok-text" : "danger-text";
+    const message = document.createElement("td");
+    message.dataset.label = "消息 ID";
+    message.textContent = delivery.message_id
+      ? String(delivery.message_id)
+      : "—";
+    const error = document.createElement("td");
+    error.dataset.label = "错误";
+    error.className = "cell-sub";
+    error.textContent =
+      delivery.error_description || delivery.error_code || "—";
+    row.append(time, status, message, error);
+    tbody.append(row);
+  }
+  table.append(tbody);
+  container.append(table);
+}
+
+async function previewCampaign() {
+  const campaign = state.contentCampaign;
+  if (!campaign) return;
+  try {
+    const data = await api(
+      `/api/tool/campaigns/${encodeURIComponent(campaign.id)}/preview`
+    );
+    const body = $("preview-body");
+    body.replaceChildren();
+    const caption = document.createElement("div");
+    caption.className = "preview-caption";
+    caption.textContent = data.caption || "";
+    body.append(caption);
+    if (data.media && data.media.length) {
+      const thumbs = document.createElement("div");
+      thumbs.className = "content-thumbs";
+      for (const media of data.media) {
+        const image = document.createElement("img");
+        image.src = media.url;
+        image.alt = "预览图片";
+        thumbs.append(image);
+      }
+      body.append(thumbs);
+    }
+    if (data.button) {
+      const link = document.createElement("a");
+      link.href = data.button.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.className = "button-preview";
+      link.textContent = data.button.label;
+      body.append(link);
+    }
+    $("preview-panel").hidden = false;
+    $("preview-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (error) {
+    if (error.status !== 401) toast(error.message, "error");
+  }
+}
+
+async function changeCampaignState(action) {
+  const campaign = state.contentCampaign;
+  if (!campaign) return;
+  try {
+    await api(
+      `/api/tool/campaigns/${encodeURIComponent(campaign.id)}/${action}`,
+      { method: "POST" }
+    );
+    toast(action === "pause" ? "定时内容已暂停" : "定时内容已恢复");
+    state.contentListLoaded = false;
+    await loadCampaign(state.contentChannelId);
+  } catch (error) {
+    if (error.status !== 401) toast(error.message, "error");
+  }
+}
+
+async function submitCampaign(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const topicId = Number($("campaign-topic").value || 0);
+  if (!topicId) {
+    toast("请选择有可用内容的主题", "error");
+    return;
+  }
+  const payload = {
+    tool_channel_id: state.contentChannelId,
+    topic_id: topicId,
+    frequency_type: $("campaign-frequency").value,
+    frequency_value: Number($("campaign-value").value),
+    jitter_days: Number($("campaign-jitter").value),
+    strict_mode: $("campaign-strict").checked,
+    strict_time: $("campaign-strict-time").value,
+    window_start: $("campaign-window-start").value,
+    window_end: $("campaign-window-end").value,
+    timezone: $("campaign-timezone").value.trim(),
+    catchup_hours: Number($("campaign-catchup").value),
+    min_gap_minutes: Number($("campaign-min-gap").value),
+    max_per_day: Number($("campaign-max-per-day").value),
+  };
+  withBusy(form, true);
+  try {
+    await api("/api/tool/campaigns", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    });
+    toast("定时内容已创建并启用");
+    state.contentListLoaded = false;
+    await loadCampaign(state.contentChannelId);
+  } catch (error) {
+    if (error.status !== 401) toast(error.message, "error");
+  } finally {
+    withBusy(form, false);
+  }
+}
+
+async function deleteCurrentCampaign(button) {
+  const campaign = state.contentCampaign;
+  if (!campaign) return;
+  if (
+    !window.confirm(
+      `删除「${campaign.channel_title || campaign.tool_channel_id || campaign.channel_id}」的定时内容？\n\n` +
+        "删除后不会再自动发送，历史发送记录会保留。"
+    )
+  ) {
+    return;
+  }
+  setBusyButton(button, true, "删除中…");
+  try {
+    await api(`/api/tool/campaigns/${encodeURIComponent(campaign.id)}`, {
+      method: "DELETE",
+    });
+    toast("定时内容已删除");
+    state.contentCampaign = null;
+    state.contentListLoaded = false;
+    showContentList();
+    await loadContentHome(true);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function sendNow() {
+  const campaign = state.contentCampaign;
+  if (!campaign) return;
+  if (!window.confirm("立即向频道发送下一条内容？")) return;
+  const button = $("campaign-send-now");
+  button.disabled = true;
+  try {
+    const data = await api(
+      `/api/tool/campaigns/${encodeURIComponent(campaign.id)}/send-now`,
+      { method: "POST" }
+    );
+    const plan = data.plan;
+    if (plan.status === "sent") {
+      toast("发送成功");
+    } else if (plan.status === "planned") {
+      toast(`发送失败，已安排重试：${plan.last_error || "未知原因"}`, "warn");
+    } else {
+      toast(
+        `发送结果：${plan.status}` +
+          (plan.last_error ? ` · ${plan.last_error}` : ""),
+        plan.status === "failed" ? "error" : "info"
+      );
+    }
+    await loadCampaign(state.contentChannelId);
+  } catch (error) {
+    if (error.status !== 401) toast(error.message, "error");
+  } finally {
+    const current = $("campaign-send-now");
+    if (current) {
+      current.disabled = !(
+        state.contentCampaign && state.contentCampaign.status === "active"
+      );
+    }
+  }
+}
+
+function applyAuthGate(auth) {
+  const config = auth.telegram_login || {};
+  const passwordLogin = auth.password_login !== false;
+  const wrap = $("telegram-login-wrap");
+  if (!wrap) return;
+  wrap.hidden = !config.active;
+  $("password-login-wrap").hidden = !passwordLogin;
+  $("gate-divider").hidden = !(config.active && passwordLogin);
+  if (config.active) {
+    $("telegram-login-link").href = "/api/auth/telegram/start";
+  }
+}
+
+async function refreshTelegramLogin() {
+  try {
+    const auth = await api("/api/auth/status");
+    applyAuthGate(auth);
+  } catch (error) {
+    applyAuthGate({});
+  }
+}
+
+async function loadTelegramLoginConfig() {
+  try {
+    const data = await api("/api/auth/telegram/config");
+    state.telegramLoginConfig = data;
+    renderTelegramLoginConfig();
+  } catch (error) {
+    $("telegram-login-result").hidden = false;
+    $("telegram-login-result").textContent = error.message;
+  }
+}
+
+function telegramLoginBotLabel(data) {
+  if (!data.configured) return "";
+  const username = data.bot_username ? `@${data.bot_username}` : "机器人";
+  return data.bot_id ? `${username} · ID ${data.bot_id}` : username;
+}
+
+function renderTelegramLoginConfig() {
+  const data = state.telegramLoginConfig;
+  if (!data) return;
+  const tokenInput = $("telegram-login-token");
+  tokenInput.value = "";
+  tokenInput.placeholder = data.configured
+    ? `${telegramLoginBotLabel(data)} 已配置，留空保持不变`
+    : "123456789:AA...（从 BotFather 获取）";
+  $("telegram-login-allowed").value = (data.allowed_ids || []).join(", ");
+  $("telegram-login-token-state").textContent = data.configured
+    ? `当前登录机器人：${telegramLoginBotLabel(data)}${
+        data.legacy ? "（旧版机器人选择，保存新 Token 后会替换）" : ""
+      }`
+    : "尚未配置登录机器人 Token";
+
+  const badge = $("telegram-login-badge");
+  if (data.active) {
+    badge.textContent = "已启用 · 密码登录已关闭";
+  } else if (data.configured) {
+    badge.textContent = "待填写允许的用户 ID";
+  } else {
+    badge.textContent = "未启用";
+  }
+  badge.classList.toggle("ok", Boolean(data.active));
+  badge.classList.toggle("warn", !data.active);
+  $("telegram-login-note").textContent = data.active
+    ? "登录页当前只允许 Telegram 授权登录。需要在 BotFather 用 /setdomain 将域名设置为 CHANNEL_TOOL_PUBLIC_URL 的域名。"
+    : data.configured
+      ? "请确认已在 BotFather 执行 /setdomain 并设置 CHANNEL_TOOL_PUBLIC_URL；填写允许用户 ID 后启用，密码登录会自动关闭。"
+      : "请先在 BotFather 执行 /setdomain 并设置 CHANNEL_TOOL_PUBLIC_URL；启用后密码登录会自动关闭。";
+}
+
+async function loadAuthLoginView() {
+  await loadTelegramLoginConfig();
+}
+
+async function saveTelegramLoginConfig() {
+  const button = $("telegram-login-save");
+  const token = $("telegram-login-token").value.trim();
+  setBusyButton(button, true, "保存中…");
+  $("telegram-login-result").hidden = true;
+  try {
+    const data = await api("/api/auth/telegram/config", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        bot_token: token || null,
+        allowed_ids: $("telegram-login-allowed").value,
+      }),
+    });
+    state.telegramLoginConfig = data;
+    renderTelegramLoginConfig();
+    toast(
+      data.active
+        ? "已启用 Telegram 登录，密码登录已关闭"
+        : "已保存；填写 Token 和允许用户后启用"
+    );
+  } catch (error) {
+    showResult($("telegram-login-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function clearTelegramLoginToken() {
+  if (!window.confirm("清除登录机器人 Token？清除后将恢复密码登录。")) return;
+  const button = $("telegram-login-clear");
+  setBusyButton(button, true, "清除中…");
+  $("telegram-login-result").hidden = true;
+  try {
+    const data = await api("/api/auth/telegram/config", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ clear_token: true }),
+    });
+    state.telegramLoginConfig = data;
+    renderTelegramLoginConfig();
+    toast("已清除 Token，密码登录已恢复");
+  } catch (error) {
+    showResult($("telegram-login-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function boot() {
+  try {
+    const auth = await api("/api/auth/status");
+    applyAuthGate(auth);
+    if (!auth.authenticated) {
+      showGate();
+      return;
+    }
+    showApp();
+    await loadAccounts();
+    await loadChannels(true);
+    state.viewLoaded.channels = true;
+    if (
+      state.accounts.some((account) => account.status === "authorized") &&
+      state.channels.length === 0
+    ) {
+      state.bootSynced = true;
+      await syncChannels(true);
+    }
+  } catch (error) {
+    showGate();
+    if (error.status !== 401) toast(error.message, "error");
+  }
+}
+
+// ---- auth ---------------------------------------------------------------
+
+$("gate-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  withBusy(form, true);
+  try {
+    await api("/api/auth/login", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ password: $("gate-password").value }),
+    });
+    $("gate-password").value = "";
+    showApp();
+    await loadAccounts();
+    await loadChannels(true);
+    state.viewLoaded.channels = true;
+    if (
+      state.accounts.some((account) => account.status === "authorized") &&
+      state.channels.length === 0
+    ) {
+      state.bootSynced = true;
+      await syncChannels(true);
+    }
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    withBusy(form, false);
+  }
+});
+
+$("logout-web").addEventListener("click", async () => {
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+  } catch (error) {
+    // The cookie is cleared locally even if the server call fails.
+  }
+  showGate();
+});
+
+// ---- tabs / navigation --------------------------------------------------
+
+for (const link of document.querySelectorAll(".side-link")) {
+  link.addEventListener("click", () => showView(link.dataset.view));
+}
+$("go-create").addEventListener("click", () => {
+  loadAccounts()
+    .then(() => showView("create"))
+    .catch((error) => toast(error.message, "error"));
+});
+$("back-from-create").addEventListener("click", () => showView("channels"));
+$("detail-back").addEventListener("click", () => {
+  showView("channels");
+  void loadChannels();
+});
+
+// ---- content & campaigns navigation -------------------------------------
+
+$("content-channel").addEventListener("change", () => {
+  state.contentChannelId = Number($("content-channel").value || 0) || null;
+  void loadContentWorkspace();
+});
+$("content-refresh").addEventListener("click", () => {
+  void loadContentWorkspace();
+});
+$("campaign-form").addEventListener("submit", submitCampaign);
+$("campaign-pause").addEventListener("click", () => {
+  void changeCampaignState("pause");
+});
+$("campaign-resume").addEventListener("click", () => {
+  void changeCampaignState("resume");
+});
+$("campaign-preview").addEventListener("click", () => {
+  void previewCampaign();
+});
+$("campaign-send-now").addEventListener("click", () => {
+  void sendNow();
+});
+$("campaign-history").addEventListener("click", () => {
+  if (state.contentCampaign) void loadDeliveries(state.contentCampaign.id);
+});
+$("campaign-delete").addEventListener("click", () => {
+  void deleteCurrentCampaign($("campaign-delete"));
+});
+$("content-list-refresh").addEventListener("click", () => {
+  void loadContentHome(true);
+});
+$("content-workspace-back").addEventListener("click", () => {
+  showContentList();
+  if (!state.contentListLoaded) void loadContentHome();
+});
+$("preview-close").addEventListener("click", () => {
+  $("preview-panel").hidden = true;
+});
+
+// ---- filters / sync -----------------------------------------------------
+
+$("account-filter").addEventListener("change", () => {
+  state.filterAccount = $("account-filter").value;
+  renderAccountChips();
+  void loadChannels();
+});
+$("refresh-channels").addEventListener("click", () => {
+  void syncChannels(false);
+});
+$("sync-all").addEventListener("click", () => {
+  void syncChannels(false);
+});
+$("sync-bots").addEventListener("click", () => {
+  void syncBots();
+});
+
+async function syncBots() {
+  const button = $("sync-bots");
+  setBusyButton(button, true, "同步中…");
+  try {
+    const data = await api("/api/bots/sync", { method: "POST" });
+    state.bots = data.bots || [];
+    renderBots();
+    if (data.errors && data.errors.length) {
+      toast(
+        `机器人同步完成：${data.synced} 个成功，${data.skipped} 个跳过，` +
+          `${data.errors.length} 个失败`
+      );
+    } else {
+      toast(
+        `机器人同步完成：${data.synced} 个成功，${data.skipped} 个跳过`
+      );
+    }
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+$("telegram-login-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void saveTelegramLoginConfig();
+});
+$("telegram-login-clear").addEventListener("click", () => {
+  void clearTelegramLoginToken();
+});
+$("refresh-accounts").addEventListener("click", () => {
+  if (state.accountType === "ads") {
+    void loadAdsTokens().then(() => {
+      state.accountTypeLoaded.ads = true;
+      accountTypeMeta();
+    });
+  } else if (state.accountType === "ai") {
+    void loadAiConfig().then(() => {
+      state.accountTypeLoaded.ai = true;
+      accountTypeMeta();
+    });
+  } else {
+    void loadAccounts();
+  }
+});
+
+for (const card of document.querySelectorAll("[data-account-type]")) {
+  card.addEventListener("click", () => {
+    showAccountType(card.dataset.accountType);
+  });
+}
+
+// ---- add account --------------------------------------------------------
+
+$("add-account-open").addEventListener("click", openAddAccount);
+$("close-login-panel").addEventListener("click", closeLoginPanel);
+
+$("add-account-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const sessionName = $("new-session").value.trim();
+  const phone = $("new-phone").value.trim();
+  const apiIdRaw = $("new-api-id").value.trim();
+  const apiHash = $("new-api-hash").value.trim();
+  withBusy(form, true);
+  try {
+    const data = await api("/api/accounts/send_code", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        session_name: sessionName,
+        phone,
+        api_id: apiIdRaw ? Number(apiIdRaw) : null,
+        api_hash: apiHash || null,
+      }),
+    });
+    state.pendingSession = sessionName;
+    state.pendingPhones[sessionName] = phone;
+    const account = data.accounts.find(
+      (item) => item.session_name === sessionName
+    );
+    await loadAccounts();
+    if (account && account.status === "awaiting_password") {
+      showPasswordForm();
+    } else {
+      showCodeForm(account);
+    }
+    toast("验证码已发送");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    withBusy(form, false);
+  }
+});
+
+$("verify-code-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const sessionName = state.pendingSession;
+  if (!sessionName) {
+    toast("请先从账号列表选择要验证的账号", "error");
+    return;
+  }
+  withBusy(form, true);
+  try {
+    const data = await api("/api/accounts/verify_code", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        session_name: sessionName,
+        code: $("verify-code").value.trim(),
+      }),
+    });
+    const account = data.accounts.find(
+      (item) => item.session_name === sessionName
+    );
+    await loadAccounts();
+    if (account && account.status === "awaiting_password") {
+      showPasswordForm();
+      toast("请输入 Telegram 两步验证密码");
+    } else if (account && account.status === "authorized") {
+      delete state.pendingPhones[sessionName];
+      closeLoginPanel();
+      toast("登录成功");
+      await syncChannels(true);
+    } else {
+      toast("验证完成，请查看账号状态");
+    }
+  } catch (error) {
+    $("verify-code").value = "";
+    toast(error.message, "error");
+    await loadAccounts();
+  } finally {
+    withBusy(form, false);
+  }
+});
+
+$("verify-password-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const sessionName = state.pendingSession;
+  if (!sessionName) {
+    toast("请先从账号列表选择要验证的账号", "error");
+    return;
+  }
+  withBusy(form, true);
+  try {
+    const data = await api("/api/accounts/verify_password", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        session_name: sessionName,
+        password: $("verify-password").value,
+      }),
+    });
+    const account = data.accounts.find(
+      (item) => item.session_name === sessionName
+    );
+    await loadAccounts();
+    if (account && account.status === "authorized") {
+      delete state.pendingPhones[sessionName];
+      closeLoginPanel();
+      toast("登录成功");
+      await syncChannels(true);
+    } else {
+      toast("验证完成，请查看账号状态");
+    }
+  } catch (error) {
+    $("verify-password").value = "";
+    toast(error.message, "error");
+    await loadAccounts();
+  } finally {
+    withBusy(form, false);
+  }
+});
+
+$("resend-code").addEventListener("click", async () => {
+  const sessionName = state.pendingSession;
+  const phone = sessionName ? state.pendingPhones[sessionName] : null;
+  if (!sessionName || !phone) {
+    toast("找不到原始手机号；请取消登录后重新添加", "error");
+    return;
+  }
+  try {
+    const data = await api("/api/accounts/send_code", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ session_name: sessionName, phone }),
+    });
+    const account = data.accounts.find(
+      (item) => item.session_name === sessionName
+    );
+    await loadAccounts();
+    showCodeForm(account);
+    toast("验证码已重新发送");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+});
+
+$("cancel-pending").addEventListener("click", () => {
+  if (state.pendingSession) void cancelPending(state.pendingSession);
+});
+$("cancel-pending-2").addEventListener("click", () => {
+  if (state.pendingSession) void cancelPending(state.pendingSession);
+});
+
+// ---- create -------------------------------------------------------------
+
+$("create-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const account = $("create-account").value;
+  const title = $("create-title").value.trim();
+  const about = $("create-about").value.trim();
+  const kind = $("create-kind").value;
+  if (!account) {
+    toast("请先选择已连接账号", "error");
+    return;
+  }
+  withBusy(form, true);
+  try {
+    const data = await api("/api/channels/create", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ account, title, about, kind }),
+    });
+    showResult($("create-result"), `${data.message} 频道 ID：${data.id}`, false);
+    toast("频道创建成功");
+    $("create-title").value = "";
+    $("create-about").value = "";
+    await loadAccounts();
+    await loadChannels(true);
+    if (data.persisted !== false) {
+      await showDetail(data.id);
+    }
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    withBusy(form, false);
+  }
+});
+
+// ---- channel detail dialogs ---------------------------------------------
+
+const FIELD_META = {
+  title: {
+    dialog: "修改频道名称",
+    label: "频道名称",
+    maxlength: 128,
+    placeholder: "频道名称",
+    hint: "1–128 个字符。",
+    multiline: false,
+  },
+  about: {
+    dialog: "修改频道简介",
+    label: "频道简介",
+    maxlength: 255,
+    placeholder: "频道简介",
+    hint: "最多 255 个字符；留空不会清空现有简介。",
+    multiline: true,
+  },
+  username: {
+    dialog: "修改公开链接",
+    label: "公开链接",
+    maxlength: 128,
+    placeholder: "my_channel 或 @my_channel",
+    hint: "5–32 位字母、数字或下划线，必须以字母开头。可先检查是否可用。",
+    multiline: false,
+  },
+};
+
+const BOT_FIELD_META = {
+  name: {
+    dialog: "修改机器人名称",
+    label: "机器人名称",
+    maxlength: 64,
+    placeholder: "机器人名称",
+    hint: "1–64 个字符。",
+    multiline: false,
+  },
+  description: {
+    dialog: "修改落地页简介",
+    label: "落地页简介",
+    maxlength: 512,
+    placeholder: "用户打开机器人时看到的介绍",
+    hint: "0–512 个字符；留空可以清除落地页简介。",
+    multiline: true,
+  },
+  short_description: {
+    dialog: "修改机器人关于信息",
+    label: "关于（资料页 About）",
+    maxlength: 120,
+    placeholder: "资料页里显示的简短介绍",
+    hint: "0–120 个字符；留空可以清除。",
+    multiline: true,
+  },
+};
+
+function canEditChannel() {
+  return Boolean(
+    state.currentChannel &&
+      state.currentChannel.can_edit &&
+      state.currentChannel.owner
+  );
+}
+
+function openFieldDialog(kind) {
+  const channel = state.currentChannel;
+  const meta = FIELD_META[kind];
+  if (!channel || !meta || !canEditChannel()) {
+    toast("当前频道没有可用的所有者账号，无法修改", "error");
+    return;
+  }
+  state.fieldTarget = "channel";
+  state.fieldKind = kind;
+  $("field-dialog-title").textContent = meta.dialog;
+  $("field-label-text").textContent = meta.label;
+  const input = $("field-input");
+  const textarea = $("field-textarea");
+  input.hidden = meta.multiline;
+  textarea.hidden = !meta.multiline;
+  input.maxLength = meta.maxlength;
+  textarea.maxLength = meta.maxlength;
+  input.placeholder = meta.placeholder;
+
+  const value =
+    kind === "title"
+      ? channel.title || ""
+      : kind === "about"
+        ? state.detailAbout || ""
+        : channel.username || "";
+  input.value = meta.multiline ? "" : value;
+  textarea.value = meta.multiline ? value : "";
+
+  $("field-link-tools").hidden = kind !== "username";
+  $("field-check-result").textContent = "";
+  $("field-check-result").className = "muted small-text";
+  $("field-hint").textContent = meta.hint;
+  $("field-save").disabled = false;
+  $("field-dialog").showModal();
+  window.setTimeout(() => (meta.multiline ? textarea : input).focus(), 50);
+}
+
+function closeFieldDialog() {
+  $("field-dialog").close();
+}
+
+function openBotFieldDialog(kind) {
+  const bot = state.currentBot;
+  const meta = BOT_FIELD_META[kind];
+  if (!bot || !meta) return;
+  if (bot.transferred) {
+    toast("该机器人已经转让，不能再修改", "error");
+    return;
+  }
+  state.fieldTarget = "bot";
+  state.fieldKind = kind;
+  $("field-dialog-title").textContent = meta.dialog;
+  $("field-label-text").textContent = meta.label;
+  const input = $("field-input");
+  const textarea = $("field-textarea");
+  input.hidden = meta.multiline;
+  textarea.hidden = !meta.multiline;
+  input.maxLength = meta.maxlength;
+  textarea.maxLength = meta.maxlength;
+  input.placeholder = meta.placeholder;
+  const value = bot[kind] || "";
+  input.value = meta.multiline ? "" : value;
+  textarea.value = meta.multiline ? value : "";
+  $("field-link-tools").hidden = true;
+  $("field-check-result").textContent = "";
+  $("field-check-result").className = "muted small-text";
+  $("field-hint").textContent = meta.hint;
+  $("field-save").disabled = false;
+  $("field-dialog").showModal();
+  window.setTimeout(() => (meta.multiline ? textarea : input).focus(), 50);
+}
+
+async function checkFieldLink() {
+  const channel = state.currentChannel;
+  const value = $("field-input").value.trim();
+  const result = $("field-check-result");
+  if (!channel || !value) {
+    toast("请先输入公开链接", "error");
+    return;
+  }
+  const button = $("field-check-link");
+  setBusyButton(button, true, "检查中…");
+  result.textContent = "";
+  result.className = "muted small-text";
+  try {
+    const data = await api(`/api/channels/${channel.id}/check_username`, {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ username: value }),
+    });
+    if (data.current) {
+      result.textContent = "这是频道当前的公开链接";
+      result.className = "muted small-text";
+    } else if (data.available) {
+      result.textContent = `@${data.username} 可用`;
+      result.className = "ok-text small-text";
+    } else {
+      result.textContent = `@${data.username} 已被占用`;
+      result.className = "danger-text small-text";
+    }
+  } catch (error) {
+    result.textContent = error.message;
+    result.className = "danger-text small-text";
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+function openLinkCheck() {
+  if (!canEditChannel()) {
+    toast("当前频道没有可用的所有者账号，无法检查", "error");
+    return;
+  }
+  openFieldDialog("username");
+  void checkFieldLink();
+}
+
+function setAvatarPreview(src) {
+  const image = $("avatar-preview");
+  const placeholder = $("avatar-preview-placeholder");
+  image.onload = () => {
+    image.hidden = false;
+    placeholder.hidden = true;
+  };
+  image.onerror = () => {
+    image.hidden = true;
+    image.removeAttribute("src");
+    placeholder.hidden = false;
+  };
+  if (src) {
+    image.src = src;
+    image.hidden = false;
+    placeholder.hidden = true;
+  } else {
+    image.removeAttribute("src");
+    image.hidden = true;
+    placeholder.hidden = false;
+  }
+}
+
+function openAvatarDialog() {
+  const channel = state.currentChannel;
+  if (!channel || !canEditChannel()) {
+    toast("当前频道没有可用的所有者账号，无法修改", "error");
+    return;
+  }
+  state.avatarTarget = "channel";
+  state.avatarObjectUrl = null;
+  state.avatarFile = null;
+  $("avatar-dialog-title").textContent = "频道头像";
+  $("avatar-hint").textContent =
+    "JPEG / PNG / WebP，≤10 MB。选择后先预览，点击“保存头像”才会上传。";
+  $("avatar-file").accept = "image/jpeg,image/png,image/webp";
+  $("avatar-file").value = "";
+  $("avatar-result").hidden = true;
+  const detailImage = $("detail-avatar");
+  const preview =
+    !detailImage.hidden && detailImage.src
+      ? detailImage.src
+      : state.detailPhotoUrl;
+  setAvatarPreview(preview);
+  $("avatar-dialog").showModal();
+}
+
+function openBotAvatarDialog() {
+  const bot = state.currentBot;
+  if (!bot) return;
+  if (bot.transferred) {
+    toast("该机器人已经转让，不能再修改", "error");
+    return;
+  }
+  state.avatarTarget = "bot";
+  state.avatarObjectUrl = null;
+  state.avatarFile = null;
+  $("avatar-dialog-title").textContent = "机器人头像";
+  $("avatar-hint").textContent =
+    "必须是 JPG，≤10 MB，建议 512×512 正方形。选择后先预览，保存后才会更新。";
+  $("avatar-file").accept = "image/jpeg";
+  $("avatar-file").value = "";
+  $("avatar-result").hidden = true;
+  setAvatarPreview(botAvatarFallback());
+  $("avatar-dialog").showModal();
+}
+
+function closeAvatarDialog() {
+  releaseAvatarObjectUrl();
+  state.avatarFile = null;
+  $("avatar-dialog").close();
+}
+
+function releaseAvatarObjectUrl() {
+  if (state.avatarObjectUrl) {
+    URL.revokeObjectURL(state.avatarObjectUrl);
+    state.avatarObjectUrl = null;
+  }
+}
+
+function avatarFallbackPreview() {
+  if (state.avatarTarget === "bot") return botAvatarFallback();
+  const detailImage = $("detail-avatar");
+  return !detailImage.hidden && detailImage.src
+    ? detailImage.src
+    : state.detailPhotoUrl;
+}
+
+function handleAvatarFile() {
+  if (state.avatarObjectUrl) {
+    URL.revokeObjectURL(state.avatarObjectUrl);
+    state.avatarObjectUrl = null;
+  }
+  const file = $("avatar-file").files[0];
+  state.avatarFile = file || null;
+  if (!file) {
+    setAvatarPreview(avatarFallbackPreview());
+    return;
+  }
+  const isBot = state.avatarTarget === "bot";
+  const allowed = isBot
+    ? ["image/jpeg"]
+    : ["image/jpeg", "image/png", "image/webp"];
+  if (file.type && !allowed.includes(file.type)) {
+    toast(isBot ? "机器人头像必须是 JPG" : "仅支持 JPEG / PNG / WebP", "error");
+    $("avatar-file").value = "";
+    state.avatarFile = null;
+    setAvatarPreview(avatarFallbackPreview());
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    toast(
+      isBot ? "机器人头像不能超过 10 MB" : "头像不能超过 10 MB",
+      "error"
+    );
+    $("avatar-file").value = "";
+    state.avatarFile = null;
+    setAvatarPreview(avatarFallbackPreview());
+    return;
+  }
+  state.avatarObjectUrl = URL.createObjectURL(file);
+  setAvatarPreview(state.avatarObjectUrl);
+}
+
+async function saveAvatar() {
+  const file = state.avatarFile || $("avatar-file").files[0];
+  if (!file) {
+    toast("请选择图片", "error");
+    return;
+  }
+  const target = state.avatarTarget;
+  const owner = target === "bot" ? state.currentBot : state.currentChannel;
+  if (!owner) return;
+  const button = $("avatar-save");
+  setBusyButton(button, true, "上传中…");
+  const payload = new FormData();
+  payload.append("photo", file);
+  try {
+    if (target === "bot") {
+      const data = await api(`/api/bots/${owner.id}/edit`, {
+        method: "POST",
+        body: payload,
+      });
+      state.currentBot = data.bot;
+      toast("机器人头像已更新");
+      closeAvatarDialog();
+      renderBotDetail();
+      if (data.bot.owner_connected) {
+        loadBotPhoto(data.bot);
+      } else {
+        // Without the owner account we cannot re-download the photo; keep the
+        // just-uploaded local preview so the operator sees the new image.
+        releaseBotObjectUrl();
+        const localUrl = URL.createObjectURL(file);
+        state.botPhotoUrl = localUrl;
+        const image = $("bot-detail-avatar");
+        image.src = localUrl;
+        image.hidden = false;
+        $("bot-detail-avatar-placeholder").hidden = true;
+      }
+      await loadBots(true);
+    } else {
+      await api(`/api/channels/${owner.id}/edit`, {
+        method: "POST",
+        body: payload,
+      });
+      toast("头像已更新");
+      closeAvatarDialog();
+      await loadChannels(true);
+      await refreshCurrentDetail();
+    }
+  } catch (error) {
+    showResult($("avatar-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+function openTransferDialog() {
+  const channel = state.currentChannel;
+  if (!channel || !canEditChannel()) {
+    toast("当前频道没有可用的所有者账号，无法转让", "error");
+    return;
+  }
+  $("transfer-target").value = "";
+  $("transfer-password").value = "";
+  $("transfer-confirm").checked = false;
+  $("transfer-result").hidden = true;
+  const passwordInput = $("transfer-password");
+  passwordInput.required = Boolean(channel.owner_has_2fa);
+  passwordInput.placeholder = channel.owner_has_2fa
+    ? "该账号已开启 2FA，必须填写"
+    : "未开启 2FA 可留空";
+  $("transfer-dialog").showModal();
+}
+
+function closeTransferDialog() {
+  $("transfer-dialog").close();
+}
+
+$("detail-name-edit").addEventListener("click", () => openFieldDialog("title"));
+$("detail-about-edit").addEventListener("click", () => openFieldDialog("about"));
+$("detail-link-edit").addEventListener("click", () => openFieldDialog("username"));
+$("detail-link-check").addEventListener("click", openLinkCheck);
+$("detail-avatar-edit").addEventListener("click", openAvatarDialog);
+$("detail-avatar-row-edit").addEventListener("click", openAvatarDialog);
+$("detail-transfer-open").addEventListener("click", openTransferDialog);
+
+$("field-dialog-close").addEventListener("click", closeFieldDialog);
+$("field-cancel").addEventListener("click", closeFieldDialog);
+$("field-check-link").addEventListener("click", () => void checkFieldLink());
+$("field-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const target = state.fieldTarget;
+  const meta = target === "bot" ? BOT_FIELD_META[state.fieldKind] : FIELD_META[state.fieldKind];
+  const owner = target === "bot" ? state.currentBot : state.currentChannel;
+  if (!owner || !meta) return;
+  const input = meta.multiline ? $("field-textarea") : $("field-input");
+  const value = input.value.trim();
+  const allowEmpty = target === "bot" && state.fieldKind !== "name";
+  if (!value && !allowEmpty) {
+    toast(`${meta.label}不能为空`, "error");
+    return;
+  }
+  const payload = new FormData();
+  payload.append(state.fieldKind, value);
+  const form = event.currentTarget;
+  withBusy(form, true);
+  try {
+    if (target === "bot") {
+      const data = await api(`/api/bots/${owner.id}/edit`, {
+        method: "POST",
+        body: payload,
+      });
+      state.currentBot = data.bot;
+      toast(`${meta.label}已更新`);
+      closeFieldDialog();
+      renderBotDetail();
+      await loadBots(true);
+    } else {
+      await api(`/api/channels/${owner.id}/edit`, {
+        method: "POST",
+        body: payload,
+      });
+      toast(`${meta.label}已更新`);
+      closeFieldDialog();
+      await loadChannels(true);
+      await refreshCurrentDetail();
+    }
+  } catch (error) {
+    if (error.status !== 401) toast(error.message, "error");
+  } finally {
+    withBusy(form, false);
+  }
+});
+
+$("avatar-dialog-close").addEventListener("click", closeAvatarDialog);
+$("avatar-cancel").addEventListener("click", closeAvatarDialog);
+$("avatar-dialog").addEventListener("close", () => {
+  releaseAvatarObjectUrl();
+  state.avatarFile = null;
+});
+$("avatar-file").addEventListener("change", handleAvatarFile);
+$("avatar-save").addEventListener("click", () => void saveAvatar());
+
+$("transfer-dialog-close").addEventListener("click", closeTransferDialog);
+$("transfer-cancel").addEventListener("click", closeTransferDialog);
+
+$("transfer-form").addEventListener("submit", submitTransfer);
+
+// ---- managed bots -------------------------------------------------------
+
+function botAvatarFallback() {
+  const image = $("bot-detail-avatar");
+  if (image && !image.hidden && image.getAttribute("src")) {
+    return image.src;
+  }
+  return state.botPhotoUrl;
+}
+
+function releaseBotObjectUrl() {
+  if (state.botPhotoUrl && state.botPhotoUrl.startsWith("blob:")) {
+    URL.revokeObjectURL(state.botPhotoUrl);
+  }
+  state.botPhotoUrl = null;
+}
+
+function releaseBotDescriptionObjectUrl() {
+  if (
+    state.botDescriptionPhotoUrl &&
+    state.botDescriptionPhotoUrl.startsWith("blob:")
+  ) {
+    URL.revokeObjectURL(state.botDescriptionPhotoUrl);
+  }
+  state.botDescriptionPhotoUrl = null;
+}
+
+function releaseBotPictureObjectUrl() {
+  if (
+    state.botPictureObjectUrl &&
+    state.botPictureObjectUrl.startsWith("blob:")
+  ) {
+    URL.revokeObjectURL(state.botPictureObjectUrl);
+  }
+  state.botPictureObjectUrl = null;
+}
+
+function botMetaText(bot) {
+  const parts = [];
+  if (bot.username) parts.push(`@${bot.username}`);
+  if (bot.bot_id) parts.push(`Bot ID ${bot.bot_id}`);
+  parts.push(`所有者 ${bot.owner_session}`);
+  return parts.join(" · ");
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("已复制到剪贴板");
+  } catch (error) {
+    window.prompt("复制下面的 token", text);
+  }
+}
+
+async function loadBots(silent = false) {
+  try {
+    const [data] = await Promise.all([
+      api("/api/bots"),
+      fetchCloneData().catch(() => null),
+    ]);
+    state.bots = data.bots || [];
+    renderBots();
+  } catch (error) {
+    if (!silent) toast(error.message, "error");
+  }
+}
+
+function renderBotAccountFilter() {
+  const select = $("bot-account-filter");
+  const previous = state.botAccountFilter || select.value;
+  select.replaceChildren();
+  const all = new Option("全部账号", "");
+  select.append(all);
+  for (const account of state.accounts) {
+    const label = account.display_name || account.session_name;
+    select.append(
+      new Option(`${label}（${statusLabel(account.status)}）`, account.session_name)
+    );
+  }
+  if (
+    previous &&
+    !state.accounts.some((account) => account.session_name === previous)
+  ) {
+    state.botAccountFilter = "";
+    select.value = "";
+  } else {
+    select.value = previous || "";
+    state.botAccountFilter = select.value;
+  }
+}
+
+function renderBots() {
+  const container = $("bots-list");
+  const empty = $("bots-empty");
+  container.replaceChildren();
+  renderBotAccountFilter();
+  const authorized = state.accounts.filter(
+    (account) => account.status === "authorized"
+  ).length;
+  const bots = state.botAccountFilter
+    ? state.bots.filter(
+        (bot) => bot.owner_session === state.botAccountFilter
+      )
+    : state.bots;
+  if (!bots.length) {
+    empty.hidden = false;
+    empty.textContent = state.botAccountFilter
+      ? "该账号下还没有机器人。"
+      : authorized
+        ? "还没有机器人。点击“创建机器人”通过 BotFather 创建。"
+        : "还没有机器人。创建前需要先在“账号”里登录并连接一个账号。";
+    return;
+  }
+  empty.hidden = true;
+  for (const bot of bots) {
+    container.append(renderBotCard(bot));
+  }
+}
+
+function renderBotCard(bot) {
+  const card = document.createElement("div");
+  card.className = "bot-card";
+
+  const placeholder = document.createElement("div");
+  placeholder.className = "bot-card-avatar bot-card-avatar-placeholder";
+  placeholder.innerHTML =
+    '<svg class="ui-icon" aria-hidden="true"><use href="#icon-bots"></use></svg>';
+  if (bot.owner_connected && !bot.transferred) {
+    const image = document.createElement("img");
+    image.className = "bot-card-avatar";
+    image.alt = `${bot.name} 头像`;
+    image.loading = "lazy";
+    image.src = `/api/bots/${bot.id}/photo?t=${Date.now()}`;
+    image.onerror = () => image.replaceWith(placeholder);
+    card.append(image);
+  } else {
+    card.append(placeholder);
+  }
+
+  const body = document.createElement("div");
+  body.className = "bot-card-body";
+  const name = document.createElement("span");
+  name.className = "bot-card-name";
+  name.textContent = bot.name || "未命名机器人";
+  const meta = document.createElement("span");
+  meta.className = "bot-card-meta";
+  const suffix = bot.transferred
+    ? " · 已转让"
+    : bot.owner_connected
+      ? ""
+      : " · 所有者未连接";
+  meta.textContent = `@${bot.username}${suffix}`;
+  body.append(name, meta);
+
+  const actions = document.createElement("div");
+  actions.className = "bot-card-actions";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "tg-edit-btn";
+  button.textContent = bot.transferred ? "查看" : "管理";
+  button.addEventListener("click", () => void showBotDetail(bot.id));
+  actions.append(button);
+
+  const cloned = state.botClones[bot.username];
+  const cloneButton = document.createElement("button");
+  cloneButton.type = "button";
+  cloneButton.className = "ghost";
+  cloneButton.textContent = bot.transferred
+    ? "已转让"
+    : cloned
+      ? "已克隆"
+      : "克隆";
+  cloneButton.disabled = Boolean(bot.transferred || cloned);
+  if (cloned) cloneButton.title = "一个机器人只能克隆一次";
+  if (!bot.transferred && !cloned) {
+    cloneButton.addEventListener("click", () => void openCloneFromBot(bot));
+  }
+  actions.append(cloneButton);
+  card.append(body, actions);
+  return card;
+}
+
+function renderBotOwnerOptions() {
+  const select = $("bot-owner-session");
+  const previous = select.value;
+  select.replaceChildren();
+  const authorized = state.accounts.filter(
+    (account) => account.status === "authorized"
+  );
+  if (!authorized.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "没有已连接账号，请先登录账号";
+    select.append(option);
+    return;
+  }
+  for (const account of authorized) {
+    const option = document.createElement("option");
+    option.value = account.session_name;
+    option.textContent = `${displayName(account)} (@${account.session_name})`;
+    select.append(option);
+  }
+  if (authorized.some((account) => account.session_name === previous)) {
+    select.value = previous;
+  }
+}
+
+async function openBotCreate() {
+  try {
+    await loadAccounts();
+  } catch (error) {
+    // Keep the form usable with the account list we already have.
+  }
+  renderBotOwnerOptions();
+  $("bot-create-result").hidden = true;
+  $("bot-create-result").replaceChildren();
+  $("bot-create-panel").hidden = false;
+  $("bot-create-name").focus();
+}
+
+function closeBotCreate() {
+  $("bot-create-panel").hidden = true;
+  $("bot-create-result").hidden = true;
+  $("bot-create-result").replaceChildren();
+}
+
+function showCreateTokenResult(data) {
+  const result = $("bot-create-result");
+  result.hidden = false;
+  result.classList.remove("error");
+  result.replaceChildren();
+
+  const message = document.createElement("p");
+  message.textContent =
+    data.warning ||
+    `机器人 @${data.username} 已创建成功。token 是敏感凭据，请妥善保存。`;
+  if (data.warning) message.className = "danger-text";
+  result.append(message);
+
+  if (!data.token) return;
+  const token = document.createElement("code");
+  token.className = "bot-token-result";
+  token.textContent = data.token;
+  result.append(token);
+
+  const row = document.createElement("div");
+  row.className = "row wrap";
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "ghost";
+  copy.textContent = "复制 token";
+  copy.addEventListener("click", () => void copyText(data.token));
+  const manage = document.createElement("button");
+  manage.type = "button";
+  manage.className = "ghost";
+  manage.textContent = "管理该机器人";
+  manage.addEventListener("click", () => {
+    closeBotCreate();
+    void showBotDetail(data.id);
+  });
+  row.append(copy, manage);
+  result.append(row);
+}
+
+async function showBotDetail(botId) {
+  state.currentBot = null;
+  state.botToken = null;
+  releaseBotObjectUrl();
+  releaseBotDescriptionObjectUrl();
+  releaseBotPictureObjectUrl();
+  showView("bot-detail");
+  $("bot-detail-name").textContent = "加载中…";
+  $("bot-detail-meta").textContent = "";
+  $("bot-detail-badge").hidden = true;
+  $("bot-detail-warning").hidden = true;
+  try {
+    const bot = await api(`/api/bots/${botId}`);
+    state.currentBot = bot;
+    renderBotDetail();
+    loadBotPhoto(bot);
+    loadBotDescriptionPicture(bot);
+  } catch (error) {
+    toast(error.message, "error");
+    showView("bots");
+  }
+}
+
+function renderBotDetail() {
+  const bot = state.currentBot;
+  if (!bot) return;
+  $("bot-detail-name").textContent = bot.name || "未命名机器人";
+  $("bot-detail-meta").textContent = botMetaText(bot);
+  $("bot-name-value").textContent = bot.name || "—";
+  $("bot-description-value").textContent = bot.description || "未设置";
+  $("bot-about-value").textContent = bot.short_description || "未设置";
+
+  const badge = $("bot-detail-badge");
+  badge.hidden = false;
+  if (bot.transferred) {
+    badge.textContent = "已转让";
+    badge.className = "badge danger";
+  } else if (bot.owner_connected) {
+    badge.textContent = "所有者已连接";
+    badge.className = "badge ok";
+  } else {
+    badge.textContent = "所有者未连接";
+    badge.className = "badge warn";
+  }
+
+  const locked = Boolean(bot.transferred);
+  for (const id of [
+    "bot-name-edit",
+    "bot-description-edit",
+    "bot-about-edit",
+    "bot-photo-edit",
+    "bot-avatar-edit",
+    "bot-picture-edit",
+    "bot-token-reveal",
+    "bot-token-copy",
+    "bot-token-regenerate",
+    "bot-transfer-open",
+  ]) {
+    $(id).disabled = locked;
+  }
+  $("bot-picture-edit").disabled = locked || !bot.owner_connected;
+
+  $("bot-token-value").textContent = bot.transferred
+    ? "已转让，旧 token 不再显示"
+    : state.botToken || "••••••••••••••••";
+
+  const warnings = [];
+  if (bot.transferred) {
+    warnings.push("该机器人已经转让，工具不再修改资料或读取头像/落地页图。");
+  } else {
+    if (!bot.owner_connected) {
+      warnings.push(
+        "所有者账号当前未连接：无法读取或修改落地页图，也无法通过 BotFather 重新生成 token 或转让；机器人头像等 Bot API 资料修改仍可用。"
+      );
+    }
+    if (bot.owner_has_2fa === false) {
+      warnings.push("所有者账号未开启两步验证，无法转让机器人。");
+    }
+  }
+  $("bot-detail-warning").hidden = !warnings.length;
+  $("bot-detail-warning").textContent = warnings.join(" ");
+}
+
+function loadBotPhoto(bot) {
+  const image = $("bot-detail-avatar");
+  const placeholder = $("bot-detail-avatar-placeholder");
+  releaseBotObjectUrl();
+  image.onload = () => {
+    image.hidden = false;
+    placeholder.hidden = true;
+  };
+  image.onerror = () => {
+    image.hidden = true;
+    image.removeAttribute("src");
+    placeholder.hidden = false;
+    state.botPhotoUrl = null;
+  };
+  if (!bot || bot.transferred || !bot.owner_connected) {
+    image.removeAttribute("src");
+    image.hidden = true;
+    placeholder.hidden = false;
+    return;
+  }
+  const url = `/api/bots/${bot.id}/photo?t=${Date.now()}`;
+  state.botPhotoUrl = url;
+  image.src = url;
+  image.hidden = false;
+  placeholder.hidden = true;
+}
+
+function loadBotDescriptionPicture(bot) {
+  const image = $("bot-description-image");
+  const placeholder = $("bot-description-placeholder");
+  releaseBotDescriptionObjectUrl();
+  image.onload = () => {
+    image.hidden = false;
+    placeholder.hidden = true;
+  };
+  image.onerror = () => {
+    image.hidden = true;
+    image.removeAttribute("src");
+    placeholder.hidden = false;
+    state.botDescriptionPhotoUrl = null;
+  };
+  if (!bot || bot.transferred || !bot.owner_connected) {
+    image.removeAttribute("src");
+    image.hidden = true;
+    placeholder.hidden = false;
+    return;
+  }
+  const url = `/api/bots/${bot.id}/description_photo?t=${Date.now()}`;
+  state.botDescriptionPhotoUrl = url;
+  image.src = url;
+  image.hidden = false;
+  placeholder.hidden = true;
+}
+
+async function revealBotToken() {
+  const bot = state.currentBot;
+  if (!bot || bot.transferred) return;
+  const button = $("bot-token-reveal");
+  setBusyButton(button, true, "读取中…");
+  try {
+    const data = await api(`/api/bots/${bot.id}/token`);
+    state.botToken = data.token;
+    $("bot-token-value").textContent = data.token;
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function copyBotToken() {
+  const bot = state.currentBot;
+  if (!bot || bot.transferred) return;
+  const button = $("bot-token-copy");
+  setBusyButton(button, true, "读取中…");
+  try {
+    let token = state.botToken;
+    if (!token) {
+      const data = await api(`/api/bots/${bot.id}/token`);
+      token = data.token;
+      state.botToken = token;
+      $("bot-token-value").textContent = token;
+    }
+    await copyText(token);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function regenerateBotToken() {
+  const bot = state.currentBot;
+  if (!bot || bot.transferred) return;
+  if (
+    !window.confirm(
+      "重新生成 token 会让旧 token 立即失效；使用旧 token 的程序会停止工作。继续吗？"
+    )
+  ) {
+    return;
+  }
+  const button = $("bot-token-regenerate");
+  setBusyButton(button, true, "生成中…");
+  try {
+    const data = await api(`/api/bots/${bot.id}/regenerate_token`, {
+      method: "POST",
+    });
+    state.currentBot = data.bot;
+    state.botToken = data.token;
+    renderBotDetail();
+    await loadBots(true);
+    $("bot-token-value").textContent = data.token;
+    toast("新 token 已生成，旧 token 已失效");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+function setBotPicturePreview(src) {
+  const image = $("bot-picture-preview");
+  const placeholder = $("bot-picture-placeholder");
+  image.onload = () => {
+    image.hidden = false;
+    placeholder.hidden = true;
+  };
+  image.onerror = () => {
+    image.hidden = true;
+    image.removeAttribute("src");
+    placeholder.hidden = false;
+  };
+  if (src) {
+    image.src = src;
+    image.hidden = false;
+    placeholder.hidden = true;
+  } else {
+    image.removeAttribute("src");
+    image.hidden = true;
+    placeholder.hidden = false;
+  }
+}
+
+function cropDescriptionPicture(file) {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const sourceWidth = image.naturalWidth || image.width;
+      const sourceHeight = image.naturalHeight || image.height;
+      if (!sourceWidth || !sourceHeight) {
+        reject(new Error("无法读取图片尺寸"));
+        return;
+      }
+      if (sourceWidth < 640 || sourceHeight < 360) {
+        toast("原图小于 640×360，会自动放大，可能变模糊", "warn");
+      }
+      const targetWidth = 640;
+      const targetHeight = 360;
+      const sourceRatio = sourceWidth / sourceHeight;
+      const targetRatio = targetWidth / targetHeight;
+      let sx = 0;
+      let sy = 0;
+      let sw = sourceWidth;
+      let sh = sourceHeight;
+      if (sourceRatio > targetRatio) {
+        sw = Math.round(sourceHeight * targetRatio);
+        sx = Math.round((sourceWidth - sw) / 2);
+      } else {
+        sh = Math.round(sourceWidth / targetRatio);
+        sy = Math.round((sourceHeight - sh) / 2);
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      const context = canvas.getContext("2d");
+      if (!context) {
+        reject(new Error("当前浏览器不支持图片裁剪"));
+        return;
+      }
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, targetWidth, targetHeight);
+      context.drawImage(image, sx, sy, sw, sh, 0, 0, targetWidth, targetHeight);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            reject(new Error("生成 640×360 图片失败"));
+            return;
+          }
+          resolve(
+            new File([blob], "bot-description.jpg", { type: "image/jpeg" })
+          );
+        },
+        "image/jpeg",
+        0.92
+      );
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("无法读取这张图片"));
+    };
+    image.src = objectUrl;
+  });
+}
+
+function openBotPictureDialog() {
+  const bot = state.currentBot;
+  if (!bot) return;
+  if (bot.transferred) {
+    toast("该机器人已经转让，不能再修改落地页图", "error");
+    return;
+  }
+  if (!bot.owner_connected) {
+    toast("所有者账号未连接，无法通过 BotFather 修改落地页图", "error");
+    return;
+  }
+  state.botPictureFile = null;
+  releaseBotPictureObjectUrl();
+  $("bot-picture-file").value = "";
+  $("bot-picture-result").hidden = true;
+  const detailImage = $("bot-description-image");
+  const preview =
+    !detailImage.hidden && detailImage.getAttribute("src")
+      ? detailImage.src
+      : state.botDescriptionPhotoUrl;
+  setBotPicturePreview(preview);
+  $("bot-picture-dialog").showModal();
+}
+
+function closeBotPictureDialog() {
+  releaseBotPictureObjectUrl();
+  state.botPictureFile = null;
+  $("bot-picture-file").value = "";
+  $("bot-picture-dialog").close();
+}
+
+async function handleBotPictureFile() {
+  const input = $("bot-picture-file");
+  const file = input.files[0];
+  releaseBotPictureObjectUrl();
+  if (!file) {
+    state.botPictureFile = null;
+    const detailImage = $("bot-description-image");
+    setBotPicturePreview(
+      !detailImage.hidden && detailImage.getAttribute("src")
+        ? detailImage.src
+        : state.botDescriptionPhotoUrl
+    );
+    return;
+  }
+  if (!file.type.startsWith("image/")) {
+    toast("请选择图片文件", "error");
+    input.value = "";
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    toast("落地页图原图不能超过 10 MB", "error");
+    input.value = "";
+    return;
+  }
+  const save = $("bot-picture-save");
+  input.disabled = true;
+  save.disabled = true;
+  try {
+    const cropped = await cropDescriptionPicture(file);
+    state.botPictureFile = cropped;
+    state.botPictureObjectUrl = URL.createObjectURL(cropped);
+    setBotPicturePreview(state.botPictureObjectUrl);
+  } catch (error) {
+    toast(error.message, "error");
+    input.value = "";
+    state.botPictureFile = null;
+    setBotPicturePreview(state.botDescriptionPhotoUrl);
+  } finally {
+    input.disabled = false;
+    save.disabled = false;
+  }
+}
+
+async function saveBotPicture() {
+  const bot = state.currentBot;
+  const file = state.botPictureFile;
+  if (!bot || !file) {
+    toast("请选择落地页图图片", "error");
+    return;
+  }
+  const button = $("bot-picture-save");
+  setBusyButton(button, true, "上传中…");
+  try {
+    const payload = new FormData();
+    payload.append("photo", file);
+    const data = await api(`/api/bots/${bot.id}/description_photo`, {
+      method: "POST",
+      body: payload,
+    });
+    const savedFile = file;
+    state.currentBot = data.bot;
+    toast("落地页图已更新");
+    closeBotPictureDialog();
+    renderBotDetail();
+    releaseBotDescriptionObjectUrl();
+    const localUrl = URL.createObjectURL(savedFile);
+    state.botDescriptionPhotoUrl = localUrl;
+    const image = $("bot-description-image");
+    image.src = localUrl;
+    image.hidden = false;
+    $("bot-description-placeholder").hidden = true;
+    await loadBots(true);
+  } catch (error) {
+    showResult($("bot-picture-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function clearBotPicture() {
+  const bot = state.currentBot;
+  if (!bot) return;
+  if (!window.confirm("确定移除当前机器人的落地页图？")) return;
+  const button = $("bot-picture-clear");
+  setBusyButton(button, true, "移除中…");
+  try {
+    const data = await api(
+      `/api/bots/${bot.id}/description_photo/clear`,
+      { method: "POST" }
+    );
+    state.currentBot = data.bot;
+    toast("落地页图已移除");
+    closeBotPictureDialog();
+    renderBotDetail();
+    releaseBotDescriptionObjectUrl();
+    const image = $("bot-description-image");
+    image.removeAttribute("src");
+    image.hidden = true;
+    $("bot-description-placeholder").hidden = false;
+    await loadBots(true);
+  } catch (error) {
+    showResult($("bot-picture-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+function openBotTransferDialog() {
+  const bot = state.currentBot;
+  if (!bot) return;
+  if (bot.transferred) {
+    toast("该机器人已经转让", "error");
+    return;
+  }
+  if (bot.owner_has_2fa === false) {
+    toast("所有者账号未开启两步验证，无法转让；请先在 Telegram 开启 2FA", "error");
+    return;
+  }
+  $("bot-transfer-target").value = "";
+  $("bot-transfer-password").value = "";
+  $("bot-transfer-confirm").checked = false;
+  $("bot-transfer-result").hidden = true;
+  $("bot-transfer-dialog").showModal();
+}
+
+function closeBotTransferDialog() {
+  $("bot-transfer-dialog").close();
+}
+
+async function submitBotTransfer(event) {
+  event.preventDefault();
+  const bot = state.currentBot;
+  if (!bot) return;
+  const form = event.currentTarget;
+  const target = $("bot-transfer-target").value.trim();
+  const password = $("bot-transfer-password").value;
+  if (!target) {
+    toast("请输入目标 @username", "error");
+    return;
+  }
+  if (!password) {
+    toast("请输入所有者账号的两步验证密码", "error");
+    return;
+  }
+  if (!$("bot-transfer-confirm").checked) {
+    toast("请先勾选不可撤销确认", "error");
+    return;
+  }
+  if (
+    !window.confirm(
+      `确认把机器人「${bot.name}」(@${bot.username}) 转让给 ${target}？此操作不可撤销。`
+    )
+  ) {
+    return;
+  }
+  withBusy(form, true);
+  try {
+    const data = await api(`/api/bots/${bot.id}/transfer`, {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ target, password }),
+    });
+    state.currentBot = data.bot;
+    state.botToken = null;
+    renderBotDetail();
+    loadBotPhoto(data.bot);
+    await loadBots(true);
+    showResult($("bot-transfer-result"), data.message, false);
+    toast("机器人已转让");
+    $("bot-transfer-password").value = "";
+    $("bot-transfer-confirm").checked = false;
+  } catch (error) {
+    $("bot-transfer-password").value = "";
+    showResult($("bot-transfer-result"), error.message, true);
+    toast(error.message, "error");
+  } finally {
+    withBusy(form, false);
+  }
+}
+
+$("bots-refresh").addEventListener("click", () => void loadBots());
+$("bot-account-filter").addEventListener("change", (event) => {
+  state.botAccountFilter = event.currentTarget.value;
+  renderBots();
+});
+$("bot-create-open").addEventListener("click", openBotCreate);
+$("bot-create-close").addEventListener("click", closeBotCreate);
+$("bot-create-cancel").addEventListener("click", closeBotCreate);
+$("bot-detail-back").addEventListener("click", () => {
+  state.currentBot = null;
+  state.botToken = null;
+  releaseBotObjectUrl();
+  releaseBotDescriptionObjectUrl();
+  releaseBotPictureObjectUrl();
+  showView("bots");
+});
+$("bot-name-edit").addEventListener("click", () => openBotFieldDialog("name"));
+$("bot-description-edit").addEventListener("click", () =>
+  openBotFieldDialog("description")
+);
+$("bot-about-edit").addEventListener("click", () =>
+  openBotFieldDialog("short_description")
+);
+$("bot-photo-edit").addEventListener("click", openBotAvatarDialog);
+$("bot-avatar-edit").addEventListener("click", openBotAvatarDialog);
+$("bot-picture-edit").addEventListener("click", openBotPictureDialog);
+$("bot-picture-dialog-close").addEventListener("click", closeBotPictureDialog);
+$("bot-picture-cancel").addEventListener("click", closeBotPictureDialog);
+$("bot-picture-file").addEventListener("change", () => void handleBotPictureFile());
+$("bot-picture-save").addEventListener("click", () => void saveBotPicture());
+$("bot-picture-clear").addEventListener("click", () => void clearBotPicture());
+$("bot-picture-dialog").addEventListener("close", () => {
+  releaseBotPictureObjectUrl();
+  state.botPictureFile = null;
+  $("bot-picture-file").value = "";
+});
+$("bot-token-reveal").addEventListener("click", () => void revealBotToken());
+$("bot-token-copy").addEventListener("click", () => void copyBotToken());
+$("bot-token-regenerate").addEventListener("click", () => void regenerateBotToken());
+$("bot-transfer-open").addEventListener("click", openBotTransferDialog);
+$("bot-transfer-dialog-close").addEventListener("click", closeBotTransferDialog);
+$("bot-transfer-cancel").addEventListener("click", closeBotTransferDialog);
+$("bot-transfer-form").addEventListener("submit", submitBotTransfer);
+
+$("bot-create-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const owner = $("bot-owner-session").value;
+  const name = $("bot-create-name").value.trim();
+  const username = $("bot-create-username").value.trim().replace(/^@/, "");
+  const result = $("bot-create-result");
+  if (!owner) {
+    toast("请先登录并连接一个账号", "error");
+    return;
+  }
+  if (!name) {
+    toast("请输入机器人名称", "error");
+    return;
+  }
+  if (!/^(?=.{5,32}$)[A-Za-z][A-Za-z0-9_]*bot$/i.test(username)) {
+    toast("username 必须以字母开头、以 bot 结尾，只含字母/数字/下划线", "error");
+    return;
+  }
+  result.hidden = false;
+  result.classList.remove("error");
+  result.textContent = "正在通过 BotFather 创建机器人，请稍候…";
+  withBusy(form, true);
+  try {
+    const data = await api("/api/bots", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        owner_session: owner,
+        name,
+        username,
+      }),
+    });
+    await loadBots(true);
+    showCreateTokenResult(data);
+    toast("机器人已创建");
+    $("bot-create-form").reset();
+    renderBotOwnerOptions();
+  } catch (error) {
+    result.hidden = false;
+    result.classList.add("error");
+    result.textContent = error.message;
+    toast(error.message, "error");
+  } finally {
+    withBusy(form, false);
+  }
+});
+
+// ---- Telegram Ads -------------------------------------------------------
+
+function makeEl(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined && text !== null) element.textContent = String(text);
+  return element;
+}
+
+function adsStatusClass(status) {
+  if (status === "active") return "ok";
+  if (status === "in_review" || status === "ready_for_review") return "warn";
+  if (status === "declined") return "danger";
+  return "muted";
+}
+
+function adsStatusBadge(ad) {
+  return makeEl(
+    "span",
+    `status-badge ${adsStatusClass(ad.status)}`,
+    ad.status_label || ad.status || "未知"
+  );
+}
+
+function fmtNumber(value) {
+  return Number(value || 0).toLocaleString("zh-CN");
+}
+
+function fmtMoney(value, currency) {
+  return `${Number(value || 0).toLocaleString("zh-CN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} ${currency || ""}`.trim();
+}
+
+function fmtMoneyMap(values) {
+  const entries = Object.entries(values || {});
+  if (!entries.length) return "—";
+  return entries
+    .map(([currency, value]) => fmtMoney(value, currency))
+    .join(" + ");
+}
+
+function fmtUnixSeconds(value) {
+  if (!value) return "—";
+  const date = new Date(Number(value) * 1000);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function adsTokenName(token) {
+  return token.label || token.account_title || `Token #${token.id}`;
+}
+
+function renderAdsEmpty(message) {
+  state.adsDetailOpen = false;
+  $("ads-dashboard").hidden = true;
+  $("ads-table-card").hidden = true;
+  $("ads-ad-panel").hidden = true;
+  const empty = $("ads-empty");
+  empty.hidden = false;
+  empty.textContent = message;
+}
+
+function applyAdsTab() {
+  const tab = state.adsTab || "list";
+  for (const button of document.querySelectorAll(".ads-tab")) {
+    const active = button.dataset.adsTab === tab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", active ? "true" : "false");
+  }
+  $("ads-panel-list").hidden = tab !== "list";
+  $("ads-panel-accounts").hidden = tab !== "accounts";
+  $("ads-table-card").hidden = state.adsDetailOpen || tab !== "list";
+}
+
+function showAdsTab(tab) {
+  state.adsTab = tab;
+  applyAdsTab();
+}
+
+function closeAdDetailPanel() {
+  state.adsDetailOpen = false;
+  $("ads-ad-panel").hidden = true;
+  $("ads-ad-edit-form").hidden = true;
+  $("ads-ad-actions").hidden = false;
+  $("ads-ad-detail").hidden = false;
+  $("ads-ad-result").hidden = true;
+  $("ads-ad-edit-result").hidden = true;
+  if (state.adsOverview) {
+    $("ads-dashboard").hidden = false;
+    applyAdsTab();
+  }
+}
+
+function showAdsError(message) {
+  state.adsOverview = null;
+  state.adsDetailOpen = false;
+  $("ads-errors").replaceChildren();
+  $("ads-errors").hidden = true;
+  renderAdsEmpty(message);
+  $("ads-service-note").hidden = false;
+  $("ads-service-note").textContent = message;
+}
+
+async function loadAdsTokens(silent = false) {
+  try {
+    const data = await api("/api/ads/tokens");
+    state.adsTokens = data.tokens || [];
+    renderAdsTokens();
+  } catch (error) {
+    if (!silent) toast(error.message, "error");
+  }
+}
+
+async function loadAds(refresh = false) {
+  $("ads-service-note").hidden = true;
+  const button = $("ads-refresh");
+  setBusyButton(button, true, "刷新中…");
+  const query = new URLSearchParams();
+  if (refresh) query.set("refresh", "true");
+  const selected = $("ads-account-filter").value;
+  if (selected) query.set("accounts", selected);
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  try {
+    const data = await api(`/api/ads/overview${suffix}`);
+    state.adsOverview = data;
+    state.adsAccountFilter = selected;
+    if (!data.accounts.length) {
+      renderAdsErrors(data.errors || []);
+      renderAdsEmpty(
+        data.errors.length
+          ? "没有可用的投流账号；请到“账号”页检查 Ads API Token。"
+          : "还没有投流账号。请到“账号”页添加 Telegram Ads API Token。"
+      );
+      return;
+    }
+    renderAdsDashboard();
+  } catch (error) {
+    showAdsError(error.message);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+function renderAdsTokens() {
+  const list = $("ads-token-list");
+  list.replaceChildren();
+  if (!state.adsTokens.length) {
+    list.append(
+      makeEl(
+        "p",
+        "muted",
+        "还没有投流账号。点击“添加 API Token”后，可在这里统一管理。"
+      )
+    );
+    accountTypeMeta();
+    return;
+  }
+  for (const token of state.adsTokens) {
+    const item = makeEl("div", "ads-token-item");
+    const body = makeEl("div", "ads-token-body");
+    body.append(makeEl("span", "ads-token-name", adsTokenName(token)));
+    const metaParts = [];
+    if (token.account_title) metaParts.push(token.account_title);
+    if (token.account_id) metaParts.push(token.account_id);
+    if (token.currency) metaParts.push(token.currency);
+    if (token.last_checked_at) metaParts.push(`检查于 ${fmtTime(token.last_checked_at)}`);
+    body.append(makeEl("span", "ads-token-meta", metaParts.join(" · ") || "等待首次检查"));
+    if (token.last_error) {
+      body.append(makeEl("span", "ads-token-meta ads-token-error", token.last_error));
+    }
+    const remove = makeEl("button", "ghost danger-text", "删除");
+    remove.type = "button";
+    remove.addEventListener("click", () => void deleteAdsToken(token));
+    item.append(body, remove);
+    list.append(item);
+  }
+  accountTypeMeta();
+}
+
+async function deleteAdsToken(token) {
+  if (!window.confirm(`删除投流账号「${adsTokenName(token)}」的 API token？`)) {
+    return;
+  }
+  try {
+    await api(`/api/ads/tokens/${token.id}`, { method: "DELETE" });
+    state.adsOverview = null;
+    state.viewLoaded.ads = false;
+    toast("已删除投流账号");
+    await loadAdsTokens();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function renderAdsAccountFilter(accounts) {
+  const select = $("ads-account-filter");
+  const previous = select.value || state.adsAccountFilter;
+  select.replaceChildren();
+  const all = makeEl("option", null, "全部账号");
+  all.value = "";
+  select.append(all);
+  for (const account of accounts) {
+    const shortId = account.account_id.slice(-6);
+    const option = makeEl(
+      "option",
+      null,
+      `${account.title} · ${account.currency || "—"} · ${shortId}`
+    );
+    option.value = account.account_id;
+    select.append(option);
+  }
+  if (accounts.some((account) => account.account_id === previous)) {
+    select.value = previous;
+    state.adsAccountFilter = previous;
+  } else {
+    select.value = "";
+    state.adsAccountFilter = "";
+  }
+}
+
+function addMetric(container, label, value, sub) {
+  const card = makeEl("div", "metric-card");
+  card.append(makeEl("span", "metric-label", label));
+  card.append(makeEl("span", "metric-value", value));
+  if (sub) card.append(makeEl("span", "metric-sub", sub));
+  container.append(card);
+}
+
+function renderAdsAccountTabFilters(accounts) {
+  const select = $("ads-account-tab-filter");
+  const previous = state.adsAccountTabFilter || select.value;
+  select.replaceChildren();
+  select.append(new Option("全部账号", ""));
+  for (const account of accounts) {
+    const shortId = account.account_id.slice(-6);
+    select.append(
+      new Option(
+        `${account.title} · ${account.currency || "—"} · ${shortId}`,
+        account.account_id
+      )
+    );
+  }
+  if (
+    previous &&
+    !accounts.some((account) => account.account_id === previous)
+  ) {
+    state.adsAccountTabFilter = "";
+    select.value = "";
+  } else {
+    select.value = previous || "";
+    state.adsAccountTabFilter = select.value;
+  }
+  $("ads-account-tab-status").value = state.adsAccountTabStatus || "";
+}
+
+function buildAdsAccountOverview() {
+  const overview = state.adsOverview;
+  if (!overview) return null;
+  const accountFilter = state.adsAccountTabFilter;
+  const statusFilter = state.adsAccountTabStatus;
+  const reviewStatuses = new Set([
+    "in_review",
+    "declined",
+    "ready_for_review",
+    "on_hold",
+  ]);
+  const accounts = (overview.accounts || []).filter(
+    (account) => !accountFilter || account.account_id === accountFilter
+  );
+  const accountIds = new Set(accounts.map((account) => account.account_id));
+  const ads = (overview.ads || []).filter(
+    (ad) =>
+      accountIds.has(ad.account_id) &&
+      (!statusFilter || ad.status === statusFilter)
+  );
+  const statusCounts = {};
+  const spentByCurrency = {};
+  const remainingByCurrency = {};
+  const balanceByCurrency = {};
+  let views = 0;
+  let clicks = 0;
+  let opens = 0;
+  let actions = 0;
+  let reviewCount = 0;
+  for (const account of accounts) {
+    const currency = account.currency || "";
+    balanceByCurrency[currency] =
+      (balanceByCurrency[currency] || 0) + Number(account.remaining_budget || 0);
+  }
+  for (const ad of ads) {
+    const currency = ad.currency || "";
+    statusCounts[ad.status] = (statusCounts[ad.status] || 0) + 1;
+    if (reviewStatuses.has(ad.status)) reviewCount += 1;
+    views += Number(ad.views || 0);
+    clicks += Number(ad.clicks || 0);
+    opens += Number(ad.opens || 0);
+    actions += Number(ad.actions || 0);
+    spentByCurrency[currency] =
+      (spentByCurrency[currency] || 0) + Number(ad.spent_budget || 0);
+    remainingByCurrency[currency] =
+      (remainingByCurrency[currency] || 0) +
+      Number(ad.remaining_budget || 0);
+  }
+  return {
+    ...overview,
+    accounts,
+    ads,
+    summary: {
+      account_count: overview.accounts?.length || 0,
+      selected_account_count: accounts.length,
+      ad_count: ads.length,
+      review_count: reviewCount,
+      status_counts: statusCounts,
+      views,
+      clicks,
+      opens,
+      actions,
+      spent_by_currency: spentByCurrency,
+      balance_by_currency: balanceByCurrency,
+      remaining_by_currency: remainingByCurrency,
+    },
+  };
+}
+
+function renderAdsAccountDashboard() {
+  const overview = buildAdsAccountOverview();
+  if (!overview) return;
+  renderAdsSummary(overview);
+  renderAdsAccounts(overview.accounts);
+}
+
+function renderAdsSummary(overview) {
+  const summary = overview.summary;
+  const counts = summary.status_counts || {};
+  const container = $("ads-summary");
+  container.replaceChildren();
+  addMetric(
+    container,
+    "广告账号",
+    fmtNumber(summary.selected_account_count),
+    `共 ${fmtNumber(summary.account_count)} 个可管理账号`
+  );
+  addMetric(
+    container,
+    "广告",
+    fmtNumber(summary.ad_count),
+    `投放中 ${fmtNumber(counts.active || 0)}`
+  );
+  addMetric(
+    container,
+    "审核 / 异常",
+    fmtNumber(summary.review_count),
+    `审核中 ${fmtNumber(counts.in_review || 0)} · 未通过 ${fmtNumber(
+      counts.declined || 0
+    )}`
+  );
+  addMetric(container, "浏览", fmtNumber(summary.views));
+  addMetric(container, "点击", fmtNumber(summary.clicks));
+  addMetric(container, "转化", fmtNumber(summary.actions));
+  addMetric(container, "花费", fmtMoneyMap(summary.spent_by_currency));
+  addMetric(
+    container,
+    "账户余额",
+    fmtMoneyMap(summary.balance_by_currency),
+    "账号可用余额"
+  );
+  addMetric(
+    container,
+    "广告余额",
+    fmtMoneyMap(summary.remaining_by_currency),
+    "已分配到广告的剩余预算"
+  );
+}
+
+function renderAdsAccounts(accounts) {
+  const container = $("ads-account-summary");
+  container.replaceChildren();
+  for (const account of accounts) {
+    const card = makeEl("div", "ads-account-card");
+    card.append(makeEl("span", "ads-account-title", account.title));
+    card.append(
+      makeEl(
+        "span",
+        "ads-account-meta",
+        `${account.token_label} · ${account.currency || "—"} · ${
+          account.is_primary ? "主账号" : "关联账号"
+        }`
+      )
+    );
+    card.append(
+      makeEl(
+        "span",
+        "ads-account-meta",
+        `账户余额 ${fmtMoney(account.remaining_budget, account.currency)} · 已花费 ${fmtMoney(
+          account.spent_budget,
+          account.currency
+        )} · 已分配广告预算 ${fmtMoney(account.ads_budget, account.currency)}`
+      )
+    );
+    container.append(card);
+  }
+}
+
+function renderAdsErrors(errors) {
+  const container = $("ads-errors");
+  container.replaceChildren();
+  container.hidden = !errors.length;
+  for (const error of errors) {
+    const box = makeEl("div", "banner warn");
+    const subject =
+      error.account_title || error.token_label || `Token #${error.token_id}`;
+    box.textContent = `${subject}：${error.message}`;
+    container.append(box);
+  }
+}
+
+function renderAdsTable() {
+  const body = $("ads-table-body");
+  body.replaceChildren();
+  const allAds = (state.adsOverview && state.adsOverview.ads) || [];
+  const ads = state.adsStatusFilter
+    ? allAds.filter((ad) => ad.status === state.adsStatusFilter)
+    : allAds;
+  $("ads-table-count").textContent = `显示 ${ads.length} / ${allAds.length} 条`;
+  if (!ads.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 10;
+    cell.className = "muted empty-cell";
+    cell.textContent = allAds.length ? "当前筛选没有广告" : "还没有广告数据";
+    row.append(cell);
+    body.append(row);
+    return;
+  }
+  for (const ad of ads) {
+    const row = document.createElement("tr");
+
+    const accountCell = document.createElement("td");
+    accountCell.dataset.label = "账号";
+    accountCell.append(makeEl("div", "cell-title", ad.account_title));
+    if (ad.currency) {
+      accountCell.append(makeEl("div", "cell-sub", ad.currency));
+    }
+    row.append(accountCell);
+
+    const adCell = document.createElement("td");
+    adCell.dataset.label = "广告";
+    adCell.append(makeEl("div", "cell-title", ad.title || "未命名广告"));
+    adCell.append(makeEl("div", "cell-sub", `#${ad.ad_id}`));
+    row.append(adCell);
+
+    const statusCell = document.createElement("td");
+    statusCell.dataset.label = "状态";
+    statusCell.append(adsStatusBadge(ad));
+    row.append(statusCell);
+
+    const reviewCell = document.createElement("td");
+    reviewCell.dataset.label = "审核";
+    const reviewReason = [ad.decline_reason?.text, ad.decline_reason?.description]
+      .filter(Boolean)
+      .join(" · ");
+    if (ad.status === "declined") {
+      const reviewButton = makeEl("button", "tg-edit-btn", "查看原因");
+      reviewButton.type = "button";
+      reviewButton.addEventListener("click", () => openAdDetail(ad));
+      reviewCell.append(reviewButton);
+    } else if (ad.status === "in_review") {
+      reviewCell.append(makeEl("span", "muted small-text", "审核中"));
+    } else if (ad.status === "ready_for_review") {
+      reviewCell.append(makeEl("span", "muted small-text", "待提交"));
+    } else if (ad.status === "on_hold") {
+      reviewCell.append(makeEl("span", "muted small-text", "已搁置"));
+    } else if (ad.status === "active") {
+      reviewCell.append(makeEl("span", "muted small-text", "已通过"));
+    } else {
+      reviewCell.append(makeEl("span", "muted small-text", "—"));
+    }
+    if (reviewReason) reviewCell.title = reviewReason;
+    row.append(reviewCell);
+
+    const viewsCell = makeEl("td", null, fmtNumber(ad.views));
+    viewsCell.dataset.label = "浏览";
+    row.append(viewsCell);
+    const clicksCell = makeEl("td", null, fmtNumber(ad.clicks));
+    clicksCell.dataset.label = "点击";
+    row.append(clicksCell);
+    const spentCell = makeEl(
+      "td", null, fmtMoney(ad.spent_budget, ad.currency)
+    );
+    spentCell.dataset.label = "花费";
+    row.append(spentCell);
+    const remainingCell = makeEl(
+      "td", null, fmtMoney(ad.remaining_budget, ad.currency)
+    );
+    remainingCell.dataset.label = "余额";
+    row.append(remainingCell);
+    const cpmCell = makeEl("td", null, fmtMoney(ad.cpm, ad.currency));
+    cpmCell.dataset.label = "CPM";
+    row.append(cpmCell);
+
+    const actionCell = document.createElement("td");
+    actionCell.dataset.label = "操作";
+    const detail = makeEl("button", "tg-edit-btn", "详情");
+    detail.type = "button";
+    detail.addEventListener("click", () => openAdDetail(ad));
+    actionCell.append(detail);
+    row.append(actionCell);
+    body.append(row);
+  }
+}
+
+function renderAdsDashboard() {
+  const overview = state.adsOverview;
+  if (!overview) return;
+  $("ads-empty").hidden = true;
+  $("ads-dashboard").hidden = state.adsDetailOpen;
+  renderAdsAccountFilter(overview.accounts || []);
+  renderAdsAccountTabFilters(overview.accounts || []);
+  renderAdsAccountDashboard();
+  renderAdsErrors(overview.errors || []);
+  renderAdsTable();
+  applyAdsTab();
+  $("ads-fetched").textContent = overview.fetched_at
+    ? `数据时间：${fmtTime(overview.fetched_at)}`
+    : "";
+}
+
+function openAdsTokenDialog() {
+  $("ads-token-form").reset();
+  $("ads-token-result").hidden = true;
+  $("ads-token-dialog").showModal();
+  window.setTimeout(() => $("ads-token-value").focus(), 50);
+}
+
+function closeAdsTokenDialog() {
+  $("ads-token-value").value = "";
+  $("ads-token-dialog").close();
+}
+
+async function submitAdsToken(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const token = $("ads-token-value").value.trim();
+  const label = $("ads-token-label").value.trim();
+  if (!token) {
+    toast("请输入 Ads API token", "error");
+    return;
+  }
+  withBusy(form, true);
+  try {
+    await api("/api/ads/tokens", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ token, label }),
+    });
+    closeAdsTokenDialog();
+    state.adsOverview = null;
+    state.viewLoaded.ads = false;
+    toast("投流账号已添加");
+    await loadAdsTokens();
+  } catch (error) {
+    showResult($("ads-token-result"), error.message, true);
+  } finally {
+    withBusy(form, false);
+  }
+}
+
+function sanitizeExternalUrl(value) {
+  return /^(https?:\/\/|tg:\/\/)/i.test(value || "") ? value : "";
+}
+
+function addAdField(container, label, value) {
+  const field = makeEl("div", "ads-ad-field");
+  field.append(makeEl("span", "label", label));
+  field.append(makeEl("span", null, value));
+  container.append(field);
+}
+
+function adsAdPhotoSrc(ad) {
+  const url = ad && ad.photo && ad.photo.photo_url;
+  if (!url) return "";
+  return `/api/ads/ad_photo?url=${encodeURIComponent(url)}`;
+}
+
+function renderAdPreview(ad, promote, note) {
+  const box = $("ads-ad-preview");
+  const text = String(ad.text || "").trim();
+  const url = String(ad.promote_url || "").trim();
+  const ready = Boolean(text && url);
+  box.hidden = !ready;
+  if (!ready) return;
+
+  const imageSrc = adsAdPhotoSrc(ad);
+  const image = $("ads-ad-preview-image");
+  if (imageSrc) {
+    image.onload = () => {
+      image.hidden = false;
+    };
+    image.onerror = () => {
+      image.hidden = true;
+      image.removeAttribute("src");
+      $("ads-ad-preview-note").textContent =
+        "广告图片加载失败，预览仅包含文案和链接。";
+    };
+    image.src = imageSrc;
+    image.hidden = false;
+  } else {
+    image.onerror = null;
+    image.hidden = true;
+    image.removeAttribute("src");
+  }
+
+  const handle = promoteHandleFromUrl(url);
+  const kind = promote
+    ? promote.kind || "channel"
+    : isBotPromoteUrl(url)
+      ? "bot"
+      : isTelegramChannelLink(url)
+        ? "channel"
+        : "site";
+  const title =
+    (promote && (promote.title || promote.channel)) ||
+    handle ||
+    "推广频道";
+
+  const avatar = $("ads-ad-preview-avatar");
+  const avatarImage = $("ads-ad-preview-avatar-image");
+  const avatarFallback = $("ads-ad-preview-avatar-fallback");
+  const showAvatar = !imageSrc && Boolean(promote) && kind !== "site";
+  avatar.hidden = !showAvatar;
+  if (showAvatar) {
+    const avatarSrc = adsChannelPhotoSrc(promote);
+    avatarFallback.textContent = title.slice(0, 1) || "TG";
+    avatarImage.onload = () => {
+      avatarImage.hidden = false;
+      avatarFallback.hidden = true;
+    };
+    avatarImage.onerror = () => {
+      avatarImage.hidden = true;
+      avatarImage.removeAttribute("src");
+      avatarFallback.hidden = false;
+    };
+    if (avatarSrc) {
+      avatarImage.src = avatarSrc;
+      avatarImage.hidden = false;
+      avatarFallback.hidden = true;
+    } else {
+      avatarImage.hidden = true;
+      avatarImage.removeAttribute("src");
+      avatarFallback.hidden = false;
+    }
+  } else {
+    avatarImage.hidden = true;
+    avatarImage.removeAttribute("src");
+  }
+
+  $("ads-ad-preview-chat").classList.toggle("is-bot", kind === "bot");
+  $("ads-ad-preview-title").textContent = title;
+  $("ads-ad-preview-text").textContent = text;
+  const cta = $("ads-ad-preview-url");
+  cta.textContent =
+    kind === "bot"
+      ? "VIEW BOT"
+      : kind === "site"
+        ? "VIEW SITE"
+        : "VIEW CHANNEL";
+  const defaultNote = imageSrc
+    ? "按官方 API 返回的广告图片和文案还原；实际展示以 Telegram 为准。"
+    : kind === "site"
+      ? "推广链接不是 Telegram 频道/机器人，预览仅展示文案和链接。"
+      : promote
+        ? "官方 API 未返回自定义广告图片，这里用推广频道头像和文案预览；实际展示以 Telegram 为准。"
+        : "官方 API 未返回广告图片，预览仅包含文案和链接。";
+  $("ads-ad-preview-note").textContent = note || defaultNote;
+}
+
+async function hydrateAdPreview(ad, seq) {
+  const url = String(ad.promote_url || "").trim();
+  if (!url || !ad.account_id) {
+    renderAdPreview(ad, null, "");
+    return;
+  }
+  try {
+    const data = await api("/api/ads/channels/resolve", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        account_id: ad.account_id,
+        promote_url: url,
+        channels: "",
+      }),
+    });
+    if (seq !== state.adsAdPreviewSeq) return;
+    renderAdPreview(ad, data.promote || null, "");
+  } catch (error) {
+    if (seq !== state.adsAdPreviewSeq) return;
+    renderAdPreview(
+      ad,
+      null,
+      "推广频道信息解析失败，预览仅包含文案和链接。"
+    );
+  }
+}
+
+function openAdDetail(ad) {
+  state.currentAd = ad;
+  state.adsDetailOpen = true;
+  const previewSeq = ++state.adsAdPreviewSeq;
+  $("ads-ad-panel").hidden = false;
+  $("ads-dashboard").hidden = true;
+  $("ads-ad-edit-form").hidden = true;
+  $("ads-ad-actions").hidden = false;
+  $("ads-ad-detail").hidden = false;
+  $("ads-ad-edit-result").hidden = true;
+  $("ads-ad-dialog-title").textContent = ad.title || `广告 #${ad.ad_id}`;
+  $("ads-ad-result").hidden = true;
+  renderAdPreview(ad, null, "正在解析推广频道信息…");
+  void hydrateAdPreview(ad, previewSeq);
+  const detail = $("ads-ad-detail");
+  detail.replaceChildren();
+
+  const head = makeEl("div", "row between wrap");
+  head.append(makeEl("span", "muted", `#${ad.ad_id}`));
+  head.append(adsStatusBadge(ad));
+  detail.append(head);
+
+  const grid = makeEl("div", "ads-ad-grid");
+  addAdField(grid, "CPM", fmtMoney(ad.cpm, ad.currency));
+  addAdField(grid, "浏览", fmtNumber(ad.views));
+  addAdField(grid, "点击", fmtNumber(ad.clicks));
+  addAdField(grid, "打开", fmtNumber(ad.opens));
+  addAdField(grid, "转化", fmtNumber(ad.actions));
+  addAdField(grid, "花费", fmtMoney(ad.spent_budget, ad.currency));
+  addAdField(grid, "余额", fmtMoney(ad.remaining_budget, ad.currency));
+  addAdField(
+    grid,
+    "日花费 / 日预算",
+    `${ad.daily_spent_budget === null ? "—" : fmtMoney(
+      ad.daily_spent_budget,
+      ad.currency
+    )} / ${
+      ad.daily_budget_limit === null
+        ? "—"
+        : fmtMoney(ad.daily_budget_limit, ad.currency)
+    }`
+  );
+  addAdField(grid, "创建时间", fmtUnixSeconds(ad.created_date));
+  addAdField(grid, "开始时间", fmtUnixSeconds(ad.activate_date));
+  addAdField(grid, "结束时间", fmtUnixSeconds(ad.deactivate_date));
+  detail.append(grid);
+
+  if (ad.text) {
+    detail.append(makeEl("div", "ads-ad-text", ad.text));
+  }
+
+  const url = sanitizeExternalUrl(ad.promote_url);
+  if (url) {
+    const field = makeEl("div", "ads-ad-field");
+    field.append(makeEl("span", "label", "推广链接"));
+    const link = makeEl("a", null, ad.promote_url);
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    field.append(link);
+    detail.append(field);
+  } else if (ad.promote_url) {
+    detail.append(makeEl("div", "ads-ad-field", ad.promote_url));
+  }
+
+  if (ad.decline_reason) {
+    const reason = [ad.decline_reason.text, ad.decline_reason.description]
+      .filter(Boolean)
+      .join("\n");
+    if (reason) {
+      detail.append(makeEl("div", "label", "审核意见"));
+      detail.append(makeEl("div", "ads-ad-reason", reason));
+    }
+  }
+
+  const actions = $("ads-ad-actions");
+  actions.replaceChildren();
+  if (ad.status === "active" && !ad.is_paused) {
+    const pause = makeEl("button", "ghost danger-text", "暂停投放");
+    pause.type = "button";
+    pause.addEventListener("click", () =>
+      void runAdAction(ad, "pause", pause)
+    );
+    actions.append(pause);
+  }
+  if (ad.is_paused) {
+    const resume = makeEl("button", "ghost", "恢复投放");
+    resume.type = "button";
+    resume.addEventListener("click", () =>
+      void runAdAction(ad, "resume", resume)
+    );
+    actions.append(resume);
+  }
+  if (ad.status === "ready_for_review") {
+    const submit = makeEl("button", "primary", "提交审核");
+    submit.type = "button";
+    submit.addEventListener("click", () =>
+      void runAdAction(ad, "submit_review", submit)
+    );
+    actions.append(submit);
+  }
+  const similar = makeEl("button", "ghost", "创建相似广告");
+  similar.type = "button";
+  similar.addEventListener("click", () =>
+    void openAdsCreateFromAd(ad)
+  );
+  actions.append(similar);
+  const canEdit = [
+    "in_review",
+    "ready_for_review",
+    "on_hold",
+    "declined",
+    "stopped",
+  ].includes(ad.status);
+  if (canEdit) {
+    const edit = makeEl("button", "ghost", "编辑广告");
+    edit.type = "button";
+    edit.addEventListener("click", () => openAdEditForm(ad));
+    actions.append(edit);
+    const remove = makeEl("button", "ghost danger-text", "删除广告");
+    remove.type = "button";
+    remove.addEventListener("click", () =>
+      void deleteAdAction(ad, remove)
+    );
+    actions.append(remove);
+  }
+  $("ads-ad-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function openAdEditForm(ad) {
+  $("ads-ad-edit-form").hidden = false;
+  $("ads-ad-actions").hidden = true;
+  $("ads-ad-detail").hidden = true;
+  $("ads-ad-edit-result").hidden = true;
+  $("ads-ad-edit-title").value = ad.title || "";
+  $("ads-ad-edit-text").value = ad.text || "";
+  $("ads-ad-edit-url").value = ad.promote_url || "";
+  $("ads-ad-edit-cpm").value = ad.cpm ? String(ad.cpm) : "";
+  $("ads-ad-edit-frequency").value =
+    ad.impression_frequency ? String(ad.impression_frequency) : "";
+  const photo = $("ads-ad-edit-photo");
+  const placeholder = $("ads-ad-edit-photo-placeholder");
+  const photoSrc = adsAdPhotoSrc(ad);
+  if (photoSrc) {
+    photo.onload = () => {
+      photo.hidden = false;
+      placeholder.hidden = true;
+    };
+    photo.onerror = () => {
+      photo.hidden = true;
+      photo.removeAttribute("src");
+      placeholder.hidden = false;
+    };
+    photo.src = photoSrc;
+    photo.hidden = false;
+    placeholder.hidden = true;
+  } else {
+    photo.hidden = true;
+    photo.removeAttribute("src");
+    placeholder.hidden = false;
+  }
+  $("ads-ad-edit-form").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  $("ads-ad-edit-title").focus();
+}
+
+function closeAdEditForm() {
+  $("ads-ad-edit-form").hidden = true;
+  $("ads-ad-actions").hidden = false;
+  $("ads-ad-detail").hidden = false;
+  $("ads-ad-edit-result").hidden = true;
+}
+
+async function submitAdEdit(event) {
+  event.preventDefault();
+  const ad = state.currentAd;
+  if (!ad) return;
+  const title = $("ads-ad-edit-title").value.trim();
+  const text = $("ads-ad-edit-text").value.trim();
+  const promoteUrl = $("ads-ad-edit-url").value.trim();
+  const cpm = Number($("ads-ad-edit-cpm").value);
+  const frequency = $("ads-ad-edit-frequency").value;
+  if (!title || !text || !promoteUrl) {
+    toast("请填写标题、文案和推广链接", "error");
+    return;
+  }
+  if (!Number.isFinite(cpm) || cpm <= 0) {
+    toast("CPM 必须大于 0", "error");
+    return;
+  }
+  const form = $("ads-ad-edit-form");
+  const button = form.querySelector('button[type="submit"]');
+  setBusyButton(button, true, "保存中…");
+  try {
+    const updated = await api(
+      `/api/ads/accounts/${encodeURIComponent(ad.account_id)}/ads/${ad.ad_id}/edit`,
+      {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({
+          title,
+          text,
+          promote_url: promoteUrl,
+          cpm,
+          impression_frequency: frequency ? Number(frequency) : null,
+        }),
+      }
+    );
+    toast("广告已更新，可重新提交审核");
+    $("ads-ad-edit-form").hidden = true;
+    await loadAds(true);
+    openAdDetail(updated);
+  } catch (error) {
+    showResult($("ads-ad-edit-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function openAdsCreateFromAd(ad) {
+  closeAdDetailPanel();
+  await openAdsCreateDialog();
+  const select = $("ads-create-account");
+  if (
+    Array.from(select.options).some(
+      (option) => option.value === ad.account_id
+    )
+  ) {
+    select.value = ad.account_id;
+  }
+  updateAdsCreateCurrency();
+  $("ads-create-title").value = ad.title || "";
+  $("ads-create-text").value = ad.text || "";
+  $("ads-create-url").value = ad.promote_url || "";
+  $("ads-create-cpm").value = ad.cpm ? String(ad.cpm) : "";
+  $("ads-create-status").value = "on_hold";
+  updateAdsCreateTextCount();
+  updateAdsCreatePreview();
+  scheduleAdsCreateChannelResolve();
+  toast(
+    "已带入标题、文案、推广链接和 CPM，并设为 On Hold；" +
+      "请重新填写目标频道并选择图片"
+  );
+  $("ads-create-channels").focus();
+}
+
+function removeAdFromOverview(ad) {
+  const overview = state.adsOverview;
+  if (!overview) return;
+  const matches = (item) =>
+    item.account_id === ad.account_id && item.ad_id === ad.ad_id;
+  overview.ads = (overview.ads || []).filter((item) => !matches(item));
+  overview.review = (overview.review || []).filter((item) => !matches(item));
+  const summary = overview.summary;
+  if (summary) {
+    summary.ad_count = Math.max(0, Number(summary.ad_count || 0) - 1);
+    if (summary.status_counts) {
+      summary.status_counts[ad.status] = Math.max(
+        0,
+        Number(summary.status_counts[ad.status] || 0) - 1
+      );
+    }
+    if (
+      ["in_review", "ready_for_review", "declined", "on_hold"].includes(
+        ad.status
+      )
+    ) {
+      summary.review_count = Math.max(0, Number(summary.review_count || 0) - 1);
+    }
+  }
+  renderAdsDashboard();
+}
+
+async function deleteAdAction(ad, button) {
+  const budget = Number(ad.remaining_budget || 0);
+  const budgetText =
+    budget > 0
+      ? `\n剩余预算 ${fmtMoney(budget, ad.currency)} 会先退回广告账号余额。`
+      : "";
+  if (
+    !window.confirm(
+      `确认从 Telegram Ads 服务器删除「${ad.title || ad.ad_id}」？\n\n` +
+        "广告会同时从本工具列表移除，操作不可恢复。" +
+        budgetText
+    )
+  ) {
+    return;
+  }
+  setBusyButton(button, true, "删除中…");
+  try {
+    const result = await api(
+      `/api/ads/accounts/${encodeURIComponent(ad.account_id)}/ads/${ad.ad_id}/delete`,
+      { method: "POST" }
+    );
+    toast(
+      result.returned_budget > 0
+        ? `广告已删除，${fmtMoney(result.returned_budget, result.currency)} 已退回账号`
+        : "广告已删除"
+    );
+    closeAdDetailPanel();
+    removeAdFromOverview(ad);
+    await loadAds(true);
+  } catch (error) {
+    showResult($("ads-ad-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function runAdAction(ad, action, button) {
+  if (
+    action === "submit_review" &&
+    !window.confirm(`确认把「${ad.title || ad.ad_id}」提交 Telegram 审核？`)
+  ) {
+    return;
+  }
+  setBusyButton(button, true, "处理中…");
+  try {
+    await api(
+      `/api/ads/accounts/${encodeURIComponent(ad.account_id)}/ads/${ad.ad_id}/${action}`,
+      { method: "POST" }
+    );
+    const messages = {
+      pause: "广告已暂停",
+      resume: "广告已恢复",
+      submit_review: "广告已提交审核",
+    };
+    toast(messages[action] || "操作成功");
+    closeAdDetailPanel();
+    await loadAds(true);
+  } catch (error) {
+    showResult($("ads-ad-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+// ---- clone bots ---------------------------------------------------------
+
+function cloneStatusLabel(status) {
+  return (
+    {
+      running: "运行中",
+      stopped: "已停止",
+      conflict: "启动冲突",
+      invalid: "Token 失效",
+    }[status] || status || "未知"
+  );
+}
+
+function cloneStatusClass(status) {
+  if (status === "running") return "ok";
+  if (status === "conflict") return "warn";
+  if (status === "invalid") return "danger";
+  return "muted";
+}
+
+function cloneThemeLabel(key) {
+  const theme = state.cloneThemes.find((item) => item.key === key);
+  return theme ? theme.label : key;
+}
+
+function renderCloneThemeOptions(selected = []) {
+  const container = $("clone-theme-options");
+  container.replaceChildren();
+  if (!state.cloneThemes.length) {
+    container.append(
+      makeEl("span", "muted small-text", "没有可用主题，请检查 CLONE_CONTENT_DIR。")
+    );
+    return;
+  }
+  const chosen = new Set(selected);
+  for (const theme of state.cloneThemes) {
+    const label = makeEl("label", "clone-theme-option");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.name = "clone-theme";
+    input.value = theme.key;
+    input.checked = chosen.has(theme.key);
+    const text = makeEl("span", null, `${theme.label} · ${theme.post_count} 条`);
+    label.append(input, text);
+    container.append(label);
+  }
+}
+
+function selectedCloneThemes() {
+  return Array.from(
+    document.querySelectorAll('input[name="clone-theme"]:checked')
+  ).map((input) => input.value);
+}
+
+async function openCloneFromBot(bot) {
+  if (bot.transferred) {
+    toast("该机器人已经转让，不能克隆", "error");
+    return;
+  }
+  if (state.botClones[bot.username]) {
+    toast("这个机器人已经创建过克隆；一个机器人只能克隆一次", "error");
+    return;
+  }
+  let token = "";
+  try {
+    const data = await api(`/api/bots/${encodeURIComponent(bot.id)}/token`);
+    token = data.token || "";
+  } catch (error) {
+    toast(error.message, "error");
+    return;
+  }
+  if (!token) {
+    toast("无法读取机器人 token，请确认所有者账号已连接", "error");
+    return;
+  }
+  showView("clones", false);
+  await loadClones();
+  openCloneEditor("create");
+  $("clone-token").value = token;
+  toast(`已带入 @${bot.username} 的 token，请选择主题`);
+}
+
+function openCloneEditor(mode, clone) {
+  state.cloneEditorMode = mode;
+  state.cloneEditId = clone ? clone.id : null;
+  $("clone-form").reset();
+  $("clone-result").hidden = true;
+  $("clone-editor").hidden = false;
+  $("clone-token").required = mode === "create";
+  $("clone-token-field").hidden = mode !== "create";
+  $("clone-auto-start-field").hidden = mode !== "create";
+  $("clone-edit-bot").hidden = mode === "create";
+  if (mode === "create") {
+    $("clone-editor-title").textContent = "创建克隆机器人";
+    $("clone-editor-subtitle").textContent =
+      "验证 BotFather token 后保存到 PostgreSQL，可选择立即启动。";
+    $("clone-submit").textContent = "创建";
+    delete $("clone-submit").dataset.label;
+    renderCloneThemeOptions([]);
+    $("clone-token").focus();
+  } else {
+    $("clone-editor-title").textContent = "编辑克隆主题";
+    $("clone-editor-subtitle").textContent =
+      "保存后如克隆正在运行，会自动重启以应用新主题。";
+    $("clone-submit").textContent = "保存主题";
+    delete $("clone-submit").dataset.label;
+    $("clone-edit-bot").textContent = `@${clone.bot_username} · ${clone.bot_name}`;
+    renderCloneThemeOptions(clone.theme_keys || []);
+  }
+  $("clone-editor").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function closeCloneEditor() {
+  state.cloneEditorMode = "";
+  state.cloneEditId = null;
+  $("clone-editor").hidden = true;
+  $("clone-result").hidden = true;
+}
+
+function renderClones() {
+  const container = $("clones-list");
+  const empty = $("clones-empty");
+  container.replaceChildren();
+  if (!state.clones.length) {
+    empty.hidden = false;
+    empty.textContent = state.cloneCipherEnabled
+      ? "还没有克隆机器人。点击“创建克隆”粘贴 BotFather token。"
+      : "克隆机器人服务尚未就绪，请检查 CLONE_TOKEN_KEY、DATABASE_URL 和克隆内容目录。";
+    return;
+  }
+  empty.hidden = true;
+  for (const clone of state.clones) {
+    const card = makeEl("div", "clone-card");
+    const head = makeEl("div", "clone-card-head");
+    const identity = makeEl("div", "clone-identity");
+    const cloneAvatar = makeEl("div", "clone-avatar");
+    cloneAvatar.innerHTML =
+      '<svg class="ui-icon" aria-hidden="true"><use href="#icon-clone"></use></svg>';
+    identity.append(cloneAvatar);
+    const info = makeEl("div");
+    info.append(makeEl("strong", "clone-title", clone.bot_name || "克隆机器人"));
+    info.append(makeEl("span", "clone-handle", `@${clone.bot_username}`));
+    identity.append(info);
+    head.append(identity);
+    head.append(
+      makeEl(
+        "span",
+        `status-badge ${cloneStatusClass(clone.status)}`,
+        clone.running ? "运行中" : cloneStatusLabel(clone.status)
+      )
+    );
+    card.append(head);
+
+    const themes = makeEl("div", "clone-themes");
+    for (const key of clone.theme_keys || []) {
+      themes.append(makeEl("span", "clone-theme-chip", cloneThemeLabel(key)));
+    }
+    card.append(themes);
+
+    const meta = makeEl("div", "clone-meta");
+    meta.append(makeEl("span", null, `创建者 ${clone.owner?.name || "—"}`));
+    meta.append(
+      makeEl(
+        "span",
+        null,
+        clone.started_at ? `启动 ${fmtTime(clone.started_at)}` : "尚未启动"
+      )
+    );
+    card.append(meta);
+    if (clone.last_error) {
+      card.append(makeEl("div", "clone-error", clone.last_error));
+    }
+
+    const actions = makeEl("div", "clone-card-actions");
+    if (clone.running) {
+      const stop = makeEl("button", "ghost", "停止");
+      stop.type = "button";
+      stop.addEventListener("click", () => void stopClone(clone, stop));
+      actions.append(stop);
+    } else {
+      const start = makeEl(
+        "button",
+        "primary",
+        clone.status === "conflict" || clone.status === "invalid"
+          ? "重试启动"
+          : "启动"
+      );
+      start.type = "button";
+      start.disabled = !state.cloneCipherEnabled;
+      start.addEventListener("click", () => void startClone(clone, start));
+      actions.append(start);
+    }
+    const edit = makeEl("button", "ghost", "主题");
+    edit.type = "button";
+    edit.addEventListener("click", () => openCloneEditor("edit", clone));
+    actions.append(edit);
+    const remove = makeEl("button", "ghost danger-text", "删除");
+    remove.type = "button";
+    remove.addEventListener("click", () => void deleteClone(clone, remove));
+    actions.append(remove);
+    card.append(actions);
+    container.append(card);
+  }
+}
+
+async function fetchCloneData() {
+  const data = await api("/api/clones");
+  state.clones = data.clones || [];
+  state.cloneThemes = data.themes || [];
+  state.cloneCipherEnabled = Boolean(data.cipher_enabled);
+  state.cloneMaxGlobal = Number(data.max_global || 0);
+  state.cloneMaxPerUser = Number(data.max_per_user || 0);
+  state.botClones = Object.fromEntries(
+    state.clones.map((clone) => [clone.bot_username, clone])
+  );
+  return data;
+}
+
+async function loadClones(force = false) {
+  if (state.clonesLoaded && !force) return;
+  const button = $("clones-refresh");
+  setBusyButton(button, true, "加载中…");
+  const note = $("clone-note");
+  note.hidden = true;
+  try {
+    await fetchCloneData();
+    state.clonesLoaded = true;
+    state.viewLoaded.bots = false;
+    renderClones();
+    if (state.cloneEditorMode) {
+      const selected =
+        state.cloneEditorMode === "edit" && state.cloneEditId
+          ? (state.clones.find((item) => item.id === state.cloneEditId)?.theme_keys || [])
+          : selectedCloneThemes();
+      renderCloneThemeOptions(selected);
+    }
+    if (!state.cloneCipherEnabled) {
+      note.hidden = false;
+      note.textContent =
+        "未配置 CLONE_TOKEN_KEY，无法创建或启动克隆；已有克隆只能查看和删除。";
+    } else if (state.cloneMaxGlobal && state.clones.length >= state.cloneMaxGlobal) {
+      note.hidden = false;
+      note.textContent = `全局克隆数量已达上限（${state.cloneMaxGlobal}）。`;
+    }
+  } catch (error) {
+    state.clones = [];
+    state.clonesLoaded = false;
+    renderClones();
+    note.hidden = false;
+    note.textContent = error.message;
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function startClone(clone, button) {
+  setBusyButton(button, true, "启动中…");
+  try {
+    await api(`/api/clones/${encodeURIComponent(clone.id)}/start`, {
+      method: "POST",
+    });
+    toast(`@${clone.bot_username} 已启动`);
+    await loadClones(true);
+  } catch (error) {
+    showResult($("clone-result"), error.message, true);
+    toast(error.message, "error");
+    await loadClones(true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function stopClone(clone, button) {
+  setBusyButton(button, true, "停止中…");
+  try {
+    await api(`/api/clones/${encodeURIComponent(clone.id)}/stop`, {
+      method: "POST",
+    });
+    toast(`@${clone.bot_username} 已停止`);
+    await loadClones(true);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function deleteClone(clone, button) {
+  if (
+    !window.confirm(
+      `删除克隆机器人 @${clone.bot_username}？\n\n` +
+        "会停止轮询并删除 PostgreSQL 中的 token 和配置，操作不可恢复。"
+    )
+  ) {
+    return;
+  }
+  setBusyButton(button, true, "删除中…");
+  try {
+    await api(`/api/clones/${encodeURIComponent(clone.id)}`, {
+      method: "DELETE",
+    });
+    toast(`@${clone.bot_username} 已删除`);
+    closeCloneEditor();
+    await loadClones(true);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+// ---- traffic / third-party orders --------------------------------------
+
+const TRAFFIC_STATUS_LABELS = {
+  scheduled: "已排期",
+  submitted: "已下单",
+  failed: "下单失败",
+  completed: "已完成",
+  cancelled: "已取消",
+};
+
+function trafficStatusLabel(status) {
+  return TRAFFIC_STATUS_LABELS[status] || status || "未知";
+}
+
+function trafficStatusClass(status) {
+  if (status === "submitted" || status === "completed") return "ok";
+  if (status === "scheduled") return "warn";
+  if (status === "failed") return "danger";
+  return "muted";
+}
+
+function showTrafficTab(tab) {
+  state.trafficTab = tab;
+  for (const button of document.querySelectorAll("[data-traffic-tab]")) {
+    const active = button.dataset.trafficTab === tab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", active ? "true" : "false");
+  }
+  $("traffic-panel-order").hidden = tab !== "order";
+  $("traffic-panel-config").hidden = tab !== "config";
+}
+
+function renderTrafficServiceOptions() {
+  const select = $("traffic-service");
+  const previous = select.value;
+  select.replaceChildren();
+  if (!state.trafficServices.length) {
+    select.append(new Option("没有可下单的服务，请先配置", ""));
+    select.disabled = true;
+    $("traffic-min-hint").textContent =
+      "请先在“服务配置”添加上游网站和下单服务。";
+    $("traffic-order-form").querySelector("button[type=submit]").disabled = true;
+    return;
+  }
+  for (const service of state.trafficServices) {
+    const label = `${service.site_name || "网站"} · ${service.title}（≥${service.min_quantity}）`;
+    select.append(new Option(label, String(service.id)));
+  }
+  select.disabled = false;
+  if (
+    previous &&
+    state.trafficServices.some((service) => String(service.id) === previous)
+  ) {
+    select.value = previous;
+  }
+  $("traffic-order-form").querySelector("button[type=submit]").disabled = false;
+  updateTrafficMinHint();
+}
+
+function updateTrafficMinHint() {
+  const id = Number($("traffic-service").value || 0);
+  const service = state.trafficServices.find((item) => item.id === id);
+  if (!service) {
+    $("traffic-min-hint").textContent = "";
+    return;
+  }
+  $("traffic-min-hint").textContent =
+    `服务 ID ${service.service_id} · 最少数量 ${service.min_quantity}`;
+  const quantity = $("traffic-quantity");
+  if (Number(quantity.value || 0) < service.min_quantity) {
+    quantity.value = String(service.min_quantity);
+  }
+  quantity.min = String(service.min_quantity);
+}
+
+function renderTrafficOrders() {
+  const body = $("traffic-orders-body");
+  const table = $("traffic-orders-table");
+  const empty = $("traffic-orders-empty");
+  body.replaceChildren();
+  $("traffic-order-count").textContent = `${state.trafficOrders.length} 条`;
+  if (!state.trafficOrders.length) {
+    table.hidden = true;
+    empty.hidden = false;
+    empty.textContent = "还没有下单记录。";
+    return;
+  }
+  empty.hidden = true;
+  table.hidden = false;
+  for (const order of state.trafficOrders) {
+    const row = document.createElement("tr");
+    const serviceCell = makeEl("td");
+    serviceCell.dataset.label = "服务";
+    serviceCell.append(
+      makeEl("div", "cell-title", order.service_title || "服务")
+    );
+    serviceCell.append(
+      makeEl(
+        "div",
+        "cell-sub",
+        `${order.site_name || "网站"} · #${order.service_id}`
+      )
+    );
+    row.append(serviceCell);
+
+    const linkCell = makeEl("td");
+    linkCell.dataset.label = "目标";
+    const link = sanitizeExternalUrl(order.target_link);
+    const linkEl = link
+      ? makeEl("a", "cell-link", order.target_link)
+      : makeEl("span", null, order.target_link);
+    if (link) {
+      linkEl.href = link;
+      linkEl.target = "_blank";
+      linkEl.rel = "noreferrer";
+    }
+    linkCell.append(linkEl);
+    row.append(linkCell);
+
+    const qtyCell = makeEl("td", null, fmtNumber(order.quantity));
+    qtyCell.dataset.label = "数量";
+    row.append(qtyCell);
+
+    const kindCell = makeEl(
+      "td",
+      null,
+      order.kind === "recurring"
+        ? `周期 · ${order.days} 天 ${order.daily_time || ""}`
+        : "一次性"
+    );
+    kindCell.dataset.label = "类型";
+    row.append(kindCell);
+
+    const statusCell = document.createElement("td");
+    statusCell.dataset.label = "状态";
+    const badge = makeEl(
+      "span",
+      `status-badge ${trafficStatusClass(order.status)}`,
+      trafficStatusLabel(order.status)
+    );
+    if (order.last_error) badge.title = order.last_error;
+    statusCell.append(badge);
+    if (order.kind === "recurring") {
+      statusCell.append(
+        makeEl(
+          "div",
+          "cell-sub",
+          order.status === "scheduled"
+            ? `剩余 ${order.remaining_days} 天`
+            : order.external_order_id
+              ? `订单 ${order.external_order_id}`
+              : ""
+        )
+      );
+    } else if (order.external_order_id) {
+      statusCell.append(
+        makeEl("div", "cell-sub", `订单 ${order.external_order_id}`)
+      );
+    }
+    row.append(statusCell);
+
+    const nextCell = makeEl(
+      "td",
+      null,
+      order.next_run_at ? fmtTime(order.next_run_at) : "—"
+    );
+    nextCell.dataset.label = "下次下单";
+    row.append(nextCell);
+
+    const actionCell = document.createElement("td");
+    actionCell.dataset.label = "操作";
+    if (order.status === "scheduled") {
+      const cancel = makeEl("button", "ghost danger-text small", "取消");
+      cancel.type = "button";
+      cancel.addEventListener("click", () =>
+        void cancelTrafficOrder(order, cancel)
+      );
+      actionCell.append(cancel);
+    }
+    row.append(actionCell);
+    body.append(row);
+  }
+}
+
+function renderTrafficConfig() {
+  const sites = $("traffic-sites-list");
+  sites.replaceChildren();
+  if (!state.trafficSites.length) {
+    sites.append(makeEl("p", "muted small-text", "还没有上游网站。"));
+  }
+  for (const site of state.trafficSites) {
+    const row = makeEl("div", "traffic-config-row");
+    const info = makeEl("div", "traffic-config-info");
+    info.append(makeEl("strong", null, site.name));
+    info.append(
+      makeEl(
+        "span",
+        "muted small-text",
+        `${site.base_url}${site.api_path} · Token ${site.token_set ? "已配置" : "未配置"}`
+      )
+    );
+    const remove = makeEl("button", "ghost danger-text small", "删除");
+    remove.type = "button";
+    remove.addEventListener("click", () =>
+      void deleteTrafficSite(site, remove)
+    );
+    row.append(info, remove);
+    sites.append(row);
+  }
+
+  const siteSelect = $("traffic-service-site");
+  const previous = siteSelect.value;
+  siteSelect.replaceChildren();
+  if (!state.trafficSites.length) {
+    siteSelect.append(new Option("请先添加上游网站", ""));
+    siteSelect.disabled = true;
+  } else {
+    siteSelect.disabled = false;
+    for (const site of state.trafficSites) {
+      siteSelect.append(new Option(site.name, String(site.id)));
+    }
+    if (
+      previous &&
+      state.trafficSites.some((site) => String(site.id) === previous)
+    ) {
+      siteSelect.value = previous;
+    }
+  }
+
+  const services = $("traffic-services-list");
+  services.replaceChildren();
+  if (!state.trafficServices.length) {
+    services.append(makeEl("p", "muted small-text", "还没有下单服务。"));
+  }
+  for (const service of state.trafficServices) {
+    const row = makeEl("div", "traffic-config-row");
+    const info = makeEl("div", "traffic-config-info");
+    info.append(makeEl("strong", null, service.title));
+    info.append(
+      makeEl(
+        "span",
+        "muted small-text",
+        `${service.site_name} · 服务 ID ${service.service_id} · 最少 ${service.min_quantity}`
+      )
+    );
+    const remove = makeEl("button", "ghost danger-text small", "删除");
+    remove.type = "button";
+    remove.addEventListener("click", () =>
+      void deleteTrafficService(service, remove)
+    );
+    row.append(info, remove);
+    services.append(row);
+  }
+}
+
+function renderTraffic() {
+  renderTrafficServiceOptions();
+  renderTrafficOrders();
+  renderTrafficConfig();
+}
+
+async function loadTraffic(force = false) {
+  if (state.trafficLoaded && !force) return;
+  const button = $("traffic-refresh");
+  setBusyButton(button, true, "加载中…");
+  const note = $("traffic-note");
+  note.hidden = true;
+  try {
+    const data = await api("/api/traffic");
+    state.trafficSites = data.sites || [];
+    state.trafficServices = data.services || [];
+    state.trafficOrders = data.orders || [];
+    state.trafficLoaded = true;
+    renderTraffic();
+  } catch (error) {
+    state.trafficSites = [];
+    state.trafficServices = [];
+    state.trafficOrders = [];
+    state.trafficLoaded = false;
+    renderTraffic();
+    note.hidden = false;
+    note.textContent = error.message;
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function submitTrafficOrder(event) {
+  event.preventDefault();
+  const serviceRowId = Number($("traffic-service").value || 0);
+  const link = $("traffic-link").value.trim();
+  const quantity = Number($("traffic-quantity").value || 0);
+  const kind = $("traffic-kind").value;
+  if (!serviceRowId || !link || quantity < 1) {
+    toast("请选择服务并填写目标链接和数量", "error");
+    return;
+  }
+  const form = $("traffic-order-form");
+  const button = form.querySelector("button[type=submit]");
+  setBusyButton(button, true, kind === "once" ? "下单中…" : "创建中…");
+  $("traffic-order-result").hidden = true;
+  try {
+    const order = await api("/api/traffic/orders", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        service_row_id: serviceRowId,
+        target_link: link,
+        quantity,
+        kind,
+        days: kind === "recurring" ? Number($("traffic-days").value || 1) : 1,
+        daily_time: $("traffic-time").value || "10:00",
+      }),
+    });
+    if (order.status === "failed") {
+      showResult(
+        $("traffic-order-result"),
+        `下单失败：${order.last_error || "上游网站返回错误"}`,
+        true
+      );
+    } else {
+      toast(
+        order.kind === "recurring"
+          ? "周期下单任务已创建"
+          : "下单成功"
+      );
+      $("traffic-order-result").hidden = true;
+    }
+    state.trafficLoaded = false;
+    await loadTraffic(true);
+  } catch (error) {
+    showResult($("traffic-order-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function cancelTrafficOrder(order, button) {
+  if (!window.confirm("取消这个周期下单任务？已下单的订单不会被撤销。")) {
+    return;
+  }
+  setBusyButton(button, true, "取消中…");
+  try {
+    await api(`/api/traffic/orders/${encodeURIComponent(order.id)}`, {
+      method: "DELETE",
+    });
+    toast("周期任务已取消");
+    state.trafficLoaded = false;
+    await loadTraffic(true);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function submitTrafficSite(event) {
+  event.preventDefault();
+  const form = $("traffic-site-form");
+  const button = form.querySelector("button[type=submit]");
+  setBusyButton(button, true, "添加中…");
+  $("traffic-site-result").hidden = true;
+  try {
+    await api("/api/traffic/sites", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        name: $("traffic-site-name").value.trim(),
+        base_url: $("traffic-site-url").value.trim(),
+        token: $("traffic-site-token").value.trim(),
+        api_path: $("traffic-site-path").value.trim() || "/api/v2",
+      }),
+    });
+    form.reset();
+    $("traffic-site-path").value = "/api/v2";
+    toast("上游网站已添加");
+    state.trafficLoaded = false;
+    await loadTraffic(true);
+  } catch (error) {
+    showResult($("traffic-site-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function deleteTrafficSite(site, button) {
+  if (
+    !window.confirm(
+      `删除上游网站「${site.name}」？其下服务和未执行的周期任务会一并取消。`
+    )
+  ) {
+    return;
+  }
+  setBusyButton(button, true, "删除中…");
+  try {
+    await api(`/api/traffic/sites/${encodeURIComponent(site.id)}`, {
+      method: "DELETE",
+    });
+    toast("上游网站已删除");
+    state.trafficLoaded = false;
+    await loadTraffic(true);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function submitTrafficService(event) {
+  event.preventDefault();
+  const form = $("traffic-service-form");
+  const button = form.querySelector("button[type=submit]");
+  setBusyButton(button, true, "添加中…");
+  $("traffic-service-result").hidden = true;
+  try {
+    await api("/api/traffic/services", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        site_id: Number($("traffic-service-site").value || 0),
+        title: $("traffic-service-title").value.trim(),
+        service_id: $("traffic-service-id").value.trim(),
+        min_quantity: Number($("traffic-service-min").value || 1),
+      }),
+    });
+    form.reset();
+    $("traffic-service-min").value = "1";
+    toast("下单服务已添加");
+    state.trafficLoaded = false;
+    await loadTraffic(true);
+  } catch (error) {
+    showResult($("traffic-service-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function deleteTrafficService(service, button) {
+  if (
+    !window.confirm(
+      `删除服务「${service.title}」？未执行的周期任务会取消。`
+    )
+  ) {
+    return;
+  }
+  setBusyButton(button, true, "删除中…");
+  try {
+    await api(`/api/traffic/services/${encodeURIComponent(service.id)}`, {
+      method: "DELETE",
+    });
+    toast("下单服务已删除");
+    state.trafficLoaded = false;
+    await loadTraffic(true);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+// ---- create Telegram Ads campaign ---------------------------------------
+
+function releaseAdsCreatePhoto() {
+  if (
+    state.adsCreatePhotoObjectUrl &&
+    state.adsCreatePhotoObjectUrl.startsWith("blob:")
+  ) {
+    URL.revokeObjectURL(state.adsCreatePhotoObjectUrl);
+  }
+  state.adsCreatePhotoObjectUrl = null;
+  state.adsCreatePhotoFile = null;
+  const input = $("ads-create-photo");
+  if (input) input.value = "";
+}
+
+function setAdsCreatePhotoPreview(src) {
+  const image = $("ads-create-photo-preview");
+  const placeholder = $("ads-create-photo-placeholder");
+  if (!image || !placeholder) return;
+  if (src) {
+    image.src = src;
+    image.hidden = false;
+    placeholder.hidden = true;
+  } else {
+    image.removeAttribute("src");
+    image.hidden = true;
+    placeholder.hidden = false;
+  }
+}
+
+function selectedAdsCreateAccount() {
+  const accountId = $("ads-create-account").value;
+  const accounts = (state.adsOverview && state.adsOverview.accounts) || [];
+  return accounts.find((account) => account.account_id === accountId) || null;
+}
+
+function updateAdsCreateCurrency() {
+  const account = selectedAdsCreateAccount();
+  const currency = (account && account.currency) || "账号币种";
+  $("ads-create-currency").textContent = currency;
+  $("ads-create-budget-currency").textContent = currency;
+}
+
+function updateAdsCreateTextCount() {
+  const value = $("ads-create-text").value || "";
+  $("ads-create-text-count").textContent = `${value.length} / 160`;
+}
+
+function adsChannelPhotoSrc(channel) {
+  if (!channel || !channel.photo_url) return "";
+  if (channel.photo_url.startsWith("data:")) return channel.photo_url;
+  return `/api/ads/channel_photo?url=${encodeURIComponent(channel.photo_url)}`;
+}
+
+function adsChannelAvatar(channel, fallbackText) {
+  const avatar = makeEl("span", "ads-channel-avatar");
+  const fallback = makeEl("span", null, fallbackText || "TG");
+  avatar.append(fallback);
+  const src = adsChannelPhotoSrc(channel);
+  if (src) {
+    const image = makeEl("img");
+    image.alt = "";
+    image.hidden = true;
+    image.onload = () => {
+      image.hidden = false;
+      fallback.hidden = true;
+    };
+    image.onerror = () => {
+      image.remove();
+      fallback.hidden = false;
+    };
+    image.src = src;
+    avatar.append(image);
+  }
+  return avatar;
+}
+
+function adsChannelChip(channel) {
+  const chip = makeEl("div", "ads-channel-chip");
+  const fallback = channel.title || channel.channel || "TG";
+  const copy = makeEl("span", "ads-channel-copy");
+  copy.append(makeEl("strong", null, channel.title || channel.channel || "频道"));
+  if (channel.username) {
+    copy.append(makeEl("span", null, `@${channel.username}`));
+  } else if (channel.channel) {
+    copy.append(makeEl("span", null, channel.channel));
+  }
+  chip.append(adsChannelAvatar(channel, fallback.slice(0, 1)), copy);
+  return chip;
+}
+
+function adsChannelErrorChip(error) {
+  const chip = makeEl("div", "ads-channel-chip error");
+  const copy = makeEl("span", "ads-channel-copy");
+  copy.append(makeEl("strong", null, error.channel || "频道"));
+  copy.append(makeEl("span", null, error.message || "无法解析"));
+  chip.append(adsChannelAvatar(null, "!"), copy);
+  return chip;
+}
+
+function isTelegramChannelLink(value) {
+  return (
+    Boolean(value) &&
+    (/^@[A-Za-z][A-Za-z0-9_]*$/.test(value) ||
+      /^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)\//i.test(
+        value
+      ))
+  );
+}
+
+function promoteHandleFromUrl(value) {
+  const match = String(value || "").match(
+    /(?:^@|(?:t\.me|telegram\.me|telegram\.dog)\/)([A-Za-z][A-Za-z0-9_]*)/i
+  );
+  return match ? `@${match[1]}` : "";
+}
+
+function isBotPromoteUrl(value) {
+  const handle = promoteHandleFromUrl(value);
+  return Boolean(handle && handle.toLowerCase().endsWith("bot"));
+}
+
+function renderAdsCreateChannels() {
+  const promoteBox = $("ads-create-promote-channel");
+  const promoteUrl = $("ads-create-url").value.trim();
+  promoteBox.replaceChildren();
+  promoteBox.hidden = true;
+  promoteBox.classList.remove("error");
+
+  if (promoteUrl && state.adsCreateChannelsLoading) {
+    promoteBox.hidden = false;
+    promoteBox.textContent = "正在解析推广链接…";
+  } else if (state.adsCreatePromoteError) {
+    promoteBox.hidden = false;
+    promoteBox.classList.add("error");
+    promoteBox.textContent = state.adsCreatePromoteError.message;
+  } else if (state.adsCreatePromoteChannel) {
+    promoteBox.hidden = false;
+    promoteBox.append(adsChannelChip(state.adsCreatePromoteChannel));
+  } else if (promoteUrl && !isTelegramChannelLink(promoteUrl)) {
+    promoteBox.hidden = false;
+    promoteBox.textContent = "非 t.me 频道链接不解析头像；广告仍可使用网站链接。";
+  }
+
+  const status = $("ads-create-channels-status");
+  const list = $("ads-create-channels-list");
+  const channelsValue = $("ads-create-channels").value.trim();
+  status.replaceChildren();
+  status.classList.remove("error");
+  list.replaceChildren();
+  status.hidden = true;
+  list.hidden = true;
+  if (!channelsValue) return;
+
+  if (state.adsCreateChannelsLoading) {
+    status.hidden = false;
+    status.textContent = "正在解析目标频道…";
+    return;
+  }
+  if (state.adsCreateTargetErrors.length) {
+    status.hidden = false;
+    status.classList.add("error");
+    status.textContent = `有 ${state.adsCreateTargetErrors.length} 个目标频道无法解析：`;
+  } else if (state.adsCreateTargetChannels.length) {
+    status.hidden = false;
+    status.textContent = `已解析 ${state.adsCreateTargetChannels.length} 个目标频道：`;
+  }
+  if (
+    state.adsCreateTargetChannels.length ||
+    state.adsCreateTargetErrors.length
+  ) {
+    list.hidden = false;
+    for (const channel of state.adsCreateTargetChannels) {
+      list.append(adsChannelChip(channel));
+    }
+    for (const error of state.adsCreateTargetErrors) {
+      list.append(adsChannelErrorChip(error));
+    }
+  }
+}
+
+function updateAdsCreatePreview() {
+  updateAdsCreateTextCount();
+  const text = $("ads-create-text").value.trim();
+  const url = $("ads-create-url").value.trim();
+  // The preview mirrors the promoted channel/bot, so it only depends on the
+  // ad text and promotion URL.  Target-channel eligibility is separate.
+  const ready = Boolean(text && url);
+  const card = $("ads-create-preview-card");
+  card.hidden = !ready;
+  if (!ready) return;
+
+  const hasPhoto = Boolean(state.adsCreatePhotoObjectUrl);
+  const image = $("ads-create-preview-image");
+  if (hasPhoto) {
+    image.src = state.adsCreatePhotoObjectUrl;
+    image.hidden = false;
+  } else {
+    image.removeAttribute("src");
+    image.hidden = true;
+  }
+
+  const avatar = $("ads-create-preview-avatar");
+  const avatarImage = $("ads-create-preview-avatar-image");
+  const avatarFallback = $("ads-create-preview-avatar-fallback");
+  const showUserpic =
+    !hasPhoto &&
+    $("ads-create-picture-toggle").checked &&
+    isTelegramChannelLink(url);
+  avatar.hidden = !showUserpic;
+  if (showUserpic) {
+    const channel = state.adsCreatePromoteChannel;
+    const src = adsChannelPhotoSrc(channel);
+    const title = (channel && channel.title) || "TG";
+    avatarFallback.textContent = title.slice(0, 1);
+    avatarImage.onload = () => {
+      avatarImage.hidden = false;
+      avatarFallback.hidden = true;
+    };
+    avatarImage.onerror = () => {
+      avatarImage.hidden = true;
+      avatarImage.removeAttribute("src");
+      avatarFallback.hidden = false;
+    };
+    if (src) {
+      avatarImage.src = src;
+      avatarImage.hidden = false;
+      avatarFallback.hidden = true;
+    } else {
+      avatarImage.hidden = true;
+      avatarImage.removeAttribute("src");
+      avatarFallback.hidden = false;
+    }
+  } else {
+    avatarImage.hidden = true;
+    avatarImage.removeAttribute("src");
+  }
+
+  const promote = state.adsCreatePromoteChannel;
+  const handle = promoteHandleFromUrl(url);
+  const kind = promote
+    ? promote.kind || "channel"
+    : isBotPromoteUrl(url)
+      ? "bot"
+      : isTelegramChannelLink(url)
+        ? "channel"
+        : "site";
+  const title =
+    (promote && (promote.title || promote.channel)) ||
+    handle ||
+    "推广频道";
+  $("ads-create-preview-chat").classList.toggle("is-bot", kind === "bot");
+  $("ads-create-preview-title").textContent = title;
+  $("ads-create-preview-text").textContent = text;
+  const cta = $("ads-create-preview-url");
+  cta.textContent =
+    kind === "bot"
+      ? "VIEW BOT"
+      : kind === "site"
+        ? "VIEW SITE"
+        : "VIEW CHANNEL";
+  cta.hidden = false;
+}
+
+function resetAdsCreateChannels() {
+  if (state.adsCreateChannelResolveTimer) {
+    window.clearTimeout(state.adsCreateChannelResolveTimer);
+    state.adsCreateChannelResolveTimer = null;
+  }
+  state.adsCreateChannelResolveSeq += 1;
+  state.adsCreatePromoteChannel = null;
+  state.adsCreatePromoteError = null;
+  state.adsCreateTargetChannels = [];
+  state.adsCreateTargetErrors = [];
+  state.adsCreateChannelsLoading = false;
+  renderAdsCreateChannels();
+  updateAdsCreatePreview();
+}
+
+function scheduleAdsCreateChannelResolve() {
+  if (state.adsCreateChannelResolveTimer) {
+    window.clearTimeout(state.adsCreateChannelResolveTimer);
+  }
+  state.adsCreateChannelResolveSeq += 1;
+  const promoteUrl = $("ads-create-url").value.trim();
+  const channels = $("ads-create-channels").value.trim();
+  if (!promoteUrl && !channels) {
+    resetAdsCreateChannels();
+    return;
+  }
+  state.adsCreatePromoteChannel = null;
+  state.adsCreatePromoteError = null;
+  state.adsCreateTargetChannels = [];
+  state.adsCreateTargetErrors = [];
+  state.adsCreateChannelsLoading = true;
+  renderAdsCreateChannels();
+  updateAdsCreatePreview();
+  state.adsCreateChannelResolveTimer = window.setTimeout(
+    () => void resolveAdsCreateChannels(),
+    550
+  );
+}
+
+async function resolveAdsCreateChannels() {
+  state.adsCreateChannelResolveTimer = null;
+  const account = selectedAdsCreateAccount();
+  const promoteUrl = $("ads-create-url").value.trim();
+  const channels = $("ads-create-channels").value.trim();
+  const seq = state.adsCreateChannelResolveSeq;
+  if (!promoteUrl && !channels) {
+    resetAdsCreateChannels();
+    return;
+  }
+  if (!account) {
+    state.adsCreateChannelsLoading = false;
+    renderAdsCreateChannels();
+    updateAdsCreatePreview();
+    return;
+  }
+  state.adsCreateChannelsLoading = true;
+  renderAdsCreateChannels();
+  updateAdsCreatePreview();
+  try {
+    const data = await api("/api/ads/channels/resolve", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        account_id: account.account_id,
+        promote_url: promoteUrl,
+        channels,
+      }),
+    });
+    if (seq !== state.adsCreateChannelResolveSeq) return;
+    state.adsCreatePromoteChannel = data.promote || null;
+    state.adsCreatePromoteError = data.promote_error || null;
+    state.adsCreateTargetChannels = data.targets || [];
+    state.adsCreateTargetErrors = data.target_errors || [];
+  } catch (error) {
+    if (seq !== state.adsCreateChannelResolveSeq) return;
+    state.adsCreatePromoteChannel = null;
+    state.adsCreatePromoteError = null;
+    state.adsCreateTargetChannels = [];
+    const body = { channel: channels || promoteUrl, code: error.code, message: error.message };
+    state.adsCreateTargetErrors = channels ? [body] : [];
+    state.adsCreatePromoteError = channels ? null : body;
+  } finally {
+    if (seq === state.adsCreateChannelResolveSeq) {
+      state.adsCreateChannelsLoading = false;
+      renderAdsCreateChannels();
+      updateAdsCreatePreview();
+    }
+  }
+}
+
+function renderAdsCreateAccounts(accounts) {
+  const select = $("ads-create-account");
+  select.replaceChildren();
+  for (const account of accounts) {
+    const option = makeEl(
+      "option",
+      null,
+      `${account.title} · ${account.currency || "—"} · ${account.account_id.slice(-6)}`
+    );
+    option.value = account.account_id;
+    select.append(option);
+  }
+}
+
+async function openAdsCreateDialog() {
+  if (!state.adsOverview) {
+    await loadAds();
+  }
+  const accounts = (state.adsOverview && state.adsOverview.accounts) || [];
+  if (!accounts.length) {
+    toast("请先添加有效的 Ads API token，或先刷新投流账号", "error");
+    return;
+  }
+  releaseAdsCreatePhoto();
+  $("ads-create-form").reset();
+  renderAdsCreateAccounts(accounts);
+  $("ads-create-result").hidden = true;
+  $("ads-create-photo").disabled = false;
+  setAdsCreatePhotoPreview(null);
+  resetAdsCreateChannels();
+  updateAdsCreateCurrency();
+  updateAdsCreatePreview();
+  $("ads-create-panel").hidden = false;
+  $("ads-table-wrap").hidden = true;
+  $("ads-create-open").hidden = true;
+  $("ads-create-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function closeAdsCreateDialog() {
+  if (state.adsCreateChannelResolveTimer) {
+    window.clearTimeout(state.adsCreateChannelResolveTimer);
+    state.adsCreateChannelResolveTimer = null;
+  }
+  state.adsCreateChannelResolveSeq += 1;
+  state.adsCreateChannelsLoading = false;
+  releaseAdsCreatePhoto();
+  $("ads-create-panel").hidden = true;
+  $("ads-table-wrap").hidden = false;
+  $("ads-create-open").hidden = false;
+}
+
+async function handleAdsCreatePhoto() {
+  const input = $("ads-create-photo");
+  const file = input.files[0];
+  releaseAdsCreatePhoto();
+  if (!file) {
+    setAdsCreatePhotoPreview(null);
+    updateAdsCreatePreview();
+    return;
+  }
+  if (!file.type.startsWith("image/")) {
+    toast("请选择图片文件", "error");
+    input.value = "";
+    updateAdsCreatePreview();
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    toast("广告原图不能超过 10 MB", "error");
+    input.value = "";
+    updateAdsCreatePreview();
+    return;
+  }
+  const submit = $("ads-create-submit");
+  input.disabled = true;
+  submit.disabled = true;
+  try {
+    const cropped = await cropDescriptionPicture(file);
+    state.adsCreatePhotoFile = cropped;
+    state.adsCreatePhotoObjectUrl = URL.createObjectURL(cropped);
+    setAdsCreatePhotoPreview(state.adsCreatePhotoObjectUrl);
+    updateAdsCreatePreview();
+  } catch (error) {
+    toast(error.message, "error");
+    input.value = "";
+    setAdsCreatePhotoPreview(null);
+    updateAdsCreatePreview();
+  } finally {
+    input.disabled = false;
+    submit.disabled = false;
+  }
+}
+
+async function submitAdsCreate(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const account = selectedAdsCreateAccount();
+  if (!account) {
+    toast("请选择广告账号", "error");
+    return;
+  }
+  const title = $("ads-create-title").value.trim();
+  const text = $("ads-create-text").value.trim();
+  const url = $("ads-create-url").value.trim();
+  const channels = $("ads-create-channels").value.trim();
+  const cpm = Number($("ads-create-cpm").value);
+  const budget = Number($("ads-create-budget").value);
+  const isPaused = $("ads-create-status").value === "on_hold";
+  const submitForReview = !isPaused;
+  const showUserpic =
+    $("ads-create-picture-toggle").checked &&
+    !state.adsCreatePhotoFile &&
+    isTelegramChannelLink(url);
+  if (!title || !text || !url || !channels) {
+    toast("请填写标题、文案、推广链接和目标频道", "error");
+    return;
+  }
+  if (new TextEncoder().encode(title).length > 128) {
+    toast("广告标题不能超过 128 字节（约 42 个汉字）", "error");
+    return;
+  }
+  if (text.length > 160) {
+    toast("广告文案不能超过 160 个字符", "error");
+    return;
+  }
+  if (!Number.isFinite(cpm) || cpm <= 0) {
+    toast("CPM 必须大于 0", "error");
+    return;
+  }
+  if (!Number.isFinite(budget) || budget < 0) {
+    toast("初始预算不能为负数", "error");
+    return;
+  }
+  if (!isPaused && submitForReview && budget <= 0) {
+    toast("要提交审核并开始投放，初始预算必须大于 0", "error");
+    return;
+  }
+  if (state.adsCreateChannelsLoading) {
+    toast("正在解析目标频道，请稍候", "error");
+    return;
+  }
+  if (state.adsCreateTargetErrors.length) {
+    toast(state.adsCreateTargetErrors[0].message, "error");
+    return;
+  }
+  if (!state.adsCreateTargetChannels.length) {
+    toast("请填写并等待目标频道解析完成", "error");
+    return;
+  }
+  const actionText = isPaused
+    ? "创建 On Hold 广告（不提交审核）"
+    : submitForReview
+      ? "创建广告、划拨初始预算并提交 Telegram 审核"
+      : "创建广告（不自动提交审核）";
+  if (
+    !window.confirm(
+      `${actionText}？\n账号：${account.title}\n预算：${budget} ${account.currency || ""}\nCPM：${cpm}\n${
+        state.adsCreatePhotoFile
+          ? "图片：自定义 640×360 图片"
+          : showUserpic
+            ? "图片：推广频道/机器人头像"
+            : "图片：不显示"
+      }\n目标频道：${state.adsCreateTargetChannels.length} 个`
+    )
+  ) {
+    return;
+  }
+  const payload = new FormData();
+  payload.append("title", title);
+  payload.append("text", text);
+  payload.append("promote_url", url);
+  payload.append("channels", channels);
+  payload.append("cpm", String(cpm));
+  payload.append("initial_budget", String(budget));
+  payload.append("is_paused", isPaused ? "true" : "false");
+  payload.append("submit_for_review", submitForReview ? "true" : "false");
+  payload.append("show_userpic", showUserpic ? "true" : "false");
+  const frequency = $("ads-create-frequency").value;
+  if (frequency) payload.append("impression_frequency", frequency);
+  if (state.adsCreatePhotoFile) {
+    payload.append("photo", state.adsCreatePhotoFile);
+  }
+  withBusy(form, true);
+  try {
+    const ad = await api(
+      `/api/ads/accounts/${encodeURIComponent(account.account_id)}/ads`,
+      { method: "POST", body: payload }
+    );
+    closeAdsCreateDialog();
+    toast(`投流已创建：${ad.status_label || ad.status || "已创建"}`);
+    await loadAds(true);
+  } catch (error) {
+    showResult($("ads-create-result"), error.message, true);
+  } finally {
+    withBusy(form, false);
+  }
+}
+
+
+// ---- AI image generation -------------------------------------------------
+
+const AI_TARGETS = {
+  bot_avatar: {
+    label: "机器人头像",
+    size: "512x512",
+    width: 512,
+    height: 512,
+    aspect: "1:1",
+    note: "圆形显示",
+  },
+  channel_avatar: {
+    label: "频道头像",
+    size: "512x512",
+    width: 512,
+    height: 512,
+    aspect: "1:1",
+    note: "圆形显示",
+  },
+  bot_landing: {
+    label: "机器人落地页图",
+    size: "640x360",
+    width: 640,
+    height: 360,
+    aspect: "16:9",
+    note: "16:9",
+  },
+  ad_photo: {
+    label: "推广图",
+    size: "640x360",
+    width: 640,
+    height: 360,
+    aspect: "16:9",
+    note: "16:9",
+  },
+};
+
+const AI_STYLES = {
+  avatar: [
+    ["logo", "极简徽标"],
+    ["letter", "文字徽章"],
+    ["3d", "3D 图标"],
+    ["mascot", "卡通 IP"],
+    ["geometric", "几何抽象"],
+    ["guochao", "国潮印章"],
+    ["neon", "霓虹符号"],
+  ],
+  banner: [
+    ["tech", "科技未来"],
+    ["minimal", "简约高级"],
+    ["3d", "3D 质感"],
+    ["neon", "霓虹赛博"],
+    ["guochao", "国潮东方"],
+    ["photo", "写实摄影"],
+    ["illustration", "手绘插画"],
+  ],
+};
+
+const AI_LAYOUTS = {
+  avatar: [
+    ["center", "居中徽标"],
+    ["ring", "文字环绕"],
+    ["stacked", "图形在上"],
+    ["monogram", "单字徽章"],
+  ],
+  banner: [
+    ["center", "居中聚焦"],
+    ["left", "左文右图"],
+    ["top", "上文下图"],
+    ["diagonal", "对角动势"],
+  ],
+};
+
+function aiMode(target) {
+  return AI_TARGETS[target]?.aspect === "1:1" ? "avatar" : "banner";
+}
+
+function renderAiChoices(target, style, layout, showText = true) {
+  const mode = aiMode(target);
+  const allowText = mode !== "avatar" || showText;
+  const styleOptions = AI_STYLES[mode].filter(
+    ([value]) => allowText || value !== "letter"
+  );
+  const layoutOptions = AI_LAYOUTS[mode].filter(
+    ([value]) => allowText || !["ring", "monogram"].includes(value)
+  );
+  for (const [containerId, name, options, selected] of [
+    ["ai-image-style-options", "ai-style", styleOptions, style],
+    ["ai-image-layout-options", "ai-layout", layoutOptions, layout],
+  ]) {
+    const container = $(containerId);
+    const chosen = options.some(([value]) => value === selected)
+      ? selected
+      : options[0][0];
+    container.replaceChildren();
+    for (const [value, label] of options) {
+      const item = makeEl("label", "ai-chip");
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = name;
+      input.value = value;
+      input.checked = value === chosen;
+      item.append(input, makeEl("span", null, label));
+      container.append(item);
+    }
+  }
+}
+
+function aiDefaultTitle(target) {
+  let value = "";
+  if (target === "bot_avatar" || target === "bot_landing") {
+    const bot = state.currentBot;
+    value = (bot && (bot.name || bot.username)) || "";
+  } else if (target === "channel_avatar") {
+    const channel = state.currentChannel;
+    value = (channel && (channel.title || channel.username)) || "";
+  } else {
+    const promote = state.adsCreatePromoteChannel;
+    value =
+      (promote && (promote.title || promote.channel)) ||
+      promoteHandleFromUrl(
+        $("ads-create-url") ? $("ads-create-url").value : ""
+      ).replace(/^@/, "") ||
+      "";
+  }
+  return String(value).slice(0, 30);
+}
+
+async function loadAiConfig() {
+  try {
+    state.aiConfig = await api("/api/ai/config");
+    $("ai-config-result").hidden = true;
+    renderAiConfig();
+    if ($("ai-image-dialog").open) {
+      renderAiProviderOptions();
+      updateAiConfigHint();
+    }
+  } catch (error) {
+    showResult($("ai-config-result"), error.message, true);
+    if ($("ai-image-dialog").open && !state.aiConfig) {
+      $("ai-image-status").textContent = "AI 服务不可用，请检查服务日志或 SQLite 数据库。";
+    }
+  }
+}
+
+function aiProviderItems() {
+  const config = state.aiConfig;
+  return Object.values(config?.providers || {});
+}
+
+function aiProviderItem(provider) {
+  return (state.aiConfig?.providers || {})[provider] || null;
+}
+
+function renderAiConfig() {
+  const config = state.aiConfig;
+  if (!config) return;
+  const items = aiProviderItems();
+  const providerSelect = $("ai-config-provider");
+  const previous =
+    state.aiConfigProvider || providerSelect.value || config.default_provider;
+  providerSelect.replaceChildren();
+  for (const item of items) {
+    const option = makeEl(
+      "option",
+      null,
+      `${item.label}${item.configured ? "" : "（未配置）"}`
+    );
+    option.value = item.provider;
+    providerSelect.append(option);
+  }
+  const chosen = items.some((item) => item.provider === previous)
+    ? previous
+    : config.default_provider || items[0]?.provider || "";
+  providerSelect.value = chosen;
+  state.aiConfigProvider = chosen;
+
+  const statusList = $("ai-config-status-list");
+  statusList.replaceChildren();
+  for (const item of items) {
+    const badge = makeEl(
+      "span",
+      `badge ${item.configured ? "ok" : "warn"}`,
+      `${item.label} · ${item.configured ? "已配置" : "未配置"}`
+    );
+    statusList.append(badge);
+  }
+  updateAiConfigProviderView();
+  accountTypeMeta();
+  if ($("ai-image-dialog").open) renderAiProviderOptions();
+}
+
+function updateAiConfigProviderView() {
+  const provider = $("ai-config-provider").value;
+  const item = aiProviderItem(provider);
+  if (!item) return;
+  state.aiConfigProvider = provider;
+  const badge = $("ai-config-badge");
+  badge.textContent = item.configured ? "已配置" : "未配置";
+  badge.classList.toggle("ok", Boolean(item.configured));
+  badge.classList.toggle("warn", !item.configured);
+  $("ai-config-token-label").textContent = `${item.label} API Token`;
+  $("ai-config-token").placeholder = `粘贴 ${item.label} 的 API Token`;
+  const model = item.model || "—";
+  const source = $("ai-config-source");
+  if (item.source === "database") {
+    source.textContent = `Token 来源：本机保存 · 模型 ${model}`;
+  } else if (item.source === "environment") {
+    source.textContent = `Token 来源：环境变量 · 模型 ${model}`;
+  } else {
+    source.textContent = `尚未配置 Token · 模型 ${model}`;
+  }
+  const link = $("ai-config-token-link");
+  if (item.token_url) link.href = item.token_url;
+  const activationLink = $("ai-config-activation-link");
+  const activationNote = $("ai-config-note");
+  const activationUrl = item.activation_url || "";
+  activationLink.hidden = !activationUrl;
+  activationNote.hidden = !activationUrl;
+  if (activationUrl) activationLink.href = activationUrl;
+  $("ai-config-clear").disabled = item.source !== "database";
+}
+
+function renderAiProviderOptions() {
+  const select = $("ai-image-provider");
+  if (!select) return;
+  const items = aiProviderItems().filter((item) => item.configured);
+  const previous = state.aiProvider;
+  select.replaceChildren();
+  if (!items.length) {
+    const option = makeEl("option", null, "未配置生图服务");
+    option.value = "";
+    select.append(option);
+    select.disabled = true;
+    state.aiProvider = "";
+    updateAiTextControls();
+    return;
+  }
+  for (const item of items) {
+    const option = makeEl("option", null, item.label);
+    option.value = item.provider;
+    select.append(option);
+  }
+  const defaultProvider = state.aiConfig?.default_provider;
+  const chosen = items.some((item) => item.provider === previous)
+    ? previous
+    : items.some((item) => item.provider === defaultProvider)
+      ? defaultProvider
+      : items[0].provider;
+  select.value = chosen;
+  select.disabled = items.length <= 1 || state.aiGenerating;
+  state.aiProvider = chosen;
+  updateAiTextControls();
+}
+
+async function submitAiConfig(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const provider = $("ai-config-provider").value;
+  const item = aiProviderItem(provider);
+  const token = $("ai-config-token").value.trim();
+  if (!item) {
+    toast("请选择生图服务", "error");
+    return;
+  }
+  if (!token) {
+    toast(`请输入 ${item.label} 的 API Token`, "error");
+    return;
+  }
+  const button = $("ai-config-form").querySelector('button[type="submit"]');
+  setBusyButton(button, true, "保存中…");
+  try {
+    state.aiConfig = await api("/api/ai/config", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ provider, token }),
+    });
+    $("ai-config-token").value = "";
+    $("ai-config-result").hidden = true;
+    renderAiConfig();
+    if ($("ai-image-dialog").open) {
+      renderAiProviderOptions();
+      updateAiConfigHint();
+    }
+    toast(`${item.label} Token 已保存`);
+  } catch (error) {
+    showResult($("ai-config-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+async function clearAiConfig() {
+  const provider = $("ai-config-provider").value;
+  const item = aiProviderItem(provider);
+  if (!item || item.source !== "database") return;
+  if (!window.confirm(`清除本机保存的 ${item.label} Token？`)) return;
+  const button = $("ai-config-clear");
+  setBusyButton(button, true, "清除中…");
+  try {
+    state.aiConfig = await api(
+      `/api/ai/config?provider=${encodeURIComponent(provider)}`,
+      { method: "DELETE" }
+    );
+    $("ai-config-result").hidden = true;
+    renderAiConfig();
+    if ($("ai-image-dialog").open) {
+      renderAiProviderOptions();
+      updateAiConfigHint();
+    }
+    toast(`已清除 ${item.label} Token`);
+  } catch (error) {
+    showResult($("ai-config-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+    const current = aiProviderItem($("ai-config-provider").value);
+    if (current) button.disabled = current.source !== "database";
+  }
+}
+
+function setAiImagePreview(src) {
+  const image = $("ai-image-preview");
+  const placeholder = $("ai-image-placeholder");
+  image.onload = () => {
+    image.hidden = false;
+    placeholder.hidden = true;
+  };
+  image.onerror = () => {
+    image.hidden = true;
+    image.removeAttribute("src");
+    placeholder.hidden = false;
+  };
+  if (src) {
+    image.src = src;
+    image.hidden = false;
+    placeholder.hidden = true;
+  } else {
+    image.removeAttribute("src");
+    image.hidden = true;
+    placeholder.hidden = false;
+  }
+}
+
+function aiSelectedColor() {
+  const custom = document.querySelector(
+    'input[name="ai-color"][value="custom"]'
+  );
+  if (custom && custom.checked) return $("ai-image-custom-color").value;
+  const checked = document.querySelector('input[name="ai-color"]:checked');
+  return checked ? checked.value : "auto";
+}
+
+function updateAiConfigHint() {
+  if (state.aiGenerating || state.aiGeneration) return;
+  const status = $("ai-image-status");
+  if (!state.aiConfig) {
+    status.textContent = "正在检查 AI 配置…";
+    return;
+  }
+  const provider = $("ai-image-provider").value;
+  const item = aiProviderItem(provider);
+  if (!item || !item.configured) {
+    status.textContent =
+      "尚未选择可用的生图服务，请到 账号管理 → AI 生图 保存 Token。";
+  } else {
+    status.textContent = "";
+  }
+}
+
+function updateAiTextControls() {
+  const isAvatar = aiMode(state.aiTarget) === "avatar";
+  const showText = $("ai-image-show-text").checked;
+  const provider = $("ai-image-provider")?.value || state.aiProvider;
+  const isSeedream = provider === "seedream";
+  $("ai-image-show-text-label").textContent = isAvatar
+    ? "在头像中显示品牌文字"
+    : "在图片中显示大标题和小标题";
+  $("ai-image-title-label").textContent = isAvatar
+    ? "品牌文字"
+    : "大标题";
+  $("ai-image-title-field").hidden = !showText;
+  $("ai-image-subtitle-field").hidden = !showText || isAvatar;
+  $("ai-image-title").required = showText;
+  $("ai-image-subtitle").required = false;
+  $("ai-image-title-grid").classList.toggle(
+    "is-single",
+    !showText || isAvatar
+  );
+  if (!showText) {
+    $("ai-image-text-note").textContent = isAvatar
+      ? "默认生成纯图形 Logo，不显示文字。请在“画面内容”里描述图形元素，例如茶壶、叶子、圆形徽章。"
+      : "生成无文字主视觉，标题不在图片中显示。可在“画面内容”里描述主体和场景。";
+  } else if (isSeedream) {
+    $("ai-image-text-note").textContent =
+      "Seedream 会直接在图片中绘制标题文字；中文仍可能出错，可以多次生成或切换到 CogView 后用网页排版。";
+  } else {
+    $("ai-image-text-note").textContent =
+      "CogView 只生成无文字画面；标题由网页排版，中文笔画准确。请在“画面内容”里描述主体或图标元素。";
+  }
+  if (state.aiTarget) {
+    const selectedStyle = (
+      document.querySelector('input[name="ai-style"]:checked') || {}
+    ).value;
+    const selectedLayout = (
+      document.querySelector('input[name="ai-layout"]:checked') || {}
+    ).value;
+    renderAiChoices(
+      state.aiTarget,
+      selectedStyle || (isAvatar ? "logo" : "tech"),
+      selectedLayout || "center",
+      showText
+    );
+  }
+}
+
+function openAiImageDialog(target) {
+  const info = AI_TARGETS[target];
+  if (!info) return;
+  state.aiTarget = target;
+  state.aiVariation = 0;
+  state.aiGeneration = null;
+  state.aiGenerating = false;
+  state.aiRequestSeq += 1;
+  $("ai-image-form").reset();
+  const mode = aiMode(target);
+  const isAvatar = mode === "avatar";
+  $("ai-image-target").value = target;
+  $("ai-image-target-label").textContent =
+    `${info.label} · ${info.size.replace("x", "×")} · ${info.note}`;
+  $("ai-image-show-text").checked = !isAvatar;
+  $("ai-image-title").maxLength = isAvatar ? 12 : 30;
+  $("ai-image-title").placeholder = isAvatar
+    ? "例如：同城茶社（2–6 个字最佳）"
+    : "例如：同城喝茶交流";
+  $("ai-image-extra").placeholder = isAvatar
+    ? "例如：茶壶图标、茶叶、圆形徽章、极简线条、留白"
+    : "例如：城市夜景、茶文化、霓虹光效、人物剪影、留出左侧空间";
+  const title = aiDefaultTitle(target);
+  $("ai-image-title").value = isAvatar ? title.slice(0, 12) : title;
+  $("ai-image-size-hint").textContent = isAvatar
+    ? "最终输出 512×512 JPG，圆形显示；默认不显示文字。每次生成会消耗所选服务的额度。"
+    : "最终输出 640×360 JPG；生成后会自动缩放并居中裁剪。每次生成会消耗所选服务的额度。";
+  $("ai-image-style-legend").textContent = isAvatar ? "头像风格" : "图片风格";
+  $("ai-image-layout-legend").textContent = isAvatar ? "构图" : "布局";
+  state.aiProvider = state.aiConfig?.default_provider || "";
+  if (state.aiConfig) renderAiProviderOptions();
+  renderAiChoices(
+    target,
+    isAvatar ? "logo" : "tech",
+    "center",
+    !isAvatar
+  );
+  updateAiTextControls();
+  $("ai-image-frame").classList.toggle("is-banner", info.aspect !== "1:1");
+  $("ai-image-prompt-wrap").hidden = true;
+  $("ai-image-prompt").textContent = "";
+  $("ai-image-use").disabled = true;
+  $("ai-image-regenerate").disabled = true;
+  $("ai-image-result").hidden = true;
+  $("ai-image-status").textContent = "";
+  setAiImagePreview(null);
+  $("ai-image-dialog").showModal();
+  void loadAiConfig();
+}
+
+function closeAiImageDialog() {
+  state.aiRequestSeq += 1;
+  $("ai-image-dialog").close();
+}
+
+async function generateAiImage() {
+  const target = state.aiTarget;
+  const info = AI_TARGETS[target];
+  if (!info) return;
+  const isAvatar = aiMode(target) === "avatar";
+  const showText = $("ai-image-show-text").checked;
+  const title = $("ai-image-title").value.trim();
+  const provider = $("ai-image-provider").value;
+  const providerItem = aiProviderItem(provider);
+  if (showText && !title) {
+    toast(isAvatar ? "请填写品牌文字，或取消显示文字" : "请填写大标题，或取消文字排版", "error");
+    $("ai-image-title").focus();
+    return;
+  }
+  if (!providerItem || !providerItem.configured) {
+    showResult(
+      $("ai-image-result"),
+      "尚未选择可用的生图服务，请到 账号管理 → AI 生图 保存 Token。",
+      true
+    );
+    return;
+  }
+  const layout = (
+    document.querySelector('input[name="ai-layout"]:checked') || {}
+  ).value || "center";
+  const themeColor = aiSelectedColor();
+  const payload = {
+    provider,
+    target,
+    title: showText ? title : "",
+    subtitle:
+      showText && !isAvatar
+        ? $("ai-image-subtitle").value.trim()
+        : "",
+    theme_color: themeColor,
+    style: (
+      document.querySelector('input[name="ai-style"]:checked') || {}
+    ).value || (isAvatar ? "logo" : "tech"),
+    layout,
+    extra: $("ai-image-extra").value.trim(),
+    show_text: showText,
+    variation: state.aiVariation,
+  };
+  const generate = $("ai-image-generate");
+  const regenerate = $("ai-image-regenerate");
+  const use = $("ai-image-use");
+  const originalLabel = generate.textContent;
+  const seq = state.aiRequestSeq + 1;
+  state.aiRequestSeq = seq;
+  state.aiGenerating = true;
+  $("ai-image-provider").disabled = true;
+  generate.disabled = true;
+  generate.textContent = "生成中…";
+  regenerate.disabled = true;
+  use.disabled = true;
+  $("ai-image-result").hidden = true;
+  $("ai-image-status").textContent =
+    `正在调用 ${providerItem.label || provider}，约需 10–60 秒…`;
+  try {
+    const data = await api("/api/ai/generate", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    });
+    if (seq !== state.aiRequestSeq || state.aiTarget !== target) return;
+    let previewUrl = data.data_url;
+    try {
+      previewUrl = await composeAiImage(
+        data.data_url,
+        info,
+        {
+          textMode: data.text_mode,
+          title: showText ? title : "",
+          subtitle:
+            showText && !isAvatar
+              ? $("ai-image-subtitle").value.trim()
+              : "",
+          layout,
+          themeColor,
+          showText,
+          isAvatar,
+        }
+      );
+    } catch (error) {
+      toast("图片已生成，但排版预览失败，已使用原始图片", "warn");
+    }
+    if (seq !== state.aiRequestSeq || state.aiTarget !== target) return;
+    data.data_url = previewUrl;
+    data.media_type = "image/jpeg";
+    data.size = info.size;
+    state.aiGeneration = data;
+    setAiImagePreview(data.data_url);
+    $("ai-image-prompt").textContent = data.prompt || "";
+    $("ai-image-prompt-wrap").hidden = !data.prompt;
+    $("ai-image-status").textContent =
+      `已生成 · ${data.provider_label || providerItem.label} · ${String(data.size || "").replace("x", "×")}`;
+    use.disabled = false;
+    regenerate.disabled = false;
+    if (window.matchMedia("(max-width: 900px)").matches) {
+      const panel = $("ai-image-preview").closest(".ai-image-preview-panel");
+      if (panel) panel.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  } catch (error) {
+    if (seq !== state.aiRequestSeq) return;
+    showResult($("ai-image-result"), error.message, true);
+    $("ai-image-status").textContent =
+      error.code === "AI_NOT_CONFIGURED"
+        ? "请先配置智谱 Token。"
+        : "生成失败，可以调整选项后重试。";
+    if (state.aiGeneration) {
+      use.disabled = false;
+      regenerate.disabled = false;
+    }
+    if (error.code === "AI_NOT_CONFIGURED") void loadAiConfig();
+  } finally {
+    if (seq === state.aiRequestSeq) {
+      state.aiGenerating = false;
+      $("ai-image-provider").disabled =
+        aiProviderItems().filter((item) => item.configured).length <= 1;
+      generate.disabled = false;
+      generate.textContent = originalLabel;
+    }
+  }
+}
+
+function regenerateAiImage() {
+  if (!state.aiTarget) return;
+  state.aiVariation += 1;
+  void generateAiImage();
+}
+
+function canvasAccent(color) {
+  if (!/^#[0-9a-f]{6}$/i.test(color || "")) return "#ffffff";
+  const red = parseInt(color.slice(1, 3), 16);
+  const green = parseInt(color.slice(3, 5), 16);
+  const blue = parseInt(color.slice(5, 7), 16);
+  const luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
+  return luminance < 0.28 ? "#ffffff" : color;
+}
+
+function wrapCanvasText(context, text, maxWidth) {
+  const characters = Array.from(text);
+  const lines = [];
+  let line = "";
+  for (const character of characters) {
+    const candidate = line + character;
+    if (line && context.measureText(candidate).width > maxWidth) {
+      lines.push(line);
+      line = character;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function drawAiTextOverlay(context, width, height, options) {
+  const { title, subtitle: subtitleText, layout, themeColor, isAvatar } = options;
+  if (!title) return;
+  const accent = canvasAccent(themeColor);
+  const fontFamily =
+    '"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",sans-serif';
+
+  if (isAvatar) {
+    const gradient = context.createLinearGradient(0, height * 0.52, 0, height);
+    gradient.addColorStop(0, "rgba(0,0,0,0)");
+    gradient.addColorStop(1, "rgba(0,0,0,0.58)");
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, width, height);
+  } else if (layout === "left") {
+    const gradient = context.createLinearGradient(0, 0, width, 0);
+    gradient.addColorStop(0, "rgba(0,0,0,0.64)");
+    gradient.addColorStop(0.52, "rgba(0,0,0,0.34)");
+    gradient.addColorStop(0.78, "rgba(0,0,0,0)");
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, width, height);
+  } else if (layout === "top") {
+    const gradient = context.createLinearGradient(0, 0, 0, height * 0.72);
+    gradient.addColorStop(0, "rgba(0,0,0,0.66)");
+    gradient.addColorStop(1, "rgba(0,0,0,0)");
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, width, height);
+  } else if (layout === "diagonal") {
+    const gradient = context.createLinearGradient(
+      0,
+      height,
+      width * 0.78,
+      height * 0.25
+    );
+    gradient.addColorStop(0, "rgba(0,0,0,0.66)");
+    gradient.addColorStop(1, "rgba(0,0,0,0)");
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, width, height);
+  } else {
+    const gradient = context.createLinearGradient(0, 0, 0, height);
+    gradient.addColorStop(0, "rgba(0,0,0,0.08)");
+    gradient.addColorStop(0.5, "rgba(0,0,0,0.42)");
+    gradient.addColorStop(1, "rgba(0,0,0,0.12)");
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, width, height);
+  }
+
+  const maxTextWidth = isAvatar
+    ? width * 0.78
+    : layout === "left" || layout === "diagonal"
+      ? width * 0.55
+      : width * 0.82;
+  let titleSize = Math.round(width * (isAvatar ? 0.1 : 0.072));
+  let titleLines = [];
+  while (titleSize >= 18) {
+    context.font = `700 ${titleSize}px ${fontFamily}`;
+    titleLines = wrapCanvasText(context, title, maxTextWidth);
+    if (titleLines.length <= (isAvatar ? 2 : 2)) break;
+    titleSize -= 2;
+  }
+  const subtitle = (subtitleText || "").trim();
+  const subtitleSize = Math.round(width * 0.032);
+  let subtitleLines = [];
+  if (subtitle) {
+    context.font = `500 ${subtitleSize}px ${fontFamily}`;
+    subtitleLines = wrapCanvasText(context, subtitle, maxTextWidth).slice(0, 3);
+  }
+  const titleLineHeight = titleSize * 1.18;
+  const subtitleLineHeight = subtitleSize * 1.35;
+  const accentHeight = isAvatar ? 4 : 5;
+  const accentGap = isAvatar ? 9 : 12;
+  const subtitleGap = subtitleLines.length ? 9 : 0;
+  const blockHeight =
+    accentHeight +
+    accentGap +
+    titleLines.length * titleLineHeight +
+    subtitleGap +
+    subtitleLines.length * subtitleLineHeight;
+
+  let x;
+  let y;
+  let align;
+  if (isAvatar) {
+    x = width / 2;
+    y = height - blockHeight - height * 0.08;
+    align = "center";
+  } else if (layout === "left") {
+    x = width * 0.06;
+    y = (height - blockHeight) / 2;
+    align = "left";
+  } else if (layout === "top") {
+    x = width / 2;
+    y = height * 0.1;
+    align = "center";
+  } else if (layout === "diagonal") {
+    x = width * 0.06;
+    y = height * 0.58;
+    align = "left";
+  } else {
+    x = width / 2;
+    y = (height - blockHeight) / 2;
+    align = "center";
+  }
+
+  context.textAlign = align;
+  context.textBaseline = "top";
+  context.fillStyle = accent;
+  const barWidth = isAvatar ? 42 : 48;
+  const barX = align === "center" ? x - barWidth / 2 : x;
+  context.fillRect(barX, y, barWidth, accentHeight);
+  y += accentHeight + accentGap;
+
+  context.shadowColor = "rgba(0,0,0,0.62)";
+  context.shadowBlur = 10;
+  context.shadowOffsetY = 2;
+  context.fillStyle = "#ffffff";
+  context.font = `700 ${titleSize}px ${fontFamily}`;
+  for (const line of titleLines) {
+    context.fillText(line, x, y);
+    y += titleLineHeight;
+  }
+  if (subtitleLines.length) {
+    y += subtitleGap;
+    context.font = `500 ${subtitleSize}px ${fontFamily}`;
+    context.fillStyle = "rgba(255,255,255,0.94)";
+    for (const line of subtitleLines) {
+      context.fillText(line, x, y);
+      y += subtitleLineHeight;
+    }
+  }
+  context.shadowColor = "transparent";
+  context.shadowBlur = 0;
+  context.shadowOffsetY = 0;
+}
+
+function composeAiImage(dataUrl, info, options) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      const width = info.width;
+      const height = info.height;
+      const sourceWidth = image.naturalWidth || image.width;
+      const sourceHeight = image.naturalHeight || image.height;
+      if (!sourceWidth || !sourceHeight) {
+        reject(new Error("无法读取生成图片的尺寸"));
+        return;
+      }
+      const targetRatio = width / height;
+      const sourceRatio = sourceWidth / sourceHeight;
+      let sx = 0;
+      let sy = 0;
+      let sw = sourceWidth;
+      let sh = sourceHeight;
+      if (sourceRatio > targetRatio) {
+        sw = Math.round(sourceHeight * targetRatio);
+        sx = Math.round((sourceWidth - sw) / 2);
+      } else {
+        sh = Math.round(sourceWidth / targetRatio);
+        sy = Math.round((sourceHeight - sh) / 2);
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d");
+      if (!context) {
+        reject(new Error("当前浏览器不支持图片处理"));
+        return;
+      }
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, width, height);
+      context.drawImage(image, sx, sy, sw, sh, 0, 0, width, height);
+      if (options.showText && options.textMode === "browser") {
+        drawAiTextOverlay(context, width, height, options);
+      }
+      resolve(canvas.toDataURL("image/jpeg", 0.92));
+    };
+    image.onerror = () => reject(new Error("无法读取生成的图片"));
+    image.src = dataUrl;
+  });
+}
+
+function dataUrlToFile(dataUrl, name) {
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0) throw new Error("生成的图片数据无效");
+  const header = dataUrl.slice(0, comma);
+  const match = header.match(/^data:([^;]+)/);
+  const mediaType = (match && match[1]) || "image/png";
+  const binary = atob(dataUrl.slice(comma + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return new File([bytes], name, { type: mediaType });
+}
+
+function cropSquareJpeg(file, size = 1024) {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const sourceWidth = image.naturalWidth || image.width;
+      const sourceHeight = image.naturalHeight || image.height;
+      const side = Math.min(sourceWidth, sourceHeight);
+      if (!side) {
+        reject(new Error("无法读取生成图片的尺寸"));
+        return;
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const context = canvas.getContext("2d");
+      if (!context) {
+        reject(new Error("当前浏览器不支持图片处理"));
+        return;
+      }
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, size, size);
+      context.drawImage(
+        image,
+        Math.round((sourceWidth - side) / 2),
+        Math.round((sourceHeight - side) / 2),
+        side,
+        side,
+        0,
+        0,
+        size,
+        size
+      );
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            reject(new Error("生成头像 JPG 失败"));
+            return;
+          }
+          resolve(new File([blob], "ai-avatar.jpg", { type: "image/jpeg" }));
+        },
+        "image/jpeg",
+        0.92
+      );
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("无法读取生成的图片"));
+    };
+    image.src = objectUrl;
+  });
+}
+
+async function useAiGeneratedImage() {
+  const data = state.aiGeneration;
+  const target = state.aiTarget;
+  if (!data || !target) return;
+  const button = $("ai-image-use");
+  setBusyButton(button, true, "应用中…");
+  try {
+    const file = dataUrlToFile(data.data_url, `ai-${target}.png`);
+    if (target === "bot_avatar" || target === "channel_avatar") {
+      const jpeg = await cropSquareJpeg(file, 512);
+      state.avatarFile = jpeg;
+      $("avatar-file").value = "";
+      releaseAvatarObjectUrl();
+      state.avatarObjectUrl = URL.createObjectURL(jpeg);
+      setAvatarPreview(state.avatarObjectUrl);
+      $("avatar-hint").textContent =
+        "已应用 AI 生成头像。点击“保存头像”才会上传。";
+      closeAiImageDialog();
+      toast("已应用 AI 头像，请预览后保存");
+    } else if (target === "bot_landing") {
+      const cropped = await cropDescriptionPicture(file);
+      state.botPictureFile = cropped;
+      $("bot-picture-file").value = "";
+      releaseBotPictureObjectUrl();
+      state.botPictureObjectUrl = URL.createObjectURL(cropped);
+      setBotPicturePreview(state.botPictureObjectUrl);
+      closeAiImageDialog();
+      toast("已应用 AI 落地页图，请预览后保存");
+    } else if (target === "ad_photo") {
+      const cropped = await cropDescriptionPicture(file);
+      releaseAdsCreatePhoto();
+      state.adsCreatePhotoFile = cropped;
+      state.adsCreatePhotoObjectUrl = URL.createObjectURL(cropped);
+      setAdsCreatePhotoPreview(state.adsCreatePhotoObjectUrl);
+      updateAdsCreatePreview();
+      closeAiImageDialog();
+      toast("已应用 AI 推广图");
+    }
+  } catch (error) {
+    showResult($("ai-image-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+$("ads-create-open").addEventListener("click", () => void openAdsCreateDialog());
+$("ads-create-close").addEventListener("click", closeAdsCreateDialog);
+$("ads-create-cancel").addEventListener("click", closeAdsCreateDialog);
+$("ads-create-form").addEventListener("submit", submitAdsCreate);
+$("ads-create-account").addEventListener("change", () => {
+  updateAdsCreateCurrency();
+  scheduleAdsCreateChannelResolve();
+});
+$("ads-create-text").addEventListener("input", updateAdsCreatePreview);
+$("ads-create-url").addEventListener("input", scheduleAdsCreateChannelResolve);
+$("ads-create-channels").addEventListener(
+  "input",
+  scheduleAdsCreateChannelResolve
+);
+$("ads-create-picture-toggle").addEventListener("change", () => {
+  updateAdsCreatePreview();
+});
+$("ads-create-photo").addEventListener("change", () => void handleAdsCreatePhoto());
+
+const adsCreatePanel = $("ads-create-panel");
+if (adsCreatePanel && $("ads-table-card")) {
+  $("ads-table-card").append(adsCreatePanel);
+}
+
+const adsAdPanel = $("ads-ad-panel");
+if (adsAdPanel && $("view-ads")) {
+  $("view-ads").append(adsAdPanel);
+}
+
+for (const button of document.querySelectorAll(".ads-tab")) {
+  button.addEventListener("click", () => {
+    showAdsTab(button.dataset.adsTab);
+    if (!state.adsOverview) void loadAds();
+  });
+}
+$("ads-ad-edit-form").addEventListener("submit", submitAdEdit);
+$("ads-ad-edit-cancel").addEventListener("click", closeAdEditForm);
+
+$("ads-refresh").addEventListener("click", () => void loadAds(true));
+$("ads-add-token-open").addEventListener("click", openAdsTokenDialog);
+$("ads-token-dialog-close").addEventListener("click", closeAdsTokenDialog);
+$("ads-token-cancel").addEventListener("click", closeAdsTokenDialog);
+$("ads-token-form").addEventListener("submit", submitAdsToken);
+$("ads-account-filter").addEventListener("change", (event) => {
+  state.adsAccountFilter = event.currentTarget.value;
+  void loadAds();
+});
+$("ads-status-filter").addEventListener("change", (event) => {
+  state.adsStatusFilter = event.currentTarget.value;
+  renderAdsTable();
+});
+$("ads-account-tab-filter").addEventListener("change", (event) => {
+  state.adsAccountTabFilter = event.currentTarget.value;
+  renderAdsAccountDashboard();
+});
+$("ads-account-tab-status").addEventListener("change", (event) => {
+  state.adsAccountTabStatus = event.currentTarget.value;
+  renderAdsAccountDashboard();
+});
+$("ads-ad-dialog-close").addEventListener("click", closeAdDetailPanel);
+
+
+$("avatar-ai-generate").addEventListener("click", () => {
+  openAiImageDialog(
+    state.avatarTarget === "bot" ? "bot_avatar" : "channel_avatar"
+  );
+});
+$("bot-picture-ai-open").addEventListener("click", () => {
+  openBotPictureDialog();
+  if ($("bot-picture-dialog").open) {
+    openAiImageDialog("bot_landing");
+  }
+});
+$("bot-picture-ai-generate").addEventListener("click", () =>
+  openAiImageDialog("bot_landing")
+);
+$("ads-create-photo-ai").addEventListener("click", () =>
+  openAiImageDialog("ad_photo")
+);
+$("ai-image-close").addEventListener("click", closeAiImageDialog);
+$("ai-image-cancel").addEventListener("click", closeAiImageDialog);
+$("ai-image-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void generateAiImage();
+});
+$("ai-image-show-text").addEventListener("change", updateAiTextControls);
+$("ai-image-regenerate").addEventListener("click", regenerateAiImage);
+$("ai-image-use").addEventListener("click", () => void useAiGeneratedImage());
+$("ai-image-custom-color").addEventListener("input", () => {
+  const custom = document.querySelector(
+    'input[name="ai-color"][value="custom"]'
+  );
+  if (custom) custom.checked = true;
+});
+$("ai-config-form").addEventListener("submit", submitAiConfig);
+$("ai-config-clear").addEventListener("click", () => void clearAiConfig());
+$("ai-config-provider").addEventListener("change", updateAiConfigProviderView);
+$("ai-image-provider").addEventListener("change", () => {
+  state.aiProvider = $("ai-image-provider").value;
+  state.aiGeneration = null;
+  state.aiVariation = 0;
+  setAiImagePreview(null);
+  $("ai-image-prompt-wrap").hidden = true;
+  $("ai-image-use").disabled = true;
+  $("ai-image-regenerate").disabled = true;
+  $("ai-image-result").hidden = true;
+  updateAiConfigHint();
+  updateAiTextControls();
+});
+
+async function submitCloneForm(event) {
+  event.preventDefault();
+  const mode = state.cloneEditorMode;
+  const themes = selectedCloneThemes();
+  if (!themes.length) {
+    toast("请至少选择一个主题", "error");
+    return;
+  }
+  const button = $("clone-submit");
+  setBusyButton(button, true, mode === "create" ? "创建中…" : "保存中…");
+  $("clone-result").hidden = true;
+  try {
+    if (mode === "create") {
+      const token = $("clone-token").value.trim();
+      if (!token) {
+        toast("请粘贴 BotFather token", "error");
+        return;
+      }
+      const clone = await api("/api/clones", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({
+          token,
+          themes,
+          auto_start: $("clone-auto-start").checked,
+        }),
+      });
+      closeCloneEditor();
+      toast(
+        clone.start_error
+          ? `克隆已创建，但启动失败：${clone.start_error}`
+          : `@${clone.bot_username} 已创建`,
+        clone.start_error ? "warn" : "info"
+      );
+      await loadClones(true);
+    } else {
+      const clone = await api(
+        `/api/clones/${encodeURIComponent(state.cloneEditId)}`,
+        {
+          method: "PATCH",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ themes }),
+        }
+      );
+      closeCloneEditor();
+      toast(`@${clone.bot_username} 主题已更新`);
+      await loadClones(true);
+    }
+  } catch (error) {
+    showResult($("clone-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
+$("brand-home").addEventListener("click", () => showView("channels"));
+for (const button of document.querySelectorAll("[data-traffic-tab]")) {
+  button.addEventListener("click", () =>
+    showTrafficTab(button.dataset.trafficTab)
+  );
+}
+$("traffic-refresh").addEventListener("click", () => void loadTraffic(true));
+$("traffic-kind").addEventListener("change", () => {
+  const recurring = $("traffic-kind").value === "recurring";
+  $("traffic-recurring-fields").hidden = !recurring;
+});
+$("traffic-service").addEventListener("change", updateTrafficMinHint);
+$("traffic-order-form").addEventListener("submit", submitTrafficOrder);
+$("traffic-site-form").addEventListener("submit", submitTrafficSite);
+$("traffic-service-form").addEventListener("submit", submitTrafficService);
+$("clones-refresh").addEventListener("click", () => void loadClones(true));
+$("clone-create-open").addEventListener("click", async () => {
+  if (!state.clonesLoaded) await loadClones();
+  openCloneEditor("create");
+});
+$("clone-editor-close").addEventListener("click", closeCloneEditor);
+$("clone-editor-cancel").addEventListener("click", closeCloneEditor);
+$("clone-form").addEventListener("submit", submitCloneForm);
+
+function setupDialogInteractions() {
+  for (const dialog of document.querySelectorAll("dialog")) {
+    dialog.addEventListener("click", (event) => {
+      if (event.target !== dialog) return;
+      if (dialog.id === "ai-image-dialog" && state.aiGenerating) return;
+      dialog.close();
+    });
+    dialog.addEventListener("toggle", () => {
+      if (!dialog.open) return;
+      window.setTimeout(() => {
+        const target = dialog.querySelector(
+          "input:not([type=hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled])"
+        );
+        if (target && !dialog.contains(document.activeElement)) target.focus();
+      }, 60);
+    });
+  }
+}
+
+setupDialogInteractions();
+const telegramError = new URLSearchParams(window.location.search).get(
+  "telegram_error"
+);
+if (telegramError) {
+  const messages = {
+    TELEGRAM_LOGIN_NOT_CONFIGURED: "尚未配置 Telegram 登录机器人",
+    TELEGRAM_LOGIN_INVALID: "Telegram 登录校验失败，请重试",
+    TELEGRAM_LOGIN_EXPIRED: "Telegram 登录已过期，请重试",
+    TELEGRAM_LOGIN_FORBIDDEN: "该 Telegram 用户未被允许登录",
+  };
+  toast(messages[telegramError] || "Telegram 登录失败", "error");
+}
+void boot();
