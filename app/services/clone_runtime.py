@@ -25,6 +25,11 @@ logger = structlog.get_logger(__name__)
 
 StatusCallback = Callable[[CloneStatus, str | None], Awaitable[None]]
 PAGE_SIZE = 10
+# Long polling returns as soon as an update arrives; a shorter idle window
+# keeps proxies from cutting stale connections and shortens recovery time.
+POLL_TIMEOUT = 10
+POLL_REQUEST_TIMEOUT = 15
+MAX_POLL_BACKOFF = 15
 
 
 def _button(text: str, data: str) -> InlineKeyboardButton:
@@ -99,9 +104,9 @@ class CloneRuntime:
                 try:
                     updates = await self._bot.get_updates(
                         offset=self._offset,
-                        timeout=25,
+                        timeout=POLL_TIMEOUT,
                         allowed_updates=["message", "callback_query"],
-                        request_timeout=35,
+                        request_timeout=POLL_REQUEST_TIMEOUT,
                     )
                 except TelegramConflictError as exc:
                     await self._on_status(CloneStatus.CONFLICT, str(exc))
@@ -120,7 +125,7 @@ class CloneRuntime:
                         backoff=backoff,
                     )
                     await asyncio.sleep(backoff)
-                    backoff = min(backoff * 2, 60)
+                    backoff = min(backoff * 2, MAX_POLL_BACKOFF)
                     continue
                 except asyncio.CancelledError:
                     raise
@@ -170,10 +175,9 @@ class CloneRuntime:
             return
         if callback.message is not None and callback.message.chat.type != ChatType.PRIVATE:
             return
-        try:
-            await bot.answer_callback_query(callback.id)
-        except TelegramBadRequest:
-            pass
+        # Answer and edit in parallel: the spinner clears immediately while
+        # the (usually slower) message edit is still in flight.
+        answer_task = asyncio.create_task(self._answer_callback(callback.id))
         data = callback.data or "main"
         parts = data.split(":")
         try:
@@ -203,6 +207,17 @@ class CloneRuntime:
                 await self._edit(callback, self._main_text(), self._main_keyboard())
         except (ValueError, IndexError):
             await self._edit(callback, self._main_text(), self._main_keyboard())
+        finally:
+            await answer_task
+
+    async def _answer_callback(self, callback_id: str) -> None:
+        bot = self._bot
+        if bot is None:
+            return
+        try:
+            await bot.answer_callback_query(callback_id)
+        except TelegramBadRequest:
+            pass
 
     def _themes(self) -> list[CatalogTheme]:
         return [
