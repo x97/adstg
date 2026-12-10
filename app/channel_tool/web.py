@@ -270,15 +270,31 @@ def _cookie_secure(request: Request) -> bool:
     return request.url.scheme == "https"
 
 
-def _set_auth_cookie(request: Request, response: Response) -> str:
+def _session_store(request: Request) -> Any:
+    return getattr(request.app.state.manager, "store", None)
+
+
+def _session_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+async def _set_auth_cookie(request: Request, response: Response) -> str:
     token = secrets.token_urlsafe(32)
-    request.app.state.auth_tokens[token] = (
-        time.monotonic() + request.app.state.auth_ttl_seconds
-    )
+    ttl = int(request.app.state.auth_ttl_seconds)
+    expires_at = int(time.time()) + ttl
+    store = _session_store(request)
+    if store is None:
+        # No local store (e.g. a fake manager in tests): fall back to
+        # in-process sessions, which still work but do not survive restarts.
+        request.app.state.auth_tokens[token] = float(expires_at)
+    else:
+        await store.create_web_session(_session_token_hash(token), expires_at)
+        with suppress(Exception):
+            await store.delete_expired_web_sessions(int(time.time()))
     response.set_cookie(
         COOKIE_NAME,
         token,
-        max_age=request.app.state.auth_ttl_seconds,
+        max_age=ttl,
         httponly=True,
         samesite="lax",
         secure=_cookie_secure(request),
@@ -287,18 +303,32 @@ def _set_auth_cookie(request: Request, response: Response) -> str:
     return token
 
 
-def _is_authenticated(request: Request) -> bool:
-    tokens: dict[str, float] = request.app.state.auth_tokens
+async def _is_authenticated(request: Request) -> bool:
     token = request.cookies.get(COOKIE_NAME)
     if not token:
         return False
+    # Sessions used to live only in memory; keep honoring any token created
+    # that way during a rolling upgrade.
+    tokens: dict[str, float] = request.app.state.auth_tokens
     expires = tokens.get(token)
-    if expires is None:
+    if expires is not None:
+        if expires < time.time():
+            tokens.pop(token, None)
+            return False
+        return True
+    store = _session_store(request)
+    if store is None:
         return False
-    if expires < time.monotonic():
-        tokens.pop(token, None)
+    try:
+        session = await store.get_web_session(
+            _session_token_hash(token), int(time.time())
+        )
+    except Exception as exc:
+        logger.warning(
+            "web_session_lookup_failed", error_type=type(exc).__name__
+        )
         return False
-    return True
+    return session is not None
 
 
 def _redact_error_text(exc: Exception) -> str:
@@ -556,6 +586,8 @@ def create_app(
         password.encode("utf-8")
     ).digest()
     app.state.generated_access_password = generated_password
+    # Sessions normally live in the SQLite store so they survive restarts;
+    # this dict only backs the no-store fallback (e.g. fake managers in tests).
     app.state.auth_tokens = {}
     app.state.auth_ttl_seconds = settings.channel_tool_auth_ttl_hours * 3600
     app.state.login_rate_limiter = LoginRateLimiter()
@@ -572,7 +604,7 @@ def create_app(
         if (
             path.startswith("/api/")
             and path not in _AUTH_EXEMPT_PATHS
-            and not _is_authenticated(request)
+            and not await _is_authenticated(request)
         ):
             response: Response = JSONResponse(
                 status_code=401,
@@ -694,7 +726,7 @@ def create_app(
 
     @app.get("/", include_in_schema=False)
     async def index(request: Request) -> Response:
-        if not _is_authenticated(request):
+        if not await _is_authenticated(request):
             return RedirectResponse("/login", status_code=303)
         return FileResponse(
             _STATIC_DIR / "index.html",
@@ -703,7 +735,7 @@ def create_app(
 
     @app.get("/login", include_in_schema=False)
     async def login_page(request: Request) -> Response:
-        if _is_authenticated(request):
+        if await _is_authenticated(request):
             return RedirectResponse("/", status_code=303)
         config = await request.app.state.telegram_login.config()
         if not config["active"]:
@@ -715,7 +747,7 @@ def create_app(
 
     @app.get("/passwd_login", include_in_schema=False)
     async def password_login_page(request: Request) -> Response:
-        if _is_authenticated(request):
+        if await _is_authenticated(request):
             return RedirectResponse("/", status_code=303)
         if not await password_login_enabled(request):
             return RedirectResponse("/login", status_code=303)
@@ -799,7 +831,7 @@ def create_app(
         return {
             "ok": True,
             "data": {
-                "authenticated": _is_authenticated(request),
+                "authenticated": await _is_authenticated(request),
                 "telegram_login": login_config,
                 "password_login": password_login,
             },
@@ -847,7 +879,7 @@ def create_app(
                 f"/login?telegram_error={exc.code}", status_code=303
             )
         response = RedirectResponse("/", status_code=303)
-        _set_auth_cookie(request, response)
+        await _set_auth_cookie(request, response)
         logger.info(
             "web_telegram_login",
             tg_user_id=user["id"],
@@ -883,7 +915,7 @@ def create_app(
             data[str(key)] = text
         user = await request.app.state.telegram_login.verify(data)
         response = JSONResponse({"ok": True, "data": {"id": user["id"]}})
-        _set_auth_cookie(request, response)
+        await _set_auth_cookie(request, response)
         logger.info(
             "web_telegram_login",
             tg_user_id=user["id"],
@@ -936,7 +968,7 @@ def create_app(
         response = JSONResponse(
             content={"ok": True, "data": {"authenticated": True}}
         )
-        _set_auth_cookie(request, response)
+        await _set_auth_cookie(request, response)
         return response
 
     @app.post("/api/auth/logout")
@@ -944,6 +976,10 @@ def create_app(
         token = request.cookies.get(COOKIE_NAME)
         if token:
             request.app.state.auth_tokens.pop(token, None)
+            store = _session_store(request)
+            if store is not None:
+                with suppress(Exception):
+                    await store.delete_web_session(_session_token_hash(token))
         response = JSONResponse(
             content={"ok": True, "data": {"authenticated": False}}
         )

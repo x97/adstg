@@ -1283,6 +1283,71 @@ def test_web_auth_and_accounts(tmp_path: Any) -> None:
         assert client.get("/api/accounts").status_code == 401
 
 
+class _StoreManager(FakeManager):
+    def __init__(self, store: ChannelStore) -> None:
+        super().__init__()
+        self.store = store
+
+    async def initialize(self) -> None:
+        await super().initialize()
+        await self.store.init()
+
+    async def shutdown(self) -> None:
+        await super().shutdown()
+        await self.store.close()
+
+
+async def test_store_web_session_lifecycle(tmp_path: Any) -> None:
+    store = ChannelStore(str(tmp_path / "channel_tool.db"))
+    await store.init()
+    try:
+        await store.create_web_session("hash-a", 2_000)
+        assert await store.get_web_session("hash-a", 1_000) is not None
+        assert await store.get_web_session("hash-a", 2_000) is None
+        assert await store.get_web_session("hash-missing", 1_000) is None
+
+        await store.create_web_session("hash-b", 500)
+        await store.delete_expired_web_sessions(1_000)
+        assert await store.get_web_session("hash-b", 1_000) is None
+        assert await store.get_web_session("hash-a", 1_000) is not None
+
+        await store.delete_web_session("hash-a")
+        assert await store.get_web_session("hash-a", 1_000) is None
+    finally:
+        await store.close()
+
+
+def test_web_session_survives_restart_and_logout(tmp_path: Any) -> None:
+    def build() -> Any:
+        manager = _StoreManager(ChannelStore(str(tmp_path / "channel_tool.db")))
+        return create_app(
+            _settings(tmp_path),
+            manager=manager,
+            access_password="test-password",
+            enable_automation=False,
+        )
+
+    with TestClient(build()) as client:
+        response = client.post(
+            "/api/auth/login", json={"password": "test-password"}
+        )
+        assert response.status_code == 200
+        token = client.cookies.get("channel_tool_session")
+        assert token
+        assert client.get("/api/accounts").status_code == 200
+
+    # A fresh app and store (simulated redeploy) still trusts the cookie.
+    headers = {"cookie": f"channel_tool_session={token}"}
+    with TestClient(build()) as client:
+        assert client.get("/api/accounts", headers=headers).status_code == 200
+        assert client.post("/api/auth/logout", headers=headers).status_code == 200
+        assert client.get("/api/accounts", headers=headers).status_code == 401
+
+    # Logout revoked the stored session, so it stays dead after a restart.
+    with TestClient(build()) as client:
+        assert client.get("/api/accounts", headers=headers).status_code == 401
+
+
 def test_web_health_and_ready(tmp_path: Any) -> None:
     with _web_client(tmp_path) as client:
         health = client.get("/healthz")

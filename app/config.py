@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     # escape hatch is enabled (useful if Telegram becomes unreachable).
     channel_tool_password_login_always: bool = False
     channel_tool_session_dir: str = "data/channel_tool"
-    channel_tool_auth_ttl_hours: int = Field(default=12, ge=1, le=168)
+    channel_tool_auth_ttl_hours: int = Field(default=168, ge=1, le=168)
     channel_tool_db_path: str = "data/channel_tool/channel_tool.db"
     channel_tool_sync_concurrency: int = Field(default=3, ge=1, le=10)
     channel_tool_auto_connect: bool = True

@@ -119,6 +119,15 @@ CREATE TABLE IF NOT EXISTS web_settings (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS web_sessions (
+    token_hash TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_web_sessions_expires
+    ON web_sessions (expires_at);
+
 CREATE TABLE IF NOT EXISTS traffic_sites (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -1616,3 +1625,58 @@ class ChannelStore:
 
         await self._call(do)
 
+    # ---- web sessions ----------------------------------------------------
+
+    async def create_web_session(self, token_hash: str, expires_at: int) -> None:
+        """Persist a login session so it survives process restarts.
+
+        Only the SHA-256 of the cookie token is stored so a leaked database
+        copy cannot be replayed as a valid session cookie.
+        """
+
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO web_sessions "
+                    "(token_hash, created_at, expires_at) VALUES (?, ?, ?)",
+                    (token_hash, _now(), int(expires_at)),
+                )
+
+        await self._call(do)
+
+    async def get_web_session(
+        self, token_hash: str, now: int
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT token_hash, created_at, expires_at FROM web_sessions "
+                "WHERE token_hash = ? AND expires_at > ?",
+                (token_hash, int(now)),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def delete_web_session(self, token_hash: str) -> None:
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM web_sessions WHERE token_hash = ?",
+                    (token_hash,),
+                )
+
+        await self._call(do)
+
+    async def delete_expired_web_sessions(self, now: int) -> None:
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM web_sessions WHERE expires_at <= ?",
+                    (int(now),),
+                )
+
+        await self._call(do)
