@@ -115,7 +115,9 @@ class TelegramLoginConfigBody(BaseModel):
 
 
 class TelegramLoginCompleteBody(BaseModel):
-    data: dict[str, str] = Field(default_factory=dict, max_length=32)
+    # Telegram returns some fields (notably id/auth_date) as JSON numbers in
+    # current clients. Accept scalars and stringify before hash verification.
+    data: dict[str, Any] = Field(default_factory=dict, max_length=32)
 
 
 class SessionNameBody(BaseModel):
@@ -797,16 +799,29 @@ def create_app(
     async def telegram_login_complete(
         request: Request, body: TelegramLoginCompleteBody
     ) -> Response:
-        if len(body.data) > 32 or any(
-            len(key) > 64 or len(value) > 4096
-            for key, value in body.data.items()
-        ):
+        if len(body.data) > 32:
             raise ToolError(
                 "TELEGRAM_LOGIN_INVALID",
                 "Telegram 登录返回的数据不合法",
                 status=400,
             )
-        user = await request.app.state.telegram_login.verify(body.data)
+        data: dict[str, str] = {}
+        for key, value in body.data.items():
+            if not isinstance(value, (str, int, float)):
+                raise ToolError(
+                    "TELEGRAM_LOGIN_INVALID",
+                    "Telegram 登录返回的数据不合法",
+                    status=400,
+                )
+            text = str(value)
+            if len(key) > 64 or len(text) > 4096:
+                raise ToolError(
+                    "TELEGRAM_LOGIN_INVALID",
+                    "Telegram 登录返回的数据不合法",
+                    status=400,
+                )
+            data[str(key)] = text
+        user = await request.app.state.telegram_login.verify(data)
         response = JSONResponse({"ok": True, "data": {"id": user["id"]}})
         _set_auth_cookie(request, response)
         logger.info(

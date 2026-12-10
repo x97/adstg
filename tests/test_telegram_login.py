@@ -291,9 +291,15 @@ def test_telegram_login_web_callback_and_password_switch(tmp_path: Any) -> None:
                 "authenticated"
             ] is False
 
+            # Telegram currently sends id/auth_date as JSON numbers.
+            payload = _signed_query()
+            numeric = {
+                key: int(value) if key in {"id", "auth_date"} else value
+                for key, value in payload.items()
+            }
             good = client.post(
                 "/api/auth/telegram/complete",
-                json={"data": _signed_query()},
+                json={"data": numeric},
             )
             assert good.status_code == 200
             assert good.json()["data"]["id"] == 42
