@@ -1,6 +1,6 @@
 [Unit]
 Description=adstg Telegram growth workbench
-Documentation=https://github.com/your-org/autotgpost
+Documentation=https://github.com/x97/adstg
 After=network-online.target postgresql.service
 Wants=network-online.target
 

@@ -84,7 +84,21 @@ docker compose up --build
 ## 部署
 
 生产部署（HTTPS、systemd、备份、恢复、升级、监控）见
-[`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md)。仓库内置：
+[`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md)。
+
+Ubuntu 24.04 服务器可以一条命令完成部署和后续更新：
+
+```bash
+git clone --depth=1 https://github.com/x97/adstg.git /opt/adstg-src
+sudo bash /opt/adstg-src/deploy/deploy-server.sh
+```
+
+脚本会创建系统用户、PostgreSQL 数据库、venv、systemd 服务、Nginx
+反向代理和 Let's Encrypt 证书；重复执行即更新。首次生成的网页密码在
+`/root/adstg-credentials.txt`。退役旧项目的脚本见
+`deploy/retire-telegram-review.sh`。
+
+仓库内置：
 
 - `deploy/systemd/adstg.service`：单进程 systemd 服务
 - `deploy/caddy/Caddyfile`、`deploy/nginx/adstg.conf`：HTTPS 反向代理示例

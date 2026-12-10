@@ -240,10 +240,11 @@ def _client_key(request: Request) -> str:
 
 
 def _cookie_secure(request: Request) -> bool:
-    public_url = str(
-        getattr(request.app.state.settings, "channel_tool_public_url", "")
-    ).strip()
-    return request.url.scheme == "https" or public_url.startswith("https://")
+    # Uvicorn trusts X-Forwarded-Proto from the local reverse proxy, so the
+    # request scheme is authoritative. Using CHANNEL_TOOL_PUBLIC_URL here
+    # would mark cookies Secure even during an HTTP bootstrap, making login
+    # silently fail before a certificate exists.
+    return request.url.scheme == "https"
 
 
 def _set_auth_cookie(request: Request, response: Response) -> str:

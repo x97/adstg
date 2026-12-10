@@ -4,6 +4,57 @@ This is the production checklist for a single-server adstg deployment.
 The app is a single FastAPI process with Telethon sessions and an in-process
 scheduler. Run exactly one instance; never use `--workers`.
 
+## 0. Automated deployment
+
+On a fresh Ubuntu 24.04 server:
+
+```bash
+git clone --depth=1 https://github.com/x97/adstg.git /opt/adstg-src
+sudo bash /opt/adstg-src/deploy/deploy-server.sh
+```
+
+The script is idempotent and creates/updates:
+
+- the `adstg` system user and `/opt/adstg` runtime directory;
+- the `adstg` PostgreSQL role and database, the initial schema and migrations;
+- a Python virtualenv with the application installed;
+- `/etc/systemd/system/adstg.service`;
+- an Nginx reverse proxy for `adstg.org`;
+- a Let's Encrypt certificate when the domain's A record already points at
+  the server.
+
+The initial web password is written to `/root/adstg-credentials.txt` (mode
+`0600`). To update later, rerun the same command after pulling:
+
+```bash
+sudo git -C /opt/adstg-src pull --ff-only
+sudo bash /opt/adstg-src/deploy/deploy-server.sh
+```
+
+Before TLS can be issued, create this DNS record at the domain provider:
+
+```text
+adstg.org.  A  104.160.39.154
+```
+
+If HTTPS is not active yet, the script leaves the site on HTTP and prints the
+DNS warning; rerun it after DNS propagation to obtain the certificate. Pass
+`CERT_EMAIL=you@example.com` to register the Let's Encrypt account with an
+email.
+
+To decommission the previous Telegram Review Miniapp on this server:
+
+```bash
+sudo BACKUP_ONLY=1 bash /opt/adstg-src/deploy/retire-telegram-review.sh
+sudo bash /opt/adstg-src/deploy/retire-telegram-review.sh
+```
+
+It dumps PostgreSQL, snapshots Redis, archives the project and systemd/Nginx
+configuration under `/root/backups/telegram-review-<timestamp>/`, verifies the
+dump, then stops/disables the old services and deletes the project directory.
+The old PostgreSQL database and role are kept by default; set
+`KEEP_DATABASE=0` to drop them after the verified backup.
+
 ## 1. Server requirements
 
 | Resource | Minimum | Recommended |
