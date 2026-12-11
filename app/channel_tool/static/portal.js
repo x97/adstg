@@ -585,6 +585,10 @@
 
     const kind = link ? link.kind : "channel";
     $("portal-preview-chat").classList.toggle("is-bot", kind === "bot");
+    $("portal-preview-chat").classList.toggle(
+      "has-photo",
+      Boolean(state.photoUrl)
+    );
     const cta = $("portal-preview-cta");
     if (kind === "bot") cta.textContent = "VIEW BOT";
     else if (kind === "user") cta.textContent = "VIEW USER";

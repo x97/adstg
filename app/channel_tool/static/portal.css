@@ -906,6 +906,7 @@ button { cursor: pointer; }
     padding: 10px 48px 10px 10px;
     align-items: center;
   }
+  .preview-dialog-body .ads-create-preview-chat.has-photo { aspect-ratio: auto; }
   .preview-dialog-body .ads-create-preview-content { padding: 8px 10px 0; }
   .preview-dialog-body .ads-create-preview-badges { gap: 6px; }
   .preview-dialog-body .ads-create-preview-ad { font-size: 13px; }
