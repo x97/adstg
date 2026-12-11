@@ -7,9 +7,12 @@ import hmac
 import time
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.channel_tool.ads_service import AdsAccount
+from app.channel_tool.portal import PortalService
+from app.channel_tool.service import ToolError
 from app.channel_tool.store import ChannelStore
 from app.channel_tool.telegram_login import (
     LOGIN_TOKEN_SETTING,
@@ -25,18 +28,24 @@ _PNG = base64.b64encode(
 ).decode("ascii")
 
 
-def _settings(tmp_path: Any) -> Settings:
-    return Settings(
-        _env_file=None,
-        channel_tool_password="test-password",
-        channel_tool_session_dir=str(tmp_path / "sessions"),
-        channel_tool_db_path=str(tmp_path / "channel_tool.db"),
-        channel_tool_public_url="https://testserver",
-        channel_tool_auto_connect=False,
-        admin_enable_scheduler=False,
-        portal_sync_interval_seconds=0,
-        support_username="adstg_service",
-    )
+def _settings(tmp_path: Any, **overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "_env_file": None,
+        "channel_tool_password": "test-password",
+        "channel_tool_session_dir": str(tmp_path / "sessions"),
+        "channel_tool_db_path": str(tmp_path / "channel_tool.db"),
+        "channel_tool_public_url": "https://testserver",
+        "channel_tool_auto_connect": False,
+        "admin_enable_scheduler": False,
+        "portal_sync_interval_seconds": 0,
+        "portal_create_cooldown_seconds": 0,
+        "portal_edit_cooldown_seconds": 0,
+        "portal_submit_cooldown_seconds": 0,
+        "portal_review_limit_24h": 0,
+        "support_username": "adstg_service",
+    }
+    values.update(overrides)
+    return Settings(**values)
 
 
 def _signed_query(
@@ -77,6 +86,10 @@ class _FakeAds:
         self.calls: list[tuple[Any, ...]] = []
         self.ads: dict[tuple[str, int], dict[str, Any]] = {}
         self._next_id = 1
+        self.get_ad_error: Exception | None = None
+        self.create_ad_error: Exception | None = None
+        self.edit_ad_error: Exception | None = None
+        self.ad_action_error: Exception | None = None
         self._accounts = [
             AdsAccount(
                 account_id="acc-a",
@@ -176,6 +189,8 @@ class _FakeAds:
     async def create_ad(
         self, account_id: str, **kwargs: Any
     ) -> dict[str, Any]:
+        if self.create_ad_error is not None:
+            raise self.create_ad_error
         self.calls.append(("create_ad", account_id, kwargs))
         ad_id = self._next_id
         self._next_id += 1
@@ -206,12 +221,16 @@ class _FakeAds:
         return dict(ad)
 
     async def get_ad(self, account_id: str, ad_id: int) -> dict[str, Any] | None:
+        if self.get_ad_error is not None:
+            raise self.get_ad_error
         ad = self.ads.get((account_id, ad_id))
         return dict(ad) if ad else None
 
     async def ad_action(
         self, account_id: str, ad_id: int, action: str
     ) -> dict[str, Any]:
+        if self.ad_action_error is not None:
+            raise self.ad_action_error
         self.calls.append(("ad_action", account_id, ad_id, action))
         ad = self.ads[(account_id, ad_id)]
         if action == "pause":
@@ -239,6 +258,8 @@ class _FakeAds:
     async def edit_ad(
         self, account_id: str, ad_id: int, **kwargs: Any
     ) -> dict[str, Any]:
+        if self.edit_ad_error is not None:
+            raise self.edit_ad_error
         self.calls.append(("edit_ad", account_id, ad_id, kwargs))
         ad = self.ads[(account_id, ad_id)]
         if kwargs.get("title") is not None:
@@ -300,6 +321,52 @@ def _login_as(client: TestClient, tg_id: int) -> dict[str, Any]:
     dashboard = client.get("/portal/api/dashboard")
     assert dashboard.status_code == 200
     return dashboard.json()["data"]
+
+
+async def _seed_portal_service(
+    tmp_path: Any, **overrides: Any
+) -> tuple[ChannelStore, _FakeAds, PortalService, dict[str, Any], dict[str, Any]]:
+    settings = _settings(tmp_path, **overrides)
+    store = ChannelStore(settings.channel_tool_db_path)
+    await store.init()
+    ads = _FakeAds()
+    service = PortalService(settings, store, ads)
+    user = await store.upsert_portal_user(
+        tg_user_id=42, username="user42", first_name="Ada"
+    )
+    await store.adjust_portal_balance(
+        int(user["id"]), 100, kind="recharge", description="seed"
+    )
+    link = await store.create_portal_link(
+        title="测试频道",
+        url="https://t.me/test_channel",
+        kind="channel",
+        entity_id=5551,
+        username="test_channel",
+        source="test",
+    )
+    await store.assign_portal_link(int(user["id"]), int(link["id"]))
+    return store, ads, service, user, link
+
+
+async def _create_portal_order(
+    service: PortalService,
+    user: dict[str, Any],
+    link: dict[str, Any],
+    *,
+    title: str = "测试广告",
+    budget: str = "10",
+) -> dict[str, Any]:
+    return await service.create_order(
+        int(user["id"]),
+        link_id=int(link["id"]),
+        title=title,
+        text="这是一条测试广告文案",
+        cpm="2",
+        budget=budget,
+        target_channels="@target_one",
+        show_userpic=False,
+    )
 
 
 def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
@@ -665,3 +732,289 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             assert deleted.json()["data"]["balance_ton"] == "99.92"
     finally:
         asyncio.run(store.close())
+
+
+async def test_portal_sync_closes_missing_ad_and_refunds_once(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        ads.ads.pop((str(row["ads_account_id"]), int(row["ad_id"])))
+
+        synced = await service.get_order(int(user["id"]), order_id)
+        assert synced["status"] == "deleted"
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "100"
+        transactions = await store.list_portal_transactions(int(user["id"]))
+        refunds = [item for item in transactions if item["kind"] == "refund"]
+        assert len(refunds) == 1
+        assert int(refunds[0]["order_id"]) == order_id
+
+        await service.get_order(int(user["id"]), order_id)
+        transactions = await store.list_portal_transactions(int(user["id"]))
+        refunds = [item for item in transactions if item["kind"] == "refund"]
+        assert len(refunds) == 1
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "100"
+    finally:
+        await store.close()
+
+
+async def test_portal_sync_handles_not_found_and_transient_errors(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+
+        ads.get_ad_error = ToolError("ADS_API_ERROR", "temporary", status=502)
+        synced = await service.get_order(int(user["id"]), order_id)
+        assert synced["status"] == "active"
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "90"
+        transactions = await store.list_portal_transactions(int(user["id"]))
+        assert not [
+            item for item in transactions if item["kind"] == "refund"
+        ]
+
+        ads.get_ad_error = ToolError("ADS_NOT_FOUND", "gone", status=404)
+        synced = await service.get_order(int(user["id"]), order_id)
+        assert synced["status"] == "deleted"
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "100"
+    finally:
+        await store.close()
+
+
+async def test_portal_sync_does_not_refund_admin_share(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        user2 = await store.upsert_portal_user(
+            tg_user_id=99, username="user99", first_name="Bob"
+        )
+        shared = await service.admin_share_ad(
+            account_id=str(row["ads_account_id"]),
+            ad_id=int(row["ad_id"]),
+            user_id=int(user2["id"]),
+        )
+        ads.ads.pop((str(row["ads_account_id"]), int(row["ad_id"])))
+
+        synced = await service.get_order(int(user2["id"]), int(shared["id"]))
+        assert synced["status"] == "deleted"
+        user2_row = await store.get_portal_user(int(user2["id"]))
+        assert user2_row is not None
+        assert user2_row["balance_ton"] == "0"
+        transactions = await store.list_portal_transactions(
+            int(user2["id"])
+        )
+        assert not [
+            item for item in transactions if item["kind"] == "refund"
+        ]
+    finally:
+        await store.close()
+
+
+async def test_portal_create_cooldown(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path, portal_create_cooldown_seconds=300
+    )
+    try:
+        await _create_portal_order(service, user, link)
+        with pytest.raises(ToolError) as error:
+            await _create_portal_order(service, user, link)
+        assert error.value.code == "PORTAL_RATE_LIMITED"
+        assert "秒" in error.value.message
+        assert error.value.wait_seconds is not None
+        assert error.value.wait_seconds > 0
+    finally:
+        await store.close()
+
+
+async def test_portal_edit_cooldown(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path, portal_edit_cooldown_seconds=300
+    )
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        await service.update_order(
+            int(user["id"]), order_id, title="新标题"
+        )
+        with pytest.raises(ToolError) as error:
+            await service.update_order(
+                int(user["id"]), order_id, title="再次修改"
+            )
+        assert error.value.code == "PORTAL_RATE_LIMITED"
+    finally:
+        await store.close()
+
+
+async def test_portal_submit_cooldown_counts_create(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path, portal_submit_cooldown_seconds=300
+    )
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        with pytest.raises(ToolError) as error:
+            await service.order_action(
+                int(user["id"]), order_id, "submit_review"
+            )
+        assert error.value.code == "PORTAL_RATE_LIMITED"
+        assert error.value.wait_seconds is not None
+        assert error.value.wait_seconds > 0
+    finally:
+        await store.close()
+
+
+async def test_portal_review_limit_24h(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path, portal_review_limit_24h=1
+    )
+    try:
+        await _create_portal_order(service, user, link)
+        with pytest.raises(ToolError) as error:
+            await _create_portal_order(service, user, link)
+        assert error.value.code == "PORTAL_REVIEW_LIMIT"
+        assert "1 次" in error.value.message
+        assert error.value.wait_seconds is not None
+        assert error.value.wait_seconds > 0
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "90"
+    finally:
+        await store.close()
+
+
+async def test_portal_review_limit_counts_submit(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path,
+        portal_review_limit_24h=2,
+        portal_submit_cooldown_seconds=0,
+    )
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        await service.order_action(
+            int(user["id"]), order_id, "submit_review"
+        )
+        with pytest.raises(ToolError) as error:
+            await service.order_action(
+                int(user["id"]), order_id, "submit_review"
+            )
+        assert error.value.code == "PORTAL_REVIEW_LIMIT"
+        assert "2 次" in error.value.message
+    finally:
+        await store.close()
+
+
+async def test_portal_create_failure_does_not_consume_quota(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path, portal_create_cooldown_seconds=300
+    )
+    try:
+        ads.create_ad_error = ToolError(
+            "ADS_API_ERROR", "boom", status=502
+        )
+        with pytest.raises(ToolError):
+            await _create_portal_order(service, user, link)
+        ads.create_ad_error = None
+        await _create_portal_order(service, user, link)
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "90"
+    finally:
+        await store.close()
+
+
+async def test_portal_edit_failure_does_not_consume_cooldown(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path, portal_edit_cooldown_seconds=300
+    )
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        ads.edit_ad_error = ToolError(
+            "ADS_API_ERROR", "boom", status=502
+        )
+        with pytest.raises(ToolError):
+            await service.update_order(
+                int(user["id"]), order_id, title="失败修改"
+            )
+        ads.edit_ad_error = None
+        updated = await service.update_order(
+            int(user["id"]), order_id, title="成功修改"
+        )
+        assert updated["order"]["title"] == "成功修改"
+    finally:
+        await store.close()
+
+
+async def test_portal_submit_failure_does_not_consume_quota(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path,
+        portal_review_limit_24h=2,
+        portal_submit_cooldown_seconds=0,
+    )
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        ads.ad_action_error = ToolError(
+            "ADS_API_ERROR", "boom", status=502
+        )
+        with pytest.raises(ToolError):
+            await service.order_action(
+                int(user["id"]), order_id, "submit_review"
+            )
+        ads.ad_action_error = None
+        updated = await service.order_action(
+            int(user["id"]), order_id, "submit_review"
+        )
+        assert updated["order"]["status"] == "in_review"
+    finally:
+        await store.close()
+
+
+async def test_portal_user_delete_refund_records_order_id(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        result = await service.order_action(
+            int(user["id"]), order_id, "delete"
+        )
+        assert result["refund_ton"] == "10"
+        assert result["balance_ton"] == "100"
+        transactions = await store.list_portal_transactions(int(user["id"]))
+        refunds = [item for item in transactions if item["kind"] == "refund"]
+        assert len(refunds) == 1
+        assert int(refunds[0]["order_id"]) == order_id
+    finally:
+        await store.close()

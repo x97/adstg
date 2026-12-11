@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -327,6 +327,19 @@ CREATE TABLE IF NOT EXISTS portal_assets (
 
 CREATE INDEX IF NOT EXISTS idx_portal_assets_user
     ON portal_assets (user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS portal_action_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    order_id INTEGER,
+    action TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_portal_action_events_user
+    ON portal_action_events (user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_portal_action_events_order
+    ON portal_action_events (order_id, created_at);
 """
 
 _UPSERT_ACCOUNT_SQL = """
@@ -2550,6 +2563,146 @@ class ChannelStore:
 
         return await self._call(do)
 
+    # ---- portal action rate limits ---------------------------------------
+
+    async def reserve_portal_action(
+        self,
+        *,
+        user_id: int,
+        action: str,
+        order_id: int | None = None,
+        cooldown_seconds: int = 0,
+        limit_24h: int = 0,
+    ) -> tuple[dict[str, Any] | None, str | None, int]:
+        """Reserve a portal action slot, enforcing cooldown and 24h limit.
+
+        Returns ``(event_row, deny_reason, wait_seconds)``.  ``deny_reason`` is
+        ``"cooldown"`` or ``"limit"`` when the action is refused.  The caller
+        must delete the returned event with :meth:`release_portal_action` if
+        the upstream operation fails.
+        """
+
+        def do() -> tuple[dict[str, Any] | None, str | None, int]:
+            assert self._conn is not None
+            now = datetime.now(UTC)
+            now_iso = now.isoformat(timespec="seconds")
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if limit_24h > 0:
+                    since = (now - timedelta(hours=24)).isoformat(
+                        timespec="seconds"
+                    )
+                    row = self._conn.execute(
+                        "SELECT COUNT(*) AS total, MIN(created_at) AS oldest "
+                        "FROM portal_action_events WHERE user_id = ? "
+                        "AND created_at >= ? "
+                        "AND action IN ('create', 'submit')",
+                        (int(user_id), since),
+                    ).fetchone()
+                    total = int(row["total"] or 0) if row else 0
+                    if total >= limit_24h:
+                        wait = 24 * 3600
+                        oldest = str(row["oldest"] or "") if row else ""
+                        if oldest:
+                            try:
+                                next_at = datetime.fromisoformat(oldest) + (
+                                    timedelta(hours=24)
+                                )
+                                wait = max(
+                                    1,
+                                    int((next_at - now).total_seconds()),
+                                )
+                            except ValueError:
+                                pass
+                        self._conn.rollback()
+                        return None, "limit", wait
+                if cooldown_seconds > 0:
+                    if action == "create":
+                        row = self._conn.execute(
+                            "SELECT created_at FROM portal_action_events "
+                            "WHERE user_id = ? AND action = 'create' "
+                            "ORDER BY created_at DESC LIMIT 1",
+                            (int(user_id),),
+                        ).fetchone()
+                    elif action == "submit":
+                        row = self._conn.execute(
+                            "SELECT created_at FROM portal_action_events "
+                            "WHERE order_id = ? "
+                            "AND action IN ('create', 'submit') "
+                            "ORDER BY created_at DESC LIMIT 1",
+                            (int(order_id or 0),),
+                        ).fetchone()
+                    else:
+                        row = self._conn.execute(
+                            "SELECT created_at FROM portal_action_events "
+                            "WHERE order_id = ? AND action = ? "
+                            "ORDER BY created_at DESC LIMIT 1",
+                            (int(order_id or 0), action),
+                        ).fetchone()
+                    if row:
+                        try:
+                            last = datetime.fromisoformat(
+                                str(row["created_at"])
+                            )
+                        except ValueError:
+                            last = None
+                        if last is not None:
+                            elapsed = (now - last).total_seconds()
+                            if elapsed < cooldown_seconds:
+                                wait = max(
+                                    1,
+                                    int(cooldown_seconds - elapsed) + 1,
+                                )
+                                self._conn.rollback()
+                                return None, "cooldown", wait
+                cursor = self._conn.execute(
+                    "INSERT INTO portal_action_events "
+                    "(user_id, order_id, action, created_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (
+                        int(user_id),
+                        int(order_id) if order_id else None,
+                        action,
+                        now_iso,
+                    ),
+                )
+                event_id = int(cursor.lastrowid or 0)
+                event = self._conn.execute(
+                    "SELECT * FROM portal_action_events WHERE id = ?",
+                    (event_id,),
+                ).fetchone()
+                self._conn.commit()
+                return (dict(event) if event else None), None, 0
+            except Exception:
+                self._conn.rollback()
+                raise
+
+        return await self._call(do)
+
+    async def release_portal_action(self, event_id: int) -> None:
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM portal_action_events WHERE id = ?",
+                    (int(event_id),),
+                )
+
+        await self._call(do)
+
+    async def attach_portal_action_order(
+        self, event_id: int, order_id: int
+    ) -> None:
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE portal_action_events SET order_id = ? WHERE id = ?",
+                    (int(order_id), int(event_id)),
+                )
+
+        await self._call(do)
+
     # ---- portal promotion links -----------------------------------------
 
     async def create_portal_link(
@@ -2993,6 +3146,114 @@ class ChannelStore:
                     "SELECT * FROM portal_orders WHERE id = ?", (int(order_id),)
                 ).fetchone()
                 return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def close_portal_order(
+        self,
+        order_id: int,
+        *,
+        refund: object = "0",
+        upstream_status: str = "deleted",
+        reason: str = "",
+    ) -> tuple[
+        dict[str, Any] | None,
+        dict[str, Any] | None,
+        dict[str, Any] | None,
+        Decimal,
+    ]:
+        """Mark an order deleted and refund it at most once.
+
+        The conditional ``UPDATE`` is the idempotency anchor: concurrent sync
+        workers or a user delete race can only let one caller through.  Only
+        ``source == "portal"`` orders can be refunded, and the amount is capped
+        at the order's ``budget_input``.
+        """
+        parsed = max(to_money(refund), Decimal("0"))
+
+        def do() -> tuple[
+            dict[str, Any] | None,
+            dict[str, Any] | None,
+            dict[str, Any] | None,
+            Decimal,
+        ]:
+            assert self._conn is not None
+            now = _now()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                order_row = self._conn.execute(
+                    "SELECT * FROM portal_orders WHERE id = ?",
+                    (int(order_id),),
+                ).fetchone()
+                if order_row is None:
+                    self._conn.rollback()
+                    return None, None, None, Decimal("0")
+                order = dict(order_row)
+                user_row = self._conn.execute(
+                    "SELECT * FROM portal_users WHERE id = ?",
+                    (int(order["user_id"]),),
+                ).fetchone()
+                transaction: dict[str, Any] | None = None
+                actual = Decimal("0")
+                closed = (
+                    order.get("deleted_at") is not None
+                    or order.get("revoked_at") is not None
+                    or str(order.get("status") or "") == "deleted"
+                )
+                if not closed:
+                    cursor = self._conn.execute(
+                        "UPDATE portal_orders SET status = 'deleted', "
+                        "upstream_status = ?, deleted_at = ?, "
+                        "remaining_budget = '0', last_synced_at = ?, "
+                        "updated_at = ? "
+                        "WHERE id = ? AND deleted_at IS NULL "
+                        "AND revoked_at IS NULL AND status <> 'deleted'",
+                        (
+                            str(upstream_status or "deleted"),
+                            now,
+                            now,
+                            now,
+                            int(order_id),
+                        ),
+                    )
+                    if cursor.rowcount == 1:
+                        if (
+                            str(order.get("source") or "") == "portal"
+                            and parsed > 0
+                        ):
+                            cap = to_money(order.get("budget_input") or "0")
+                            amount = min(parsed, cap)
+                            if amount > 0:
+                                _, transaction = (
+                                    self._adjust_portal_balance_tx(
+                                        self._conn,
+                                        user_id=int(order["user_id"]),
+                                        amount=amount,
+                                        kind="refund",
+                                        description=reason
+                                        or f"投流订单 #{order_id} 删除退款",
+                                        order_id=int(order_id),
+                                    )
+                                )
+                                actual = amount
+                        order_row = self._conn.execute(
+                            "SELECT * FROM portal_orders WHERE id = ?",
+                            (int(order_id),),
+                        ).fetchone()
+                        user_row = self._conn.execute(
+                            "SELECT * FROM portal_users WHERE id = ?",
+                            (int(order["user_id"]),),
+                        ).fetchone()
+                self._conn.commit()
+                return (
+                    dict(order_row) if order_row else None,
+                    dict(user_row) if user_row else None,
+                    transaction,
+                    actual,
+                )
+            except Exception:
+                self._conn.rollback()
+                raise
 
         return await self._call(do)
 

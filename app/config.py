@@ -113,6 +113,11 @@ class Settings(BaseSettings):
     portal_currency_label: str = "Gram"
     portal_session_ttl_days: int = Field(default=30, ge=1, le=365)
     portal_sync_interval_seconds: int = Field(default=120, ge=0, le=3600)
+    # Review-action limits for portal users. 0 disables each limit.
+    portal_create_cooldown_seconds: int = Field(default=300, ge=0, le=86400)
+    portal_edit_cooldown_seconds: int = Field(default=300, ge=0, le=86400)
+    portal_submit_cooldown_seconds: int = Field(default=300, ge=0, le=86400)
+    portal_review_limit_24h: int = Field(default=15, ge=0, le=1000)
 
     @property
     def webhook_url(self) -> str:

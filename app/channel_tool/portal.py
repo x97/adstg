@@ -16,6 +16,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import structlog
 
@@ -610,6 +611,64 @@ class PortalService:
         except Exception:  # noqa: BLE001 - never mask the original error
             logger.exception("portal_refund_failed", user_id=user_id)
 
+    # ---- review-rate limits ----------------------------------------------
+
+    def _local_time(self, value: datetime) -> str:
+        try:
+            zone = ZoneInfo(self._settings.default_timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            zone = ZoneInfo("Asia/Shanghai")
+        return value.astimezone(zone).strftime("%m-%d %H:%M")
+
+    async def _reserve_action(
+        self,
+        user_id: int,
+        *,
+        action: str,
+        cooldown_seconds: int,
+        limit_24h: int,
+        order_id: int | None = None,
+    ) -> dict[str, Any]:
+        event, deny, wait = await self._store.reserve_portal_action(
+            user_id=user_id,
+            action=action,
+            order_id=order_id,
+            cooldown_seconds=int(cooldown_seconds or 0),
+            limit_24h=int(limit_24h or 0),
+        )
+        if deny == "cooldown":
+            raise ToolError(
+                "PORTAL_RATE_LIMITED",
+                f"操作过于频繁，请等待 {wait} 秒后再试",
+                status=429,
+                wait_seconds=wait,
+            )
+        if deny == "limit":
+            retry_at = datetime.now(UTC) + timedelta(seconds=wait)
+            raise ToolError(
+                "PORTAL_REVIEW_LIMIT",
+                "操作过于频繁：24 小时内创建或提交审核的次数"
+                f"已达上限（{limit_24h} 次），"
+                f"请于 {self._local_time(retry_at)} 后再试",
+                status=429,
+                wait_seconds=wait,
+            )
+        if event is None:
+            raise ToolError(
+                "PORTAL_RATE_LIMITED", "操作过于频繁，请稍后再试", status=429
+            )
+        return event
+
+    async def _release_action(self, event: dict[str, Any] | None) -> None:
+        if not event:
+            return
+        try:
+            await self._store.release_portal_action(int(event["id"]))
+        except Exception:  # noqa: BLE001 - never mask the original error
+            logger.warning(
+                "portal_action_release_failed", event_id=event.get("id")
+            )
+
     # ---- target channels -------------------------------------------------
 
     async def resolve_targets(
@@ -821,33 +880,42 @@ class PortalService:
                 status=400,
             )
 
-        asset_id: int | None = None
-        if photo_asset_id is not None:
-            asset = await self._store.get_portal_asset(
-                int(photo_asset_id), user_id=user_id
-            )
-            if asset is None:
-                raise ToolError(
-                    "PORTAL_IMAGE_NOT_FOUND", "广告图片不存在", status=404
-                )
-            photo_data = bytes(asset["data"])
-            asset_id = int(asset["id"])
-        elif photo_data:
-            if len(photo_data) > _IMAGE_MAX_BYTES:
-                raise ToolError(
-                    "PORTAL_IMAGE_TOO_LARGE", "广告图片不能超过 12 MB", status=400
-                )
-            asset = await self._store.create_portal_asset(
-                user_id,
-                photo_data,
-                _image_media_type(photo_data),
-                price_ton="0",
-            )
-            asset_id = int(asset["id"])
+        event = await self._reserve_action(
+            user_id,
+            action="create",
+            cooldown_seconds=self._settings.portal_create_cooldown_seconds,
+            limit_24h=self._settings.portal_review_limit_24h,
+        )
 
-        account = await self._choose_account(ordered_budget)
-        account_id = str(account.account_id)
+        asset_id: int | None = None
         try:
+            if photo_asset_id is not None:
+                asset = await self._store.get_portal_asset(
+                    int(photo_asset_id), user_id=user_id
+                )
+                if asset is None:
+                    raise ToolError(
+                        "PORTAL_IMAGE_NOT_FOUND", "广告图片不存在", status=404
+                    )
+                photo_data = bytes(asset["data"])
+                asset_id = int(asset["id"])
+            elif photo_data:
+                if len(photo_data) > _IMAGE_MAX_BYTES:
+                    raise ToolError(
+                        "PORTAL_IMAGE_TOO_LARGE",
+                        "广告图片不能超过 12 MB",
+                        status=400,
+                    )
+                asset = await self._store.create_portal_asset(
+                    user_id,
+                    photo_data,
+                    _image_media_type(photo_data),
+                    price_ton="0",
+                )
+                asset_id = int(asset["id"])
+
+            account = await self._choose_account(ordered_budget)
+            account_id = str(account.account_id)
             order, _ = await self._store.create_portal_order(
                 user_id=user_id,
                 source="portal",
@@ -873,10 +941,24 @@ class PortalService:
                 debit_description=f"投流下单：{link.get('title') or '推广链接'}",
             )
         except InsufficientPortalBalance as exc:
+            await self._release_action(event)
             raise ToolError(
                 "PORTAL_BALANCE_LOW", str(exc), status=400
             ) from None
+        except Exception:
+            await self._release_action(event)
+            raise
         order_id = int(order["id"])
+        try:
+            await self._store.attach_portal_action_order(
+                int(event["id"]), order_id
+            )
+        except Exception:  # noqa: BLE001 - the review still counts
+            logger.warning(
+                "portal_action_attach_failed",
+                event_id=event.get("id"),
+                order_id=order_id,
+            )
         try:
             created = await self._ads.create_ad(
                 account_id,
@@ -893,6 +975,7 @@ class PortalService:
                 submit_for_review=True,
             )
         except Exception as exc:  # noqa: BLE001 - refund before re-raising
+            await self._release_action(event)
             message = str(exc)[:500] or "Telegram Ads 创建失败"
             await self._store.update_portal_order(
                 order_id,
@@ -949,16 +1032,26 @@ class PortalService:
     async def _sync_one(self, order: dict[str, Any]) -> dict[str, Any]:
         if self._ads is None:
             return order
+        if str(order.get("status") or "") in {"deleted", "failed", "revoked"}:
+            return order
         ad_id = int(order.get("ad_id") or 0)
         account_id = str(order.get("ads_account_id") or "")
         if ad_id <= 0 or not account_id:
             return order
         try:
             ad = await self._ads.get_ad(account_id, ad_id)
+        except ToolError as exc:
+            if exc.code == "ADS_NOT_FOUND":
+                return await self._close_missing_order(order)
+            return order
         except Exception:  # noqa: BLE001 - keep the cached row on API errors
             return order
         if ad is None:
-            return order
+            return await self._close_missing_order(order)
+        if str(ad.get("status") or "") == "deleted":
+            return await self._close_missing_order(
+                order, remaining=ad.get("remaining_budget")
+            )
         decline = ad.get("decline_reason")
         decline_text = (
             json.dumps(decline, ensure_ascii=False) if isinstance(decline, dict) else ""
@@ -980,6 +1073,39 @@ class PortalService:
             photo_url=photo_url,
             last_synced_at=_now(),
         )
+        return updated or order
+
+    async def _close_missing_order(
+        self, order: dict[str, Any], *, remaining: object = None
+    ) -> dict[str, Any]:
+        refund = Decimal("0")
+        if str(order.get("source") or "") == "portal":
+            factor = self._factor() or Decimal("1")
+            raw_remaining = (
+                remaining
+                if remaining is not None
+                else order.get("remaining_budget") or "0"
+            )
+            refund = min(
+                to_money(order.get("budget_input") or "0"),
+                to_money(to_money(raw_remaining) / factor),
+            )
+        updated, _user, transaction, actual = (
+            await self._store.close_portal_order(
+                int(order["id"]),
+                refund=refund,
+                upstream_status="missing",
+                reason=f"投流订单 #{order['id']} 上游删除退款",
+            )
+        )
+        if transaction is not None:
+            logger.warning(
+                "portal_order_upstream_missing",
+                order_id=order.get("id"),
+                ad_id=order.get("ad_id"),
+                ads_account_id=order.get("ads_account_id"),
+                refund=money_str(actual),
+            )
         return updated or order
 
     async def sync_user_orders(
@@ -1072,7 +1198,22 @@ class PortalService:
                 raise ToolError(
                     "PORTAL_ADS_UNAVAILABLE", "投流服务暂不可用", status=503
                 )
-            ad = await self._ads.ad_action(account_id, ad_id, action)
+            event: dict[str, Any] | None = None
+            if action == "submit_review":
+                event = await self._reserve_action(
+                    user_id,
+                    action="submit",
+                    order_id=order_id,
+                    cooldown_seconds=(
+                        self._settings.portal_submit_cooldown_seconds
+                    ),
+                    limit_24h=self._settings.portal_review_limit_24h,
+                )
+            try:
+                ad = await self._ads.ad_action(account_id, ad_id, action)
+            except Exception:
+                await self._release_action(event)
+                raise
             updated = await self._store.update_portal_order(
                 order_id,
                 status=self._local_status(ad),
@@ -1101,26 +1242,23 @@ class PortalService:
                     to_money(order.get("budget_input") or "0"),
                     to_money(returned / factor),
                 )
-            if refund > 0:
-                await self._store.adjust_portal_balance(
-                    user_id,
-                    refund,
-                    kind="refund",
-                    description=f"投流订单 #{order_id} 删除退款",
+            updated, refreshed, _transaction, actual = (
+                await self._store.close_portal_order(
+                    order_id,
+                    refund=refund,
+                    upstream_status="deleted",
+                    reason=f"投流订单 #{order_id} 删除退款",
                 )
-            updated = await self._store.update_portal_order(
-                order_id,
-                status="deleted",
-                deleted_at=_now(),
-                remaining_budget="0",
-                last_synced_at=_now(),
             )
-            refreshed = await self._store.get_portal_user(user_id) or {}
+            if updated is None:
+                raise ToolError(
+                    "PORTAL_ORDER_NOT_FOUND", "投流订单不存在", status=404
+                )
             return {
-                "order": self._public_order(updated or order),
-                "refund_ton": money_str(refund),
+                "order": self._public_order(updated),
+                "refund_ton": money_str(actual),
                 "balance_ton": money_str(
-                    refreshed.get("balance_ton") or "0"
+                    (refreshed or {}).get("balance_ton") or "0"
                 ),
             }
         raise ToolError(
@@ -1186,14 +1324,25 @@ class PortalService:
             raise ToolError(
                 "PORTAL_EDIT_EMPTY", "没有需要修改的内容", status=400
             )
-        ad = await self._ads.edit_ad(
-            account_id,
-            ad_id,
-            title=clean_title,
-            text=clean_text,
-            cpm=float(ordered_cpm) if ordered_cpm is not None else None,
-            impression_frequency=impression_frequency,
+        event = await self._reserve_action(
+            user_id,
+            action="edit",
+            order_id=order_id,
+            cooldown_seconds=self._settings.portal_edit_cooldown_seconds,
+            limit_24h=0,
         )
+        try:
+            ad = await self._ads.edit_ad(
+                account_id,
+                ad_id,
+                title=clean_title,
+                text=clean_text,
+                cpm=float(ordered_cpm) if ordered_cpm is not None else None,
+                impression_frequency=impression_frequency,
+            )
+        except Exception:
+            await self._release_action(event)
+            raise
         fields: dict[str, Any] = {
             "status": self._local_status(ad),
             "upstream_status": str(ad.get("status") or ""),
