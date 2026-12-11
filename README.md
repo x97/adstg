@@ -15,6 +15,7 @@ python -m app.channel_tool
 ## 功能
 
 - 多账号同时登录，汇总所有可管理频道
+- Telegram API 应用：用手机号自动登录 my.telegram.org 注册应用并保存 `api_id`/`api_hash`，同一手机号直接复用
 - 创建频道、修改资料、转让频道
 - 定时内容：每个频道最多一个任务，支持预览、立即发送、暂停/恢复、删除和历史
 - BotFather 机器人：创建、资料、头像、落地页图、token、转让

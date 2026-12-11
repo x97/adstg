@@ -53,6 +53,7 @@ from app.channel_tool.service import (
     ToolError,
     translate_exception,
 )
+from app.channel_tool.telegram_apps import TelegramAppService
 from app.channel_tool.telegram_login import TelegramLoginService
 from app.channel_tool.traffic import TrafficScheduler, TrafficService
 from app.channel_tool.traffic_web import register_traffic_routes
@@ -161,6 +162,15 @@ class VerifyCodeBody(BaseModel):
 class VerifyPasswordBody(BaseModel):
     session_name: str = Field(min_length=1, max_length=32)
     password: str = Field(min_length=1, max_length=256)
+
+
+class TelegramAppStartBody(BaseModel):
+    phone: str = Field(min_length=6, max_length=32)
+
+
+class TelegramAppVerifyBody(BaseModel):
+    attempt_id: str = Field(min_length=1, max_length=128)
+    code: str = Field(min_length=1, max_length=32)
 
 
 class DisconnectBody(BaseModel):
@@ -415,6 +425,7 @@ def create_app(
     clone_stack: CloneStack | None = None,
     ads_service: AdsService | None = None,
     ai_service: Any = None,
+    telegram_apps: TelegramAppService | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     configure_logging(settings.log_level)
@@ -571,6 +582,12 @@ def create_app(
             if traffic is not None:
                 with suppress(Exception):
                     await traffic.close()
+            telegram_app_service = getattr(app.state, "telegram_apps", None)
+            if telegram_app_service is not None:
+                closer = getattr(telegram_app_service, "close", None)
+                if closer is not None:
+                    with suppress(Exception):
+                        await closer()
             await manager.shutdown()
 
     app = FastAPI(
@@ -583,6 +600,9 @@ def create_app(
     app.state.settings = settings
     app.state.manager = manager
     app.state.telegram_login = TelegramLoginService(manager, settings)
+    app.state.telegram_apps = telegram_apps or TelegramAppService(
+        settings, getattr(manager, "store", None)
+    )
     app.state.access_password_hash = hashlib.sha256(
         password.encode("utf-8")
     ).digest()
@@ -1056,6 +1076,24 @@ def create_app(
                     "channel_tool_campaign_sync_after_channel_sync_failed",
                     error_type=type(exc).__name__,
                 )
+        return {"ok": True, "data": data}
+
+    # ---- Telegram API apps ------------------------------------------------
+
+    @app.post("/api/telegram-apps/start")
+    async def start_telegram_app(
+        request: Request, body: TelegramAppStartBody
+    ) -> dict[str, Any]:
+        data = await request.app.state.telegram_apps.start(body.phone)
+        return {"ok": True, "data": data}
+
+    @app.post("/api/telegram-apps/verify")
+    async def verify_telegram_app(
+        request: Request, body: TelegramAppVerifyBody
+    ) -> dict[str, Any]:
+        data = await request.app.state.telegram_apps.verify(
+            body.attempt_id, body.code
+        )
         return {"ok": True, "data": data}
 
     # ---- channels ---------------------------------------------------------

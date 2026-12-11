@@ -269,6 +269,40 @@
             <div id="accounts-list" class="account-list"></div>
           </div>
 
+          <div class="card" id="telegram-app-card">
+            <div class="row between wrap">
+              <div>
+                <h3>Telegram API 应用</h3>
+                <p class="muted small-text telegram-app-subtitle">
+                  没有 API ID / API Hash？用该账号的手机号自动登录 my.telegram.org 并注册应用。
+                  验证码会通过 Telegram 发给该账号已登录的客户端，不是短信。
+                </p>
+              </div>
+            </div>
+            <form id="telegram-app-form" class="stack">
+              <label>手机号（国际格式）
+                <input id="telegram-app-phone" type="tel" placeholder="+8613800138000"
+                       autocomplete="tel" required>
+              </label>
+              <div class="row wrap">
+                <button type="submit" class="primary">获取 / 注册 API 凭据</button>
+                <span class="muted small-text">同一手机号已注册过时，会直接返回已保存的凭据。</span>
+              </div>
+            </form>
+            <form id="telegram-app-code-form" class="stack" hidden>
+              <p id="telegram-app-code-hint" class="muted"></p>
+              <label>Telegram 验证码
+                <input id="telegram-app-code" type="text" inputmode="numeric"
+                       autocomplete="one-time-code" maxlength="20" required>
+              </label>
+              <div class="row wrap">
+                <button type="submit" class="primary">验证并创建应用</button>
+                <button type="button" id="telegram-app-code-cancel" class="ghost">取消</button>
+              </div>
+            </form>
+            <div id="telegram-app-result" class="result stack" hidden></div>
+          </div>
+
           </div>
 
           <div id="account-panel-ads" class="account-type-panel" hidden>

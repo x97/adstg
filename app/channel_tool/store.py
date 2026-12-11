@@ -128,6 +128,19 @@ CREATE TABLE IF NOT EXISTS web_sessions (
 CREATE INDEX IF NOT EXISTS idx_web_sessions_expires
     ON web_sessions (expires_at);
 
+CREATE TABLE IF NOT EXISTS telegram_api_apps (
+    phone_number TEXT PRIMARY KEY,
+    api_id INTEGER NOT NULL,
+    api_hash TEXT NOT NULL,
+    app_title TEXT NOT NULL DEFAULT '',
+    app_shortname TEXT NOT NULL DEFAULT '',
+    app_url TEXT NOT NULL DEFAULT '',
+    app_platform TEXT NOT NULL DEFAULT '',
+    app_desc TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS traffic_sites (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -341,6 +354,8 @@ class ChannelStore:
         targets = (
             ("accounts", "phone_number"),
             ("accounts", "api_hash"),
+            ("telegram_api_apps", "phone_number"),
+            ("telegram_api_apps", "api_hash"),
             ("telegram_sessions", "session_string"),
             ("managed_bots", "token"),
             ("ads_tokens", "token"),
@@ -634,6 +649,93 @@ class ChannelStore:
                 (clean,),
             ).fetchone()
             return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def upsert_telegram_api_app(
+        self,
+        *,
+        phone_number: str,
+        api_id: int,
+        api_hash: str,
+        app_title: str = "",
+        app_shortname: str = "",
+        app_url: str = "",
+        app_platform: str = "",
+        app_desc: str = "",
+    ) -> None:
+        """Save an app created at my.telegram.org, keyed by the account phone.
+
+        The phone and hash are encrypted because deterministic encryption keeps
+        the phone key stable for later lookups.
+        """
+        now = _now()
+        encrypted_phone = self._encrypt(phone_number)
+        encrypted_hash = self._encrypt(api_hash)
+
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO telegram_api_apps (
+                        phone_number, api_id, api_hash, app_title, app_shortname,
+                        app_url, app_platform, app_desc, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(phone_number) DO UPDATE SET
+                        api_id = excluded.api_id,
+                        api_hash = excluded.api_hash,
+                        app_title = excluded.app_title,
+                        app_shortname = excluded.app_shortname,
+                        app_url = excluded.app_url,
+                        app_platform = excluded.app_platform,
+                        app_desc = excluded.app_desc,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        encrypted_phone,
+                        int(api_id),
+                        encrypted_hash,
+                        app_title,
+                        app_shortname,
+                        app_url,
+                        app_platform,
+                        app_desc,
+                        now,
+                        now,
+                    ),
+                )
+
+        await self._call(do)
+
+    async def get_telegram_api_app(
+        self, phone_number: str
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM telegram_api_apps WHERE phone_number = ?",
+                (self._encrypt(phone_number),),
+            ).fetchone()
+            return self._decrypt_item(dict(row)) if row else None
+
+        return await self._call(do)
+
+    async def get_account_by_phone(self, phone_number: str) -> dict[str, Any] | None:
+        """Find an active account with saved API credentials for this phone."""
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                """
+                SELECT * FROM accounts
+                WHERE phone_number = ? AND is_active = 1
+                  AND api_id IS NOT NULL AND api_hash IS NOT NULL AND api_hash <> ''
+                ORDER BY last_login_at DESC
+                LIMIT 1
+                """,
+                (self._encrypt(phone_number),),
+            ).fetchone()
+            return self._decrypt_item(dict(row)) if row else None
 
         return await self._call(do)
 

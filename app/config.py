@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     channel_tool_sync_concurrency: int = Field(default=3, ge=1, le=10)
     channel_tool_auto_connect: bool = True
 
+    # Optional proxy for my.telegram.org app registration; falls back to
+    # TELEGRAM_PROXY when empty.
+    telegram_app_proxy: str = ""
+
     # Telegram Ads (official promoteapi.telegram.org) integration.
     telegram_ads_proxy: str = ""
 

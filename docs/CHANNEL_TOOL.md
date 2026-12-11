@@ -15,12 +15,12 @@
 - **克隆机器人**：在网页创建、启停、删除克隆机器人并选择主题，运行在网页进程内
 - **左侧菜单 + 懒加载**：页面打开时只加载账号和频道列表；定时内容、机器人、克隆、投流、账号配置在首次切换对应 Tab 时加载，避免打开页面就请求全部接口
 
-> 不在范围内：自动注册 Telegram 账号。注册需要手机号和短信验证码，批量自动注册通常违反 Telegram 服务条款。请先在官方客户端注册好账号，再用本工具登录管理。
+> 不在范围内：自动注册 Telegram 用户账号。注册需要手机号和短信验证码，批量自动注册通常违反 Telegram 服务条款。请先在官方客户端注册好账号，再用本工具登录管理。（自动注册的是 my.telegram.org 的 **API 应用**，见 1.2。）
 
 ## 前置条件
 
 1. Python 3.12+，使用项目 venv。
-2. 在 <https://my.telegram.org> 创建应用，拿到 `api_id` 和 `api_hash`。
+2. 在 <https://my.telegram.org> 创建应用，拿到 `api_id` 和 `api_hash`；也可以在「账号 → Telegram 账号 → Telegram API 应用」里自动注册（见 1.2）。
 3. 已注册好的多个 Telegram 账号；每个账号第一次都需要单独输入手机号、验证码和（如有）两步验证密码。
 4. 要转让频道时，目标用户必须**已经是频道成员**；可让目标先加入频道，或由你手动邀请。
 
@@ -45,6 +45,8 @@ CHANNEL_TOOL_DB_PATH=data/channel_tool/channel_tool.db
 CHANNEL_TOOL_AUTH_TTL_HOURS=168
 CHANNEL_TOOL_SYNC_CONCURRENCY=3
 CHANNEL_TOOL_AUTO_CONNECT=true
+# 自动注册 my.telegram.org 应用时使用的代理（可选；留空回退 TELEGRAM_PROXY）
+TELEGRAM_APP_PROXY=
 
 # 定时内容（复用原 Bot 的 PostgreSQL）
 DATABASE_URL=postgresql+asyncpg://autotg:autotg@localhost:5432/autotg
@@ -131,6 +133,18 @@ Telegram 频道工具已启动
 5. 退出登录后访问首页，默认进入 Telegram 授权登录；密码登录只保留在 `/passwd_login`，不会出现在默认登录页。
 
 Token 会先通过 Bot API `getMe` 校验，再加密保存到 SQLite。只有允许列表中的用户 ID 能登录；未配置 Token 或允许列表为空时，Telegram 按钮不会显示，密码登录可用。两者都配置后，登录页只显示 Telegram 授权登录，密码登录自动关闭；清除 Token 或临时设置 `CHANNEL_TOOL_PASSWORD_LOGIN_ALWAYS=true` 可恢复密码登录。OAuth 返回的签名数据位于 URL fragment，由 `telegram-callback.js` 读取后提交到服务端做 HMAC-SHA256 校验。
+
+### 1.2 自动注册 API 应用（可选）
+
+Telegram 账号 Tab 下方的「Telegram API 应用」可以免去手动打开 my.telegram.org：
+
+1. 填手机号，点「获取 / 注册 API 凭据」。
+2. 如果该手机号在本站注册过，会直接返回已保存的 `api_id` / `api_hash`，不会再次登录 Telegram。
+3. 否则 Telegram 会把验证码发到该账号已登录的客户端（不是短信）；输入验证码后，工具自动登录 my.telegram.org、填写应用信息并创建应用。
+4. 如果该账号在 Telegram 上已有应用，会直接读取并保存它的凭据，不再重复创建。
+5. 结果里的「填入添加账号表单」可把凭据带回添加账号流程。
+
+手机号、`api_hash` 加密保存在本机 SQLite 的 `telegram_api_apps` 表；自动生成的应用名称、短名、平台、描述等注册信息只保存下来，不在网页展示。自动注册依赖服务器能访问 `my.telegram.org`；如果 Telegram 拒绝来自机房 IP 的创建请求，可配置 `TELEGRAM_APP_PROXY` 使用住宅出口，或改用手动注册。
 
 ### 2. 同步并查看全部频道
 

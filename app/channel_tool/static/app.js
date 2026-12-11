@@ -11,6 +11,8 @@ const state = {
   currentChannel: null,
   pendingSession: null,
   pendingPhones: {},
+  telegramAppAttemptId: null,
+  telegramAppPhone: "",
   connectPoll: null,
   bootSynced: false,
   contentChannelId: null,
@@ -1272,6 +1274,143 @@ function showPasswordForm() {
 function closeLoginPanel() {
   $("add-account-panel").hidden = true;
   state.pendingSession = null;
+}
+
+function telegramAppCredentialRow(label, value) {
+  const row = document.createElement("div");
+  row.className = "row wrap";
+  const name = document.createElement("strong");
+  name.textContent = label;
+  const code = document.createElement("code");
+  code.className = "bot-token-result";
+  code.textContent = String(value);
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "ghost small";
+  copy.textContent = "复制";
+  copy.addEventListener("click", () => void copyText(String(value)));
+  row.append(name, code, copy);
+  return row;
+}
+
+function renderTelegramAppResult(data) {
+  const box = $("telegram-app-result");
+  box.replaceChildren();
+  box.hidden = false;
+  const note = document.createElement("p");
+  note.className = "muted small-text";
+  const reused = data.status === "existing" || data.reused;
+  note.textContent = reused
+    ? "这是本站已保存的 API 凭据，同一手机号不会重复注册；应用注册信息只保存不展示。"
+    : "API 应用已创建，凭据已保存到本机数据库；应用注册信息不会展示，请妥善保管 API Hash。";
+  box.append(note);
+  if (data.saved === false) {
+    const warning = document.createElement("p");
+    warning.className = "warn-text small-text";
+    warning.textContent = "凭据未能写入本机数据库，请立即复制保存；下次可能需要重新注册。";
+    box.append(warning);
+  }
+  box.append(
+    telegramAppCredentialRow("API ID", data.api_id),
+    telegramAppCredentialRow("API Hash", data.api_hash)
+  );
+  const actions = document.createElement("div");
+  actions.className = "row wrap";
+  const fill = document.createElement("button");
+  fill.type = "button";
+  fill.className = "ghost";
+  fill.textContent = "填入添加账号表单";
+  fill.addEventListener("click", () => {
+    openAddAccount();
+    if (state.telegramAppPhone) $("new-phone").value = state.telegramAppPhone;
+    $("new-api-id").value = String(data.api_id);
+    $("new-api-hash").value = String(data.api_hash);
+    $("new-session").focus();
+  });
+  actions.append(fill);
+  box.append(actions);
+}
+
+function resetTelegramAppCodeForm() {
+  state.telegramAppAttemptId = null;
+  $("telegram-app-code-form").hidden = true;
+  $("telegram-app-form").hidden = false;
+  $("telegram-app-code").value = "";
+  $("telegram-app-code-hint").textContent = "";
+}
+
+async function startTelegramApp(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const phone = $("telegram-app-phone").value.trim();
+  if (!phone) {
+    toast("请先填写手机号", "error");
+    return;
+  }
+  state.telegramAppPhone = phone;
+  $("telegram-app-result").hidden = true;
+  withBusy(form, true);
+  try {
+    const data = await api("/api/telegram-apps/start", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ phone }),
+    });
+    if (data.status === "existing") {
+      resetTelegramAppCodeForm();
+      renderTelegramAppResult(data);
+      toast("已返回之前保存的 API 凭据");
+      return;
+    }
+    state.telegramAppAttemptId = data.attempt_id;
+    $("telegram-app-form").hidden = true;
+    $("telegram-app-result").hidden = true;
+    $("telegram-app-code-form").hidden = false;
+    $("telegram-app-code-hint").textContent =
+      `验证码已发送到 ${data.phone_masked || "该手机号"} 的 Telegram，请查看已登录的 Telegram 客户端。`;
+    $("telegram-app-code").value = "";
+    $("telegram-app-code").focus();
+    toast("验证码已发送到 Telegram");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    withBusy(form, false);
+  }
+}
+
+async function verifyTelegramApp(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const attemptId = state.telegramAppAttemptId;
+  const code = $("telegram-app-code").value.trim();
+  if (!attemptId) {
+    toast("验证已过期，请重新获取验证码", "error");
+    resetTelegramAppCodeForm();
+    return;
+  }
+  if (!code) {
+    toast("请输入 Telegram 验证码", "error");
+    return;
+  }
+  withBusy(form, true);
+  try {
+    const data = await api("/api/telegram-apps/verify", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ attempt_id: attemptId, code }),
+    });
+    resetTelegramAppCodeForm();
+    renderTelegramAppResult(data);
+    toast(data.reused ? "已读取已有的 API 凭据" : "API 应用已创建");
+  } catch (error) {
+    $("telegram-app-code").value = "";
+    if (error.code === "TELEGRAM_APP_EXPIRED") {
+      resetTelegramAppCodeForm();
+    }
+    toast(error.message, "error");
+  } finally {
+    withBusy(form, false);
+  }
 }
 
 async function connectAccount(sessionName) {
@@ -2554,6 +2693,15 @@ for (const card of document.querySelectorAll("[data-account-type]")) {
 
 $("add-account-open").addEventListener("click", openAddAccount);
 $("close-login-panel").addEventListener("click", closeLoginPanel);
+$("telegram-app-form").addEventListener("submit", (event) => {
+  void startTelegramApp(event);
+});
+$("telegram-app-code-form").addEventListener("submit", (event) => {
+  void verifyTelegramApp(event);
+});
+$("telegram-app-code-cancel").addEventListener("click", () => {
+  resetTelegramAppCodeForm();
+});
 
 $("add-account-form").addEventListener("submit", async (event) => {
   event.preventDefault();
