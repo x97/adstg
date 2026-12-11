@@ -829,7 +829,8 @@ class BrowserTelegramAppService:
                 status=502,
             ) from None
 
-        for _ in range(10):
+        await page.wait_for_timeout(800)
+        for _ in range(20):
             credentials = await self._read_credentials(page)
             if credentials is not None:
                 return credentials[0], credentials[1], False, app_info
