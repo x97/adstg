@@ -27,7 +27,7 @@ python -m app.channel_tool
 - 用户中心（TG流量引擎）：Telegram 授权登录、TON 余额与消费明细、推广链接选择、
   AI 广告图（按张扣费）、CPM/预算下单、智能分配投流账号、订单暂停/恢复/删除同步
 - 管理员用户管理：用户列表、余额调整、推广链接分配、把管理员投流共享给指定用户
-- 落地页：`/`；管理员后台：`/admin`、`/admin/login`、`/admin/passwd_login`
+- 落地页：`/`；管理员后台：`/tgadmin`、`/tgadmin/login`、`/tgadmin/passwd_login`
 - 左侧菜单 + 按 Tab 懒加载，桌面和手机自适应
 - 全部管理图标使用 SVG
 
@@ -45,7 +45,7 @@ python -m app.channel_tool
 ```
 
 访问 <http://127.0.0.1:8090> 查看落地页；用户中心在 `/portal`，管理员后台在
-`/admin`（登录页 `/admin/login` 或 `/admin/passwd_login`）。
+`/tgadmin`（登录页 `/tgadmin/login` 或 `/tgadmin/passwd_login`）。
 
 本机没有 PostgreSQL 时，可用仓库自带的嵌入式开发库：
 
@@ -138,9 +138,9 @@ sudo bash /opt/adstg-src/deploy/deploy-server.sh
 3. 左侧进入「授权登录」，直接粘贴 Bot Token，填写允许登录的 Telegram
    用户 ID（可用 `@userinfobot` 查询），保存。
 
-未配置 Token 或允许用户 ID 时，`/admin/login` 会跳转到密码登录页。
-配置完成后，`/admin/login` 默认显示 Telegram 授权登录；密码登录只保留在
-`/admin/passwd_login`，不会出现在默认登录页。列表外的用户即使完成 Telegram
+未配置 Token 或允许用户 ID 时，`/tgadmin/login` 会跳转到密码登录页。
+配置完成后，`/tgadmin/login` 默认显示 Telegram 授权登录；密码登录只保留在
+`/tgadmin/passwd_login`，不会出现在默认登录页。列表外的用户即使完成 Telegram
 授权也会被拒绝。用户中心 `/portal` 使用同一个 OAuth 机器人，但不限制允许
 登录的 Telegram 用户 ID。
 
@@ -191,7 +191,7 @@ pytest -q
 - `GET /readyz`：SQLite、数据目录与 PostgreSQL 均可用；否则返回 503
 - `/`：公开落地页
 - `/portal`：用户中心（未登录跳转 `/portal/login`）
-- `/admin`：管理后台（未登录跳转 `/admin/login`）
-- `/admin/login`：管理员 Telegram 授权登录
-- `/admin/passwd_login`：管理员网页密码登录
+- `/tgadmin`：管理后台（未登录跳转 `/tgadmin/login`）
+- `/tgadmin/login`：管理员 Telegram 授权登录
+- `/tgadmin/passwd_login`：管理员网页密码登录
 - `/login`、`/passwd_login`：旧地址别名

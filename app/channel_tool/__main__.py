@@ -112,7 +112,7 @@ def main() -> int:
     print(f"  地址：http://{_display_host(host)}:{port}")
     print(f"  落地页：http://{_display_host(host)}:{port}/")
     print(f"  用户中心：http://{_display_host(host)}:{port}/portal")
-    print(f"  管理后台：http://{_display_host(host)}:{port}/admin")
+    print(f"  管理后台：http://{_display_host(host)}:{port}/tgadmin")
     if generated_password:
         print(f"  网页访问密码（本次运行随机生成）：{generated_password}")
         print("  如需固定密码，请设置 CHANNEL_TOOL_PASSWORD。")

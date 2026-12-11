@@ -1731,13 +1731,16 @@ def test_web_auth_and_accounts(tmp_path: Any) -> None:
         root = client.get("/", follow_redirects=False)
         assert root.status_code == 200
         assert "TG流量引擎" in root.text
-        admin = client.get("/admin", follow_redirects=False)
+        admin = client.get("/tgadmin", follow_redirects=False)
         assert admin.status_code == 303
-        assert admin.headers["location"] == "/admin/login"
-        login_page = client.get("/admin/login")
+        assert admin.headers["location"] == "/tgadmin/login"
+        login_page = client.get("/tgadmin/login")
         assert login_page.status_code == 200
         assert "网页密码登录" in login_page.text
-        assert client.get("/admin/passwd_login").status_code == 200
+        assert client.get("/tgadmin/passwd_login").status_code == 200
+        legacy = client.get("/admin", follow_redirects=False)
+        assert legacy.status_code == 303
+        assert legacy.headers["location"] == "/tgadmin"
         assert client.get("/login").status_code == 200
         assert client.get("/login.css").status_code == 200
         assert client.get("/login.js").status_code == 200
@@ -1752,7 +1755,7 @@ def test_web_auth_and_accounts(tmp_path: Any) -> None:
         ).status_code == 200
         assert client.get("/api/accounts").status_code == 200
         assert client.get("/").status_code == 200
-        assert client.get("/admin").status_code == 200
+        assert client.get("/tgadmin").status_code == 200
         assert client.post("/api/auth/logout").status_code == 200
         assert client.get("/api/accounts").status_code == 401
 

@@ -212,6 +212,7 @@ class PortalService:
             "kind": str(row.get("kind") or "channel"),
             "entity_id": int(row.get("entity_id") or 0),
             "username": str(row.get("username") or ""),
+            "photo_url": str(row.get("photo_url") or ""),
             "source": str(row.get("source") or ""),
             "description": str(row.get("description") or ""),
             "target_channels": _split_channels(
@@ -436,6 +437,39 @@ class PortalService:
         )
         return [self._public_link(row) for row in rows]
 
+    async def link_avatar(
+        self, user_id: int, link_id: int
+    ) -> tuple[bytes, str]:
+        """Serve a cached channel/bot avatar for the portal preview."""
+        await self._user(user_id)
+        link = await self._store.get_portal_link(link_id)
+        if link is None or not await self._store.portal_user_can_use_link(
+            user_id, link_id
+        ):
+            raise ToolError(
+                "PORTAL_LINK_NOT_FOUND", "推广链接不存在", status=404
+            )
+        kind = str(link.get("kind") or "")
+        entity_id = int(link.get("entity_id") or 0)
+        photo: dict[str, Any] | None = None
+        if kind == "channel" and entity_id > 0:
+            photo = await self._store.get_entity_photo(
+                "channel", entity_id, "avatar"
+            )
+        elif kind == "bot" and entity_id > 0:
+            bot_row_id = await self._store.get_managed_bot_row_id(entity_id)
+            if bot_row_id:
+                photo = await self._store.get_entity_photo(
+                    "bot", bot_row_id, "avatar"
+                )
+        if photo and photo.get("data"):
+            return bytes(photo["data"]), str(
+                photo.get("media_type") or "image/jpeg"
+            )
+        raise ToolError(
+            "PORTAL_AVATAR_NOT_FOUND", "推广对象头像不存在", status=404
+        )
+
     async def list_transactions(
         self, user_id: int, *, limit: int = 200
     ) -> list[dict[str, Any]]:
@@ -451,12 +485,30 @@ class PortalService:
         self,
         user_id: int,
         *,
+        title: str = "",
+        subtitle: str = "",
         style: str = "tech",
-        extra: str = "",
         theme_color: str = "auto",
+        layout: str = "left",
         variation: int = 0,
     ) -> dict[str, Any]:
         user = await self._user(user_id)
+        clean_title = " ".join((title or "").split())
+        clean_subtitle = " ".join((subtitle or "").split())
+        if not clean_title:
+            raise ToolError(
+                "PORTAL_AI_TITLE_REQUIRED", "请填写大标题", status=400
+            )
+        if len(clean_title) > 30:
+            raise ToolError(
+                "PORTAL_AI_TITLE_TOO_LONG", "大标题不能超过 30 个字符", status=400
+            )
+        if len(clean_subtitle) > 60:
+            raise ToolError(
+                "PORTAL_AI_SUBTITLE_TOO_LONG",
+                "小标题不能超过 60 个字符",
+                status=400,
+            )
         if self._ai is None:
             raise ToolError(
                 "PORTAL_AI_UNAVAILABLE",
@@ -474,6 +526,16 @@ class PortalService:
                 "PORTAL_AI_NOT_CONFIGURED",
                 "AI 生图服务尚未配置，请使用上传图片或联系管理员",
                 status=409,
+            )
+        from app.channel_tool.ai_image import SEEDREAM_PROVIDER
+
+        # Seedream can render the titles directly. Other providers cannot, so
+        # feed the titles as scene guidance instead of asking the user for a
+        # separate "picture content" prompt.
+        extra = ""
+        if provider != SEEDREAM_PROVIDER:
+            extra = "；".join(
+                part for part in (clean_title, clean_subtitle) if part
             )
         price = self._image_price()
         transaction = None
@@ -493,13 +555,13 @@ class PortalService:
             generated = await self._ai.generate(
                 provider=provider,
                 target="ad_photo",
-                title="",
-                subtitle="",
+                title=clean_title,
+                subtitle=clean_subtitle,
                 theme_color=theme_color,
                 style=style,
-                layout="left",
+                layout=layout,
                 extra=extra,
-                show_text=False,
+                show_text=True,
                 variation=variation,
             )
             data, media_type = _decode_data_url(
@@ -698,11 +760,11 @@ class PortalService:
         clean_title = (title or "").strip()
         clean_text = (text or "").strip()
         if not clean_title:
-            raise ToolError("PORTAL_TITLE_REQUIRED", "请填写广告标题", status=400)
+            raise ToolError("PORTAL_TITLE_REQUIRED", "请填写订单名称", status=400)
         if len(clean_title.encode("utf-8")) > _PORTAL_AD_TITLE_MAX_BYTES:
             raise ToolError(
                 "PORTAL_TITLE_TOO_LONG",
-                "广告标题不能超过 128 字节（约 42 个汉字）",
+                "订单名称不能超过 128 字节（约 42 个汉字）",
                 status=400,
             )
         if not clean_text:
@@ -1288,6 +1350,7 @@ class PortalService:
                 "username": str(existing.get("username") or username),
                 "title": str(existing.get("title") or username),
                 "url": str(existing.get("url") or _entity_url(username, "channel")),
+                "photo_url": str(existing.get("photo_url") or ""),
                 "source": str(existing.get("source") or "existing"),
                 "existing_link_id": int(existing["id"]),
             }
@@ -1300,6 +1363,7 @@ class PortalService:
                 "username": str(channel.get("username") or username),
                 "title": str(channel.get("title") or username),
                 "url": _entity_url(str(channel.get("username") or username), "channel"),
+                "photo_url": "",
                 "source": "local_channel",
                 "existing_link_id": None,
             }
@@ -1313,6 +1377,7 @@ class PortalService:
                 "username": bot_username,
                 "title": str(bot.get("name") or bot_username),
                 "url": _entity_url(bot_username, "bot"),
+                "photo_url": "",
                 "source": "local_bot",
                 "existing_link_id": None,
             }
@@ -1351,6 +1416,7 @@ class PortalService:
                             "username": resolved_username,
                             "title": title,
                             "url": _entity_url(resolved_username, "channel"),
+                            "photo_url": str(item.get("photo_url") or ""),
                             "source": "ads_api",
                             "existing_link_id": None,
                         }
@@ -1380,6 +1446,9 @@ class PortalService:
                         title = str(
                             profile.get("title") or resolved_username
                         )
+                        photo_url = str(profile.get("photo_url") or "")
+                        if not photo_url.startswith("https://"):
+                            photo_url = ""
                         if entity_id > 0:
                             if kind == "channel":
                                 await self._store.cache_channel(
@@ -1397,6 +1466,7 @@ class PortalService:
                                 "url": _entity_url(
                                     resolved_username, kind
                                 ),
+                                "photo_url": photo_url,
                                 "source": "telegram",
                                 "existing_link_id": None,
                             }
@@ -1446,6 +1516,7 @@ class PortalService:
                     kind=str(entity.get("kind") or "channel"),
                     entity_id=int(entity.get("entity_id") or 0),
                     username=str(entity.get("username") or ""),
+                    photo_url=str(entity.get("photo_url") or ""),
                     description=description[:500],
                     source=str(entity.get("source") or ""),
                 )
@@ -1464,7 +1535,7 @@ class PortalService:
                     raise
                 return row
         updates: dict[str, Any] = {}
-        for key in ("title", "url", "username"):
+        for key in ("title", "url", "username", "photo_url"):
             value = str(entity.get(key) or "").strip()
             if value and value != str(row.get(key) or ""):
                 updates[key] = value

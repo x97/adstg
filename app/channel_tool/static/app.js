@@ -166,7 +166,7 @@ async function api(path, options = {}) {
     payload = null;
   }
   if (response.status === 401) {
-    window.location.replace("/admin/login");
+    window.location.replace("/tgadmin/login");
   }
   if (!payload || payload.ok !== true) {
     const error = new Error(
@@ -2658,7 +2658,7 @@ function renderTelegramLoginConfig() {
   badge.classList.toggle("ok", Boolean(data.active));
   badge.classList.toggle("warn", !data.active);
   $("telegram-login-note").textContent = data.active
-    ? "默认登录页只显示 Telegram 授权登录；密码入口保留在 /admin/passwd_login。需要在 BotFather 用 /setdomain 将域名设置为 CHANNEL_TOOL_PUBLIC_URL 的域名。"
+    ? "默认登录页只显示 Telegram 授权登录；密码入口保留在 /tgadmin/passwd_login。需要在 BotFather 用 /setdomain 将域名设置为 CHANNEL_TOOL_PUBLIC_URL 的域名。"
     : data.configured
       ? "请确认已在 BotFather 执行 /setdomain 并设置 CHANNEL_TOOL_PUBLIC_URL；填写允许用户 ID 后启用，密码登录会自动关闭。"
       : "请先在 BotFather 执行 /setdomain 并设置 CHANNEL_TOOL_PUBLIC_URL；启用后密码登录会自动关闭。";
@@ -2743,7 +2743,7 @@ $("logout-web").addEventListener("click", async () => {
   } catch (error) {
     // The cookie is cleared locally even if the server call fails.
   }
-  window.location.replace("/admin/login");
+  window.location.replace("/tgadmin/login");
 });
 
 // ---- mobile menu --------------------------------------------------------
@@ -8343,7 +8343,7 @@ function renderPortalAdminOrders() {
   const table = makeEl("table", "data-table");
   const thead = document.createElement("thead");
   const headRow = document.createElement("tr");
-  for (const label of ["用户", "广告", "状态", "预算", "消耗", "投放账号", "来源", "操作"]) {
+  for (const label of ["用户", "订单名称", "状态", "预算", "消耗", "投放账号", "来源", "操作"]) {
     headRow.append(makeEl("th", null, label));
   }
   thead.append(headRow);

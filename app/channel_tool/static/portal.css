@@ -708,6 +708,8 @@ button { cursor: pointer; }
 .ai-dialog { width: min(860px, calc(100% - 28px)); }
 .ai-dialog-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
 .ai-dialog-form { min-width: 0; }
+.ai-title-grid,
+.ai-options-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .ai-style-field { margin: 0 0 15px; padding: 0; border: 0; }
 .ai-style-field legend { margin-bottom: 8px; color: var(--p-muted-strong); font-size: 12px; font-weight: 600; }
 .ai-style-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -898,6 +900,23 @@ button { cursor: pointer; }
   }
   .preview-fab:active { transform: scale(0.96); }
   .preview-dialog { width: calc(100% - 20px); max-height: 88vh; }
+  .preview-dialog-body .ads-create-preview-chat {
+    aspect-ratio: 16 / 9;
+    min-height: 0;
+    padding: 10px 48px 10px 10px;
+    align-items: center;
+  }
+  .preview-dialog-body .ads-create-preview-content { padding: 8px 10px 0; }
+  .preview-dialog-body .ads-create-preview-badges { gap: 6px; }
+  .preview-dialog-body .ads-create-preview-ad { font-size: 13px; }
+  .preview-dialog-body .ads-create-preview-what { padding: 1px 7px; font-size: 10px; }
+  .preview-dialog-body .ads-create-preview-main { gap: 7px; margin-top: 5px; }
+  .preview-dialog-body .ads-create-preview-avatar { flex-basis: 30px; width: 30px; height: 30px; font-size: 10px; }
+  .preview-dialog-body .ads-create-preview-title { font-size: 14px; }
+  .preview-dialog-body .ads-create-preview-card p { font-size: 11px; line-height: 1.35; }
+  .preview-dialog-body .ads-create-preview-divider { margin: 6px 0; }
+  .preview-dialog-body .ads-create-preview-cta { padding-bottom: 8px; font-size: 11px; }
+  .preview-dialog-body .ads-create-preview-chrome { right: 6px; width: 32px; gap: 10px; padding: 8px 0; font-size: 16px; }
   .ads-create-preview-chat { padding: 18px 62px 18px 14px; }
   .ads-create-preview-message { width: 100%; }
   .ads-create-preview-chrome { right: 9px; width: 38px; font-size: 20px; }
@@ -920,6 +939,8 @@ button { cursor: pointer; }
   .order-card-body { grid-template-columns: repeat(2, 1fr); }
   .detail-grid { grid-template-columns: 1fr 1fr; }
   .ai-dialog-layout { grid-template-columns: 1fr; }
+  .ai-title-grid,
+  .ai-options-grid { grid-template-columns: 1fr; }
   .ai-preview-frame { min-height: 190px; }
   .edit-grid { grid-template-columns: 1fr; }
   .edit-grid .portal-field:first-child, .edit-grid .portal-field:nth-child(2) { grid-column: span 1; }

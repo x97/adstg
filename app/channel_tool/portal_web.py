@@ -49,7 +49,7 @@ _PORTAL_CALLBACK_HTML = """<!doctype html>
   <div class="portal-brand">
     <span class="portal-brand-mark" aria-hidden="true">✦</span>
     <span class="portal-brand-text"><strong>TG流量引擎</strong>
-      <small>Telegram Ads 增长平台</small></span>
+      <small>adstg.org · Telegram Ads 增长平台</small></span>
   </div>
   <div class="portal-auth-orb" aria-hidden="true"></div>
   <h1>正在完成 Telegram 登录</h1>
@@ -63,9 +63,11 @@ _PORTAL_CALLBACK_HTML = """<!doctype html>
 
 
 class PortalAIGenerateBody(BaseModel):
+    title: str = Field(default="", max_length=30)
+    subtitle: str = Field(default="", max_length=60)
     style: str = Field(default="tech", max_length=32)
-    extra: str = Field(default="", max_length=200)
     theme_color: str = Field(default="auto", max_length=16)
+    layout: str = Field(default="left", max_length=16)
     variation: int = Field(default=0, ge=0, le=1000)
 
 
@@ -276,6 +278,13 @@ def register_portal_routes(app: FastAPI) -> None:
             media_type="text/css; charset=utf-8",
         )
 
+    @app.get("/landing.js", include_in_schema=False)
+    async def landing_js() -> Response:
+        return FileResponse(
+            _STATIC_DIR / "landing.js",
+            media_type="application/javascript; charset=utf-8",
+        )
+
     # ---- portal auth -----------------------------------------------------
 
     @app.get("/portal/api/auth/status")
@@ -415,6 +424,21 @@ def register_portal_routes(app: FastAPI) -> None:
         data = await _service(request).list_links(int(user["id"]))
         return {"ok": True, "data": {"links": data}}
 
+    @app.get("/portal/api/links/{link_id}/avatar")
+    async def portal_link_avatar(
+        request: Request,
+        link_id: int,
+        user: dict[str, Any] = Depends(_logged_in_user),  # noqa: B008,
+    ) -> Response:
+        data, media_type = await _service(request).link_avatar(
+            int(user["id"]), link_id
+        )
+        return Response(
+            content=data,
+            media_type=media_type,
+            headers={"Cache-Control": "private, max-age=86400"},
+        )
+
     @app.post("/portal/api/targets/resolve")
     async def portal_resolve_targets(
         request: Request,
@@ -449,9 +473,11 @@ def register_portal_routes(app: FastAPI) -> None:
     ) -> dict[str, Any]:
         data = await _service(request).generate_ai_image(
             int(user["id"]),
+            title=body.title,
+            subtitle=body.subtitle,
             style=body.style,
-            extra=body.extra,
             theme_color=body.theme_color,
+            layout=body.layout,
             variation=body.variation,
         )
         return {"ok": True, "data": data}

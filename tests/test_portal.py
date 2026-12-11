@@ -326,6 +326,7 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             assert "使用 Telegram 登录" in login_page.text
             assert client.get("/portal/api/dashboard").status_code == 401
             assert client.get("/landing.css").status_code == 200
+            assert client.get("/landing.js").status_code == 200
             assert client.get("/portal.css").status_code == 200
 
             dashboard = _login_as(client, 42)
@@ -478,16 +479,43 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             ]
             assert targets_data["errors"][0]["channel"] == "@tiny_channel"
 
+            # Cached local channel avatars are exposed to the preview.
+            async def save_avatar() -> None:
+                await store.save_entity_photo(
+                    "channel",
+                    5551,
+                    "avatar",
+                    data=b"\x89PNG\r\n\x1a\npreview",
+                    media_type="image/png",
+                )
+
+            asyncio.run(save_avatar())
+            avatar = client.get(
+                f"/portal/api/links/{link_data['id']}/avatar"
+            )
+            assert avatar.status_code == 200
+            assert avatar.headers["content-type"] == "image/png"
+            assert avatar.content.startswith(b"\x89PNG")
+
             # AI generation succeeds, charges 0.08 TON, and returns an asset.
             generated = client.post(
                 "/portal/api/ai/generate",
-                json={"style": "tech", "extra": "城市夜景"},
+                json={
+                    "title": "城市夜景",
+                    "subtitle": "霓虹灯光",
+                    "style": "tech",
+                    "layout": "left",
+                },
             )
             assert generated.status_code == 200
             generated_data = generated.json()["data"]
             assert generated_data["price_ton"] == "0.08"
             assert generated_data["balance_ton"] == "99.92"
             assert generated_data["asset_id"] > 0
+            assert ai.calls[-1]["title"] == "城市夜景"
+            assert ai.calls[-1]["subtitle"] == "霓虹灯光"
+            assert ai.calls[-1]["layout"] == "left"
+            assert ai.calls[-1]["show_text"] is True
 
             # Create an order: the portal charges the entered 10 TON but sends
             # 8 TON and CPM 1.6 downstream (0.8 factor).

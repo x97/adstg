@@ -280,17 +280,17 @@ def test_telegram_login_web_callback_and_password_switch(tmp_path: Any) -> None:
             root = client.get("/", follow_redirects=False)
             assert root.status_code == 200
             assert "TG流量引擎" in root.text
-            admin = client.get("/admin", follow_redirects=False)
+            admin = client.get("/tgadmin", follow_redirects=False)
             assert admin.status_code == 303
-            assert admin.headers["location"] == "/admin/login"
-            login_page = client.get("/admin/login")
+            assert admin.headers["location"] == "/tgadmin/login"
+            login_page = client.get("/tgadmin/login")
             assert login_page.status_code == 200
             assert "使用 Telegram 登录" in login_page.text
             passwd_page = client.get(
-                "/admin/passwd_login", follow_redirects=False
+                "/tgadmin/passwd_login", follow_redirects=False
             )
             assert passwd_page.status_code == 303
-            assert passwd_page.headers["location"] == "/admin/login"
+            assert passwd_page.headers["location"] == "/tgadmin/login"
 
             page = client.get("/api/auth/telegram/callback")
             assert page.status_code == 200

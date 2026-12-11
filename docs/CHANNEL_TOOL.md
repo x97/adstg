@@ -130,7 +130,7 @@ Telegram 频道工具已启动
 2. 在 BotFather 对该机器人执行 `/setdomain`，填写网页域名（不带 `https://`）；
 3. `.env` 设置 `CHANNEL_TOOL_PUBLIC_URL=https://你的域名` 并重启；
 4. 左侧进入「授权登录」，直接粘贴 Bot Token，填写允许登录的 Telegram 用户 ID（可用 `@userinfobot` 查询），保存；
-5. 退出登录后访问首页，默认进入 Telegram 授权登录；密码登录只保留在 `/admin/passwd_login`，不会出现在默认登录页。
+5. 退出登录后访问首页，默认进入 Telegram 授权登录；密码登录只保留在 `/tgadmin/passwd_login`，不会出现在默认登录页。
 
 Token 会先通过 Bot API `getMe` 校验，再加密保存到 SQLite。只有允许列表中的用户 ID 能登录；未配置 Token 或允许列表为空时，Telegram 按钮不会显示，密码登录可用。两者都配置后，登录页只显示 Telegram 授权登录，密码登录自动关闭；清除 Token 或临时设置 `CHANNEL_TOOL_PASSWORD_LOGIN_ALWAYS=true` 可恢复密码登录。OAuth 返回的签名数据位于 URL fragment，由 `telegram-callback.js` 读取后提交到服务端做 HMAC-SHA256 校验。
 

@@ -799,7 +799,7 @@ def create_app(
 
     @app.get("/", include_in_schema=False)
     async def index() -> Response:
-        # Public marketing landing page.  The admin workspace lives at /admin.
+        # Public marketing landing page.  The admin workspace lives at /tgadmin.
         return FileResponse(
             _STATIC_DIR / "landing.html",
             media_type="text/html; charset=utf-8",
@@ -807,7 +807,7 @@ def create_app(
 
     async def serve_admin_index(request: Request) -> Response:
         if not await _is_authenticated(request):
-            return RedirectResponse("/admin/login", status_code=303)
+            return RedirectResponse("/tgadmin/login", status_code=303)
         return FileResponse(
             _STATIC_DIR / "index.html",
             media_type="text/html; charset=utf-8",
@@ -815,10 +815,10 @@ def create_app(
 
     async def serve_admin_telegram_login(request: Request) -> Response:
         if await _is_authenticated(request):
-            return RedirectResponse("/admin", status_code=303)
+            return RedirectResponse("/tgadmin", status_code=303)
         config = await request.app.state.telegram_login.config()
         if not config["active"]:
-            return RedirectResponse("/admin/passwd_login", status_code=303)
+            return RedirectResponse("/tgadmin/passwd_login", status_code=303)
         return FileResponse(
             _STATIC_DIR / "login.html",
             media_type="text/html; charset=utf-8",
@@ -826,28 +826,42 @@ def create_app(
 
     async def serve_admin_password_login(request: Request) -> Response:
         if await _is_authenticated(request):
-            return RedirectResponse("/admin", status_code=303)
+            return RedirectResponse("/tgadmin", status_code=303)
         if not await password_login_enabled(request):
-            return RedirectResponse("/admin/login", status_code=303)
+            return RedirectResponse("/tgadmin/login", status_code=303)
         return FileResponse(
             _STATIC_DIR / "passwd_login.html",
             media_type="text/html; charset=utf-8",
         )
 
-    @app.get("/admin", include_in_schema=False)
+    @app.get("/tgadmin", include_in_schema=False)
     async def admin_index(request: Request) -> Response:
         return await serve_admin_index(request)
 
-    @app.get("/admin/login", include_in_schema=False)
+    @app.get("/tgadmin/login", include_in_schema=False)
     async def admin_login_page(request: Request) -> Response:
         return await serve_admin_telegram_login(request)
 
-    @app.get("/admin/passwd_login", include_in_schema=False)
+    @app.get("/tgadmin/passwd_login", include_in_schema=False)
     async def admin_password_login_page(request: Request) -> Response:
         return await serve_admin_password_login(request)
 
+    # Legacy /admin bookmarks redirect to the new canonical path.
+    @app.get("/admin", include_in_schema=False)
+    async def admin_legacy_index() -> Response:
+        return RedirectResponse("/tgadmin", status_code=303)
+
+    @app.get("/admin/login", include_in_schema=False)
+    async def admin_legacy_login() -> Response:
+        return RedirectResponse("/tgadmin/login", status_code=303)
+
+    @app.get("/admin/passwd_login", include_in_schema=False)
+    async def admin_legacy_password_login() -> Response:
+        return RedirectResponse("/tgadmin/passwd_login", status_code=303)
+
     # Legacy aliases kept so old bookmarks keep working; the admin UI's
-    # canonical entry points are /admin, /admin/login and /admin/passwd_login.
+    # canonical entry points are /tgadmin, /tgadmin/login and
+    # /tgadmin/passwd_login.
     @app.get("/login", include_in_schema=False)
     async def login_page(request: Request) -> Response:
         return await serve_admin_telegram_login(request)
@@ -959,7 +973,7 @@ def create_app(
             url = await request.app.state.telegram_login.start_url(request)
         except ToolError as exc:
             return RedirectResponse(
-                f"/admin/login?telegram_error={exc.code}", status_code=303
+                f"/tgadmin/login?telegram_error={exc.code}", status_code=303
             )
         return RedirectResponse(url, status_code=303)
 
@@ -976,9 +990,9 @@ def create_app(
             user = await request.app.state.telegram_login.verify(query)
         except ToolError as exc:
             return RedirectResponse(
-                f"/admin/login?telegram_error={exc.code}", status_code=303
+                f"/tgadmin/login?telegram_error={exc.code}", status_code=303
             )
-        response = RedirectResponse("/admin", status_code=303)
+        response = RedirectResponse("/tgadmin", status_code=303)
         await _set_auth_cookie(request, response)
         logger.info(
             "web_telegram_login",

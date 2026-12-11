@@ -553,11 +553,33 @@
     }
   }
 
+  function avatarSrc(link) {
+    if (!link) return "";
+    const photo = String(link.photo_url || "");
+    if (
+      /^https:\/\/(?:t\.me|telegram\.me)\//i.test(photo) ||
+      /^data:image\//i.test(photo)
+    ) {
+      return photo;
+    }
+    if (
+      link.id &&
+      (link.kind === "channel" || link.kind === "bot")
+    ) {
+      return `/portal/api/links/${link.id}/avatar`;
+    }
+    return "";
+  }
+
   function updatePreview() {
-    const title = $("create-title").value.trim() || "你的广告标题";
-    const text = $("create-text").value.trim() || "广告文案会显示在这里。写清楚用户点击后能得到什么。";
+    const text = $("create-text").value.trim();
     const link = selectedLink();
-    $("portal-preview-title").textContent = title;
+    // The ad title is an internal order label; Telegram Ads shows the
+    // promoted channel/bot name instead, so the preview mirrors that name.
+    const previewTitle = link
+      ? link.title || link.username || "推广频道"
+      : "推广频道";
+    $("portal-preview-title").textContent = previewTitle;
     $("portal-preview-text").textContent = text;
     $("create-text-count").textContent = String($("create-text").value.length);
 
@@ -579,17 +601,45 @@
     }
 
     // Like the admin preview: with an image, no avatar; without an image the
-    // promoted object's initial is shown when "show userpic" is enabled.
+    // promoted object's cached avatar is shown when "show userpic" is enabled.
     const showAvatar = !state.photoUrl && $("create-show-userpic").checked;
     const avatar = $("portal-preview-avatar");
+    const avatarImage = $("portal-preview-avatar-image");
+    const avatarFallback = $("portal-preview-avatar-fallback");
     avatar.hidden = !showAvatar;
     if (showAvatar) {
-      const label = (link && (link.title || link.username)) || title;
-      $("portal-preview-avatar-fallback").textContent =
+      const label = (link && (link.title || link.username)) || previewTitle;
+      avatarFallback.textContent =
         String(label).trim().slice(0, 1).toUpperCase() || "TG";
-      $("portal-preview-avatar-image").hidden = true;
-      $("portal-preview-avatar-image").removeAttribute("src");
-      $("portal-preview-avatar-fallback").hidden = false;
+      avatarFallback.hidden = false;
+      const src = avatarSrc(link);
+      if (src) {
+        avatarImage.onload = () => {
+          avatarImage.hidden = false;
+          avatarFallback.hidden = true;
+        };
+        avatarImage.onerror = () => {
+          avatarImage.hidden = true;
+          avatarImage.removeAttribute("src");
+          avatarFallback.hidden = false;
+        };
+        if (
+          avatarImage.getAttribute("src") === src &&
+          avatarImage.complete &&
+          avatarImage.naturalWidth > 0
+        ) {
+          avatarImage.hidden = false;
+          avatarFallback.hidden = true;
+        } else {
+          avatarImage.hidden = true;
+          if (avatarImage.getAttribute("src") !== src) {
+            avatarImage.src = src;
+          }
+        }
+      } else {
+        avatarImage.hidden = true;
+        avatarImage.removeAttribute("src");
+      }
     }
   }
 
@@ -736,9 +786,12 @@
     }
     $("ai-result").hidden = true;
     const link = selectedLink();
-    const extra = $("ai-extra");
-    if (!extra.value && link) {
-      extra.value = `${link.title || "Telegram 广告"}，${link.description || "干净商业广告主视觉"}`;
+    if (!$("ai-title").value) {
+      $("ai-title").value =
+        (link && link.title) || $("create-title").value.trim() || "";
+    }
+    if (!$("ai-subtitle").value && link && link.description) {
+      $("ai-subtitle").value = link.description;
     }
     $("ai-dialog").showModal();
   }
@@ -751,15 +804,22 @@
   async function generateAIImage() {
     const button = $("ai-generate");
     const style = document.querySelector('input[name="ai-style"]:checked');
+    const title = $("ai-title").value.trim();
+    if (!title) {
+      showResult($("ai-result"), "请填写大标题", true);
+      return;
+    }
     $("ai-result").hidden = true;
     setBusyButton(button, true, "生成中…");
     try {
       const data = await api("/portal/api/ai/generate", {
         method: "POST",
         body: {
+          title,
+          subtitle: $("ai-subtitle").value.trim(),
           style: style ? style.value : "tech",
-          extra: $("ai-extra").value.trim(),
           theme_color: $("ai-theme-color").value,
+          layout: $("ai-layout").value,
           variation: Math.floor(Math.random() * 1000),
         },
       });
@@ -813,7 +873,7 @@
       return;
     }
     if (!title) {
-      showResult($("create-result"), "请填写广告标题", true);
+      showResult($("create-result"), "请填写订单名称", true);
       return;
     }
     if (!text) {
@@ -1211,7 +1271,7 @@
       actions.append(submit);
     }
     if (EDITABLE_STATUSES.has(order.status)) {
-      const edit = el("button", "portal-btn ghost small", "编辑标题 / 文案 / CPM");
+      const edit = el("button", "portal-btn ghost small", "编辑订单名称 / 文案 / CPM");
       edit.type = "button";
       edit.addEventListener("click", () => renderOrderDialog(order, true));
       actions.append(edit);
@@ -1232,7 +1292,7 @@
       const form = el("form", "edit-form");
       const gridBox = el("div", "edit-grid");
       gridBox.append(
-        portalField("广告标题", inputEl("text", order.title || "", 128)),
+        portalField("订单名称", inputEl("text", order.title || "", 128)),
         portalField("广告文案", textareaEl(order.text || "", 160)),
         portalField("CPM (Gram)", inputEl("number", order.cpm_input || "", null, "0.001"))
       );

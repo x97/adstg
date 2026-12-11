@@ -20,7 +20,7 @@
       <span class="portal-brand-mark" aria-hidden="true">
         <svg viewBox="0 0 24 24"><path d="M21.9 3.2 2.7 10.6c-1 .4-1 1.8 0 2.2l4.7 1.6 1.8 5.7c.3.9 1.4 1.1 2 .4l2.7-3.3 4.7 3.4c.7.5 1.7.1 1.9-.8l3-15c.2-.9-.7-1.6-1.6-1.6ZM17.8 7 10.4 14l-.3 3-1.3-4.2L17.8 7Z"/></svg>
       </span>
-      <span class="portal-brand-text"><strong>TG流量引擎</strong><small>用户中心</small></span>
+      <span class="portal-brand-text"><strong>TG流量引擎</strong><small>用户中心 · adstg.org</small></span>
     </a>
 
     <nav class="portal-tabs" aria-label="用户中心导航">
@@ -56,7 +56,6 @@
         <div>
           <span class="portal-kicker">DASHBOARD</span>
           <h1>你好，<span id="welcome-name">投放伙伴</span></h1>
-          <p>这里是你的 Telegram Ads 投放概览。余额、订单和数据都会实时同步。</p>
         </div>
         <button type="button" class="portal-btn primary" data-portal-view="create">+ 创建投流</button>
       </div>
@@ -127,9 +126,7 @@
         <div>
           <span class="portal-kicker">CREATE CAMPAIGN</span>
           <h1>创建投流</h1>
-          <p>选择推广链接，填写广告内容与预算。系统会自动分配最优投放账号并提交 Telegram 审核。</p>
         </div>
-        <span class="portal-secure-badge">官方广告渠道 · 自动分配账号</span>
       </div>
 
       <div class="create-layout">
@@ -163,7 +160,6 @@
               <button type="button" id="create-targets-parse" class="portal-btn ghost">
                 解析频道
               </button>
-              <span class="field-hint">批量解析，减少请求；解析后可单独删除</span>
             </div>
             <div id="create-target-chips" class="target-chips"></div>
             <div id="create-target-error" class="portal-result error" hidden></div>
@@ -172,13 +168,13 @@
           <section class="portal-form-card">
             <div class="form-card-head">
               <span class="form-step">03</span>
-              <div><h2>广告内容</h2><p>标题与文案会展示在 Telegram 广告卡片中</p></div>
+              <div><h2>广告内容</h2></div>
             </div>
             <label class="portal-field">
-              <span class="portal-label">广告标题
-                <button type="button" class="info-dot" data-tip="广告卡片上显示的标题，建议突出频道/机器人/网站的核心价值。最多 128 字节（约 42 个汉字）。">?</button>
+              <span class="portal-label">订单名称
+                <button type="button" class="info-dot" data-tip="仅用于你在「我的投流」中区分订单，不会显示在 Telegram 广告中。最多 128 字节（约 42 个汉字）。">?</button>
               </span>
-              <input id="create-title" type="text" maxlength="128" placeholder="例如：发现城市里的好生意" required>
+              <input id="create-title" type="text" maxlength="128" placeholder="例如：广州会所-第一轮测试" required>
             </label>
             <label class="portal-field">
               <span class="portal-label">广告文案
@@ -322,8 +318,8 @@
                         <span id="portal-preview-avatar-fallback" aria-hidden="true">TG</span>
                       </div>
                       <div class="ads-create-preview-body">
-                        <strong id="portal-preview-title" class="ads-create-preview-title">你的广告标题</strong>
-                        <p id="portal-preview-text">广告文案会显示在这里。写清楚用户点击后能得到什么。</p>
+                        <strong id="portal-preview-title" class="ads-create-preview-title">推广频道</strong>
+                        <p id="portal-preview-text"></p>
                       </div>
                     </div>
                     <div class="ads-create-preview-divider"></div>
@@ -341,7 +337,6 @@
             <div class="preview-tips">
               <h3>投放小贴士</h3>
               <ul>
-                <li>标题控制在 20 字以内，手机端展示更完整。</li>
                 <li>文案突出利益点，避免夸张承诺。</li>
                 <li>CPM 出价越高，获得展示的机会越大。</li>
                 <li>首次投放建议先用小预算测试素材。</li>
@@ -358,7 +353,6 @@
         <div>
           <span class="portal-kicker">MY CAMPAIGNS</span>
           <h1>我的投流</h1>
-          <p>查看投放状态、消耗与曝光数据。可暂停、恢复、编辑或删除订单。</p>
         </div>
         <div class="orders-head-actions">
           <button type="button" id="orders-refresh" class="portal-btn ghost">刷新数据</button>
@@ -387,7 +381,6 @@
         <div>
           <span class="portal-kicker">BALANCE</span>
           <h1>资金明细</h1>
-          <p>查看每一笔充值、消费与退款记录。余额单位为 TON。</p>
         </div>
         <div class="transactions-balance">
           <span>可用余额</span>
@@ -405,7 +398,7 @@
   </main>
 
   <footer class="portal-footer">
-    <p>© 2026 TG流量引擎 · 广告最终审核与投放由 Telegram 官方完成</p>
+    <p>© 2026 TG流量引擎 · adstg.org · 广告最终审核与投放由 Telegram 官方完成</p>
     <div><a href="/">官网首页</a><a href="/portal">用户中心</a></div>
   </footer>
 
@@ -416,12 +409,16 @@
     </div>
     <div class="ai-dialog-layout">
       <div class="ai-dialog-form">
-        <label class="portal-field">
-          <span class="portal-label">画面主题 / 元素
-            <button type="button" class="info-dot" data-tip="描述希望画面出现的内容，例如：城市夜景、霓虹光效、人物剪影、产品特写、留出左侧文字空间。">?</button>
-          </span>
-          <textarea id="ai-extra" rows="3" maxlength="200" placeholder="例如：夜晚城市天际线，霓虹灯光，科技感，画面右侧留白"></textarea>
-        </label>
+        <div class="ai-title-grid">
+          <label class="portal-field">
+            <span class="portal-label">大标题</span>
+            <input id="ai-title" type="text" maxlength="30" placeholder="例如：发现城市好生意" required>
+          </label>
+          <label class="portal-field">
+            <span class="portal-label">小标题</span>
+            <input id="ai-subtitle" type="text" maxlength="60" placeholder="例如：同城优质商家都在这里">
+          </label>
+        </div>
         <fieldset class="ai-style-field">
           <legend>图片风格</legend>
           <div class="ai-style-chips">
@@ -433,18 +430,31 @@
             <label><input type="radio" name="ai-style" value="gradient"><span>渐变流体</span></label>
           </div>
         </fieldset>
-        <label class="portal-field">
-          <span class="portal-label">主题色</span>
-          <select id="ai-theme-color">
-            <option value="auto">自动搭配</option>
-            <option value="#2f80ed">科技蓝</option>
-            <option value="#00a8a8">青绿色</option>
-            <option value="#27ae60">翡翠绿</option>
-            <option value="#8e44ad">紫罗兰</option>
-            <option value="#f2994a">暖橙色</option>
-            <option value="#1f1f1f">黑金色</option>
-          </select>
-        </label>
+        <div class="ai-options-grid">
+          <label class="portal-field">
+            <span class="portal-label">主题色</span>
+            <select id="ai-theme-color">
+              <option value="auto">自动搭配</option>
+              <option value="#2f80ed">科技蓝</option>
+              <option value="#00a8a8">青绿色</option>
+              <option value="#27ae60">翡翠绿</option>
+              <option value="#8e44ad">紫罗兰</option>
+              <option value="#f2994a">暖橙色</option>
+              <option value="#1f1f1f">黑金色</option>
+            </select>
+          </label>
+          <label class="portal-field">
+            <span class="portal-label">布局</span>
+            <select id="ai-layout">
+              <option value="left">左文右图</option>
+              <option value="right">右文左图</option>
+              <option value="center">居中聚焦</option>
+              <option value="top">上文下图</option>
+              <option value="bottom">上图下文</option>
+              <option value="band">底部信息带</option>
+            </select>
+          </label>
+        </div>
         <button type="button" id="ai-generate" class="portal-btn primary block">
           生成图片 · <span id="ai-generate-price">0.08 TON</span>
         </button>

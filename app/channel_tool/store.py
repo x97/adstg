@@ -237,6 +237,7 @@ CREATE TABLE IF NOT EXISTS portal_links (
     kind TEXT NOT NULL DEFAULT 'channel',
     entity_id INTEGER NOT NULL DEFAULT 0,
     username TEXT NOT NULL DEFAULT '',
+    photo_url TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
     target_channels TEXT NOT NULL DEFAULT '',
     is_active INTEGER NOT NULL DEFAULT 1,
@@ -585,6 +586,7 @@ class ChannelStore:
             (
                 ("entity_id", "INTEGER NOT NULL DEFAULT 0"),
                 ("username", "TEXT NOT NULL DEFAULT ''"),
+                ("photo_url", "TEXT NOT NULL DEFAULT ''"),
                 ("source", "TEXT NOT NULL DEFAULT ''"),
             ),
         )
@@ -1681,6 +1683,20 @@ class ChannelStore:
 
         return await self._call(do)
 
+    async def get_managed_bot_row_id(self, bot_id: int) -> int | None:
+        if int(bot_id or 0) <= 0:
+            return None
+
+        def do() -> int | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT id FROM managed_bots WHERE bot_id = ? LIMIT 1",
+                (int(bot_id),),
+            ).fetchone()
+            return int(row["id"]) if row else None
+
+        return await self._call(do)
+
     async def update_managed_bot_token(
         self, bot_row_id: int, token: str
     ) -> None:
@@ -2544,6 +2560,7 @@ class ChannelStore:
         kind: str,
         entity_id: int = 0,
         username: str = "",
+        photo_url: str = "",
         description: str = "",
         target_channels: str = "",
         is_active: bool = True,
@@ -2555,15 +2572,17 @@ class ChannelStore:
             with self._conn:
                 cursor = self._conn.execute(
                     "INSERT INTO portal_links ("
-                    "title, url, kind, entity_id, username, description, "
-                    "target_channels, is_active, source, created_at, updated_at"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "title, url, kind, entity_id, username, photo_url, "
+                    "description, target_channels, is_active, source, "
+                    "created_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         title,
                         url,
                         kind,
                         int(entity_id or 0),
                         (username or "").strip().lstrip("@"),
+                        photo_url,
                         description,
                         target_channels,
                         1 if is_active else 0,
@@ -2589,6 +2608,7 @@ class ChannelStore:
             "url",
             "kind",
             "username",
+            "photo_url",
             "source",
             "description",
             "target_channels",
