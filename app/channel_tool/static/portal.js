@@ -44,6 +44,10 @@
     refund: { label: "退款", icon: "↩" },
   };
 
+  const DRAFT_KEY_PREFIX = "adstg:portal:create-draft:";
+  const DRAFT_VERSION = 1;
+  const DRAFT_PHOTO_LIMIT = 2_500_000;
+
   const state = {
     dashboard: null,
     config: null,
@@ -66,6 +70,11 @@
     pendingAction: false,
     currentOrder: null,
     copySource: null,
+    draftTimer: null,
+    draftRestored: false,
+    draftRestoring: false,
+    draftPhotoDataUrl: "",
+    draftPhotoSkipped: false,
   };
 
   function el(tag, className, text) {
@@ -381,6 +390,7 @@
     renderLinkDetail();
     updatePreview();
     updateCost();
+    scheduleSaveDraft();
   }
 
   function selectedLink() {
@@ -436,6 +446,7 @@
           (item) => targetKey(item) !== targetKey(target)
         );
         renderTargetChips();
+        scheduleSaveDraft();
       });
       chip.append(main, remove);
       box.append(chip);
@@ -492,6 +503,7 @@
       } else if (errors.length) {
         toast("频道解析失败，请检查链接", "error");
       }
+      scheduleSaveDraft();
     } catch (error) {
       showTargetError([error.message]);
     } finally {
@@ -658,6 +670,9 @@
     $("create-photo-drop").hidden = Boolean(state.photoUrl);
     updatePreview();
     updateCost();
+    if (!state.draftRestoring && !state.copySource) {
+      void readDraftPhoto(file).then(() => saveDraft());
+    }
   }
 
   function releasePhotoUrl() {
@@ -671,6 +686,8 @@
     releasePhotoUrl();
     state.photoFile = null;
     state.photoUrl = "";
+    state.draftPhotoDataUrl = "";
+    state.draftPhotoSkipped = false;
     $("create-photo-file").value = "";
     $("create-photo-image").removeAttribute("src");
     $("create-photo-preview").hidden = true;
@@ -942,7 +959,7 @@
         setBalance(data.balance_ton || state.balance);
         state.copySource = null;
         resetCopyControls();
-        clearCreateForm();
+        clearCreateForm(false);
         await loadDashboard(false);
         window.setTimeout(() => showPortalView("orders"), 900);
       } catch (error) {
@@ -990,7 +1007,11 @@
     }
   }
 
-  function clearCreateForm() {
+  function clearCreateForm(clearDraft = true) {
+    if (state.draftTimer) {
+      window.clearTimeout(state.draftTimer);
+      state.draftTimer = null;
+    }
     state.aiPricePaid = 0;
     state.generatedAI = null;
     $("create-title").value = "";
@@ -1003,6 +1024,9 @@
     updatePreview();
     updateCost();
     state.ordersLoaded = false;
+    state.draftPhotoDataUrl = "";
+    state.draftPhotoSkipped = false;
+    if (clearDraft) clearCreateDraft();
   }
 
   function resetCopyControls() {
@@ -1018,7 +1042,184 @@
     state.copySource = null;
     resetCopyControls();
     if (!active || !resetForm) return;
-    clearCreateForm();
+    clearCreateForm(false);
+  }
+
+  function draftKey() {
+    const userId = state.user && state.user.id ? String(state.user.id) : "";
+    return userId ? `${DRAFT_KEY_PREFIX}${userId}` : "";
+  }
+
+  function draftHasContent(draft) {
+    return Boolean(
+      draft.title ||
+        draft.text ||
+        draft.cpm ||
+        draft.budget ||
+        String(draft.targets_text || "").trim() ||
+        (Array.isArray(draft.targets) && draft.targets.length) ||
+        draft.photo
+    );
+  }
+
+  function draftSnapshot() {
+    return {
+      version: DRAFT_VERSION,
+      saved_at: new Date().toISOString(),
+      link_id: state.selectedLinkId,
+      title: $("create-title").value.trim(),
+      text: $("create-text").value.trim(),
+      cpm: $("create-cpm").value.trim(),
+      budget: $("create-budget").value.trim(),
+      targets_text: $("create-targets").value,
+      targets: state.resolvedTargets,
+      frequency: $("create-frequency").value,
+      show_userpic: $("create-show-userpic").checked,
+      photo: state.draftPhotoDataUrl || "",
+      photo_skipped: state.draftPhotoSkipped,
+    };
+  }
+
+  function persistDraft(draft) {
+    const key = draftKey();
+    if (!key || state.copySource) return;
+    try {
+      if (!draftHasContent(draft)) {
+        window.localStorage.removeItem(key);
+        return;
+      }
+      window.localStorage.setItem(key, JSON.stringify(draft));
+    } catch (error) {
+      // Private mode or quota limits: keep the form usable without a draft.
+    }
+  }
+
+  function saveDraft() {
+    if (state.draftRestoring || state.copySource) return;
+    persistDraft(draftSnapshot());
+  }
+
+  function scheduleSaveDraft() {
+    if (state.draftRestoring || state.copySource) return;
+    if (state.draftTimer) window.clearTimeout(state.draftTimer);
+    state.draftTimer = window.setTimeout(() => {
+      state.draftTimer = null;
+      saveDraft();
+    }, 350);
+  }
+
+  function clearCreateDraft() {
+    const key = draftKey();
+    if (!key) return;
+    try {
+      window.localStorage.removeItem(key);
+    } catch (error) {
+      // ignore storage errors
+    }
+  }
+
+  function fileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(reader.error || new Error("读取图片失败"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function readDraftPhoto(file) {
+    if (!file) {
+      state.draftPhotoDataUrl = "";
+      state.draftPhotoSkipped = false;
+      return;
+    }
+    try {
+      const dataUrl = await fileToDataUrl(file);
+      if (state.photoFile !== file) return;
+      if (dataUrl.length <= DRAFT_PHOTO_LIMIT) {
+        state.draftPhotoDataUrl = dataUrl;
+        state.draftPhotoSkipped = false;
+      } else {
+        state.draftPhotoDataUrl = "";
+        state.draftPhotoSkipped = true;
+      }
+    } catch (error) {
+      if (state.photoFile !== file) return;
+      state.draftPhotoDataUrl = "";
+      state.draftPhotoSkipped = true;
+    }
+  }
+
+  function restoreCreateDraft() {
+    if (state.draftRestored) return;
+    const key = draftKey();
+    if (!key) return;
+    state.draftRestored = true;
+    let draft = null;
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (!raw) return;
+      draft = JSON.parse(raw);
+    } catch (error) {
+      return;
+    }
+    if (!draft || draft.version !== DRAFT_VERSION) return;
+    if (!draftHasContent(draft)) {
+      try {
+        window.localStorage.removeItem(key);
+      } catch (error) {
+        // ignore storage errors
+      }
+      return;
+    }
+    state.draftRestoring = true;
+    try {
+      state.selectedLinkId = draft.link_id || state.selectedLinkId;
+      $("create-title").value = draft.title || "";
+      $("create-text").value = draft.text || "";
+      $("create-text-count").textContent = String($("create-text").value.length);
+      $("create-cpm").value = draft.cpm || "";
+      $("create-budget").value = draft.budget || "";
+      $("create-targets").value = draft.targets_text || "";
+      $("create-frequency").value = draft.frequency || "";
+      $("create-show-userpic").checked = draft.show_userpic !== false;
+      state.resolvedTargets = Array.isArray(draft.targets)
+        ? draft.targets
+        : [];
+      state.targetErrors = [];
+      renderTargetChips();
+      showTargetError([]);
+      if (
+        state.links.some(
+          (link) => Number(link.id) === Number(state.selectedLinkId)
+        )
+      ) {
+        selectLink(state.selectedLinkId);
+      } else {
+        renderLinks();
+      }
+      if (draft.photo) {
+        try {
+          const file = dataUrlToFile(draft.photo, "draft-photo.jpg");
+          state.draftPhotoDataUrl = draft.photo;
+          state.draftPhotoSkipped = false;
+          setPhotoFile(file, draft.photo);
+        } catch (error) {
+          clearPhoto();
+        }
+      } else {
+        clearPhoto();
+        state.draftPhotoSkipped = Boolean(draft.photo_skipped);
+        if (draft.photo_skipped) {
+          toast("草稿已恢复；原图片较大未能保存，请重新上传", "error");
+        }
+      }
+      updatePreview();
+      updateCost();
+      toast("已恢复上次未提交的投流草稿", "success");
+    } finally {
+      state.draftRestoring = false;
+    }
   }
 
   async function copySharedOrder(order) {
@@ -1777,24 +1978,44 @@
       }
     });
 
-    $("create-title").addEventListener("input", updatePreview);
+    $("create-title").addEventListener("input", () => {
+      updatePreview();
+      scheduleSaveDraft();
+    });
     $("create-text").addEventListener("input", () => {
       $("create-text-count").textContent = String($("create-text").value.length);
       updatePreview();
+      scheduleSaveDraft();
     });
-    $("create-cpm").addEventListener("input", updateCost);
-    $("create-budget").addEventListener("input", updateCost);
-    $("create-show-userpic").addEventListener("change", updatePreview);
+    $("create-cpm").addEventListener("input", () => {
+      updateCost();
+      scheduleSaveDraft();
+    });
+    $("create-budget").addEventListener("input", () => {
+      updateCost();
+      scheduleSaveDraft();
+    });
+    $("create-frequency").addEventListener("change", scheduleSaveDraft);
+    $("create-show-userpic").addEventListener("change", () => {
+      updatePreview();
+      scheduleSaveDraft();
+    });
     $("create-photo-file").addEventListener("change", (event) => {
       const file = event.target.files && event.target.files[0];
       if (file) void handlePhotoFile(file);
     });
-    $("create-photo-clear").addEventListener("click", clearPhoto);
+    $("create-photo-clear").addEventListener("click", () => {
+      clearPhoto();
+      scheduleSaveDraft();
+    });
     $("create-ai-open").addEventListener("click", openAiDialog);
     $("create-form").addEventListener("submit", submitOrder);
     $("create-copy-exit").addEventListener("click", () => resetCopyMode(true));
     $("create-targets-parse").addEventListener("click", () => void parseTargets());
-    $("create-targets").addEventListener("input", () => showTargetError([]));
+    $("create-targets").addEventListener("input", () => {
+      showTargetError([]);
+      scheduleSaveDraft();
+    });
 
     for (const button of document.querySelectorAll("[data-open-recharge]")) {
       button.addEventListener("click", openRechargeDialog);
@@ -1856,13 +2077,19 @@
     const data = await loadDashboard();
     if (data) {
       await loadLinks();
+      restoreCreateDraft();
     }
   }
 
   window.addEventListener("beforeunload", () => {
+    saveDraft();
     if (state.photoIsObjectUrl && state.photoUrl) {
       URL.revokeObjectURL(state.photoUrl);
     }
+  });
+  window.addEventListener("pagehide", saveDraft);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveDraft();
   });
 
   void init();
