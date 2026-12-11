@@ -264,6 +264,8 @@ class PortalService:
             )
             photo_url = prefix
         status = str(row.get("status") or "")
+        source = str(row.get("source") or "")
+        shared = source == "admin_share"
         budget_input = to_money(row.get("budget_input") or "0")
         if admin:
             spent_display = to_money(row.get("spent_budget") or "0")
@@ -301,9 +303,14 @@ class PortalService:
             "updated_at": row.get("updated_at"),
             "last_synced_at": row.get("last_synced_at"),
             "is_active": status in _ACTIVE_STATUSES,
-            "can_delete": status not in {"deleted", "revoked"}
+            "can_delete": not shared
+            and status not in {"deleted", "revoked"}
             and bool(row.get("ad_id")),
-            "shared": str(row.get("source") or "") == "admin_share",
+            "can_remove_share": shared and status != "revoked",
+            "can_copy": shared and bool(row.get("title") or row.get("text")),
+            "read_only": shared,
+            "locked_content": bool(row.get("copy_of_order_id")),
+            "shared": shared,
             "currency": self._currency(),
         }
         if admin:
@@ -795,6 +802,7 @@ class PortalService:
         photo_asset_id: int | None = None,
         photo_data: bytes | None = None,
         show_userpic: bool = False,
+        copy_of_order_id: int | None = None,
     ) -> dict[str, Any]:
         user = await self._user(user_id)
         link = await self._store.get_portal_link(link_id)
@@ -919,6 +927,7 @@ class PortalService:
             order, _ = await self._store.create_portal_order(
                 user_id=user_id,
                 source="portal",
+                copy_of_order_id=copy_of_order_id,
                 link_id=int(link["id"]),
                 link_title=str(link.get("title") or ""),
                 link_url=str(link.get("url") or ""),
@@ -1020,6 +1029,76 @@ class PortalService:
             "balance_ton": money_str(refreshed.get("balance_ton") or "0"),
         }
 
+    async def create_order_from_shared(
+        self,
+        user_id: int,
+        shared_order_id: int,
+        *,
+        link_id: int,
+        title: str,
+        cpm: object,
+        budget: object,
+        target_channels: str = "",
+        impression_frequency: int | None = None,
+    ) -> dict[str, Any]:
+        """Copy a shared official ad into a user-owned order.
+
+        The shared ad's text and image stay read-only; the user supplies their
+        own promotion link, budget, CPM, target channels and frequency.
+        """
+        await self._user(user_id)
+        shared = await self._store.get_portal_order(shared_order_id)
+        if (
+            shared is None
+            or int(shared["user_id"]) != int(user_id)
+            or str(shared.get("source") or "") != "admin_share"
+        ):
+            raise ToolError(
+                "PORTAL_ORDER_NOT_FOUND", "共享投流不存在", status=404
+            )
+        if shared.get("revoked_at"):
+            raise ToolError(
+                "PORTAL_ORDER_NOT_FOUND", "共享投流不存在", status=404
+            )
+        if self._ads is None:
+            raise ToolError(
+                "PORTAL_ADS_UNAVAILABLE", "投流服务暂不可用", status=503
+            )
+        shared = await self._sync_one(shared)
+        text = str(shared.get("text") or "").strip()
+        if not text:
+            raise ToolError(
+                "PORTAL_COPY_TEXT_EMPTY",
+                "共享投流没有可复制的广告文案",
+                status=409,
+            )
+        photo_data: bytes | None = None
+        photo_url = str(shared.get("photo_url") or "")
+        if photo_url:
+            try:
+                photo_data, _media_type = await self._ads.fetch_ad_photo(
+                    photo_url
+                )
+            except Exception:  # noqa: BLE001 - keep the copy consistent
+                raise ToolError(
+                    "PORTAL_COPY_PHOTO_FAILED",
+                    "共享广告图片获取失败，请稍后重试",
+                    status=502,
+                ) from None
+        return await self.create_order(
+            user_id,
+            link_id=link_id,
+            title=title,
+            text=text,
+            cpm=cpm,
+            budget=budget,
+            target_channels=target_channels,
+            impression_frequency=impression_frequency,
+            photo_data=photo_data,
+            show_userpic=not photo_data,
+            copy_of_order_id=shared_order_id,
+        )
+
     # ---- order sync ------------------------------------------------------
 
     @staticmethod
@@ -1060,18 +1139,30 @@ class PortalService:
         photo_url = (
             str(photo.get("photo_url") or "") if isinstance(photo, dict) else ""
         )
+        fields: dict[str, Any] = {
+            "status": self._local_status(ad),
+            "upstream_status": str(ad.get("status") or ""),
+            "spent_budget": money_str(ad.get("spent_budget") or "0"),
+            "remaining_budget": money_str(ad.get("remaining_budget") or "0"),
+            "views": int(ad.get("views") or 0),
+            "clicks": int(ad.get("clicks") or 0),
+            "opens": int(ad.get("opens") or 0),
+            "decline_reason": decline_text,
+            "photo_url": photo_url,
+            "last_synced_at": _now(),
+        }
+        if str(order.get("source") or "") == "admin_share":
+            fields.update(
+                {
+                    "title": str(ad.get("title") or ""),
+                    "text": str(ad.get("text") or ""),
+                    "promote_url": str(ad.get("promote_url") or ""),
+                    "cpm_input": money_str(ad.get("cpm") or "0"),
+                    "cpm_ordered": money_str(ad.get("cpm") or "0"),
+                }
+            )
         updated = await self._store.update_portal_order(
-            int(order["id"]),
-            status=self._local_status(ad),
-            upstream_status=str(ad.get("status") or ""),
-            spent_budget=money_str(ad.get("spent_budget") or "0"),
-            remaining_budget=money_str(ad.get("remaining_budget") or "0"),
-            views=int(ad.get("views") or 0),
-            clicks=int(ad.get("clicks") or 0),
-            opens=int(ad.get("opens") or 0),
-            decline_reason=decline_text,
-            photo_url=photo_url,
-            last_synced_at=_now(),
+            int(order["id"]), **fields
         )
         return updated or order
 
@@ -1187,6 +1278,26 @@ class PortalService:
         if action == "refresh":
             synced = await self._sync_one(order)
             return {"order": self._public_order(synced)}
+        if str(order.get("source") or "") == "admin_share":
+            if action in {"delete", "remove_share"}:
+                updated = await self._store.update_portal_order(
+                    order_id,
+                    status="revoked",
+                    revoked_at=_now(),
+                )
+                return {
+                    "order": self._public_order(updated or order),
+                    "removed": True,
+                }
+            raise ToolError(
+                "PORTAL_ORDER_READ_ONLY",
+                "共享投流只能查看和复制，广告的编辑、暂停和删除由创建者操作",
+                status=403,
+            )
+        if action == "remove_share":
+            raise ToolError(
+                "PORTAL_ACTION_UNKNOWN", "不支持的投流操作", status=400
+            )
         ad_id = int(order.get("ad_id") or 0)
         account_id = str(order.get("ads_account_id") or "")
         if ad_id <= 0 or not account_id:
@@ -1281,6 +1392,19 @@ class PortalService:
             raise ToolError("PORTAL_ORDER_NOT_FOUND", "投流订单不存在", status=404)
         if order.get("revoked_at"):
             raise ToolError("PORTAL_ORDER_NOT_FOUND", "投流订单不存在", status=404)
+        if str(order.get("source") or "") == "admin_share":
+            raise ToolError(
+                "PORTAL_ORDER_READ_ONLY",
+                "共享投流只能查看和复制，广告的编辑、暂停和删除由创建者操作",
+                status=403,
+            )
+        if order.get("copy_of_order_id") and text is not None:
+            if text.strip() != str(order.get("text") or ""):
+                raise ToolError(
+                    "PORTAL_ORDER_TEXT_LOCKED",
+                    "复制订单的广告文案和图片由官方样板决定，不能修改",
+                    status=403,
+                )
         ad_id = int(order.get("ad_id") or 0)
         account_id = str(order.get("ads_account_id") or "")
         if ad_id <= 0 or not account_id:

@@ -294,6 +294,32 @@ class _FakeAI:
         }
 
 
+def _shared_ad(ad_id: int = 9001) -> dict[str, Any]:
+    return {
+        "ad_id": ad_id,
+        "account_id": "acc-a",
+        "account_title": "主账号 A",
+        "token_id": 1,
+        "currency": "Gram",
+        "title": "官方样板",
+        "text": "这是一条官方样板文案",
+        "status": "active",
+        "is_paused": False,
+        "promote_url": "https://t.me/official_channel",
+        "cpm": 2.0,
+        "spent_budget": 0.0,
+        "remaining_budget": 0.1,
+        "views": 0,
+        "clicks": 0,
+        "opens": 0,
+        "photo": {
+            "photo_id": "photo-1",
+            "photo_url": "https://example.test/ad.jpg",
+        },
+        "decline_reason": None,
+    }
+
+
 def _app(
     settings: Settings,
     store: ChannelStore,
@@ -704,13 +730,29 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             ]
             assert [item["id"] for item in shared_orders] == [shared["id"]]
             assert shared_orders[0]["shared"] is True
+            assert shared_orders[0]["read_only"] is True
+            assert shared_orders[0]["can_copy"] is True
+            assert shared_orders[0]["can_remove_share"] is True
+            assert shared_orders[0]["can_delete"] is False
 
-            # The shared order behaves like the user's own: pause it.
+            # Shared orders are read-only for the user.
             shared_pause = client.post(
                 f"/portal/api/orders/{shared['id']}/pause"
             )
-            assert shared_pause.status_code == 200
-            assert shared_pause.json()["data"]["order"]["status"] == "paused"
+            assert shared_pause.status_code == 403
+            assert (
+                shared_pause.json()["error"]["code"]
+                == "PORTAL_ORDER_READ_ONLY"
+            )
+            shared_edit = client.post(
+                f"/portal/api/orders/{shared['id']}/edit",
+                json={"title": "改共享标题"},
+            )
+            assert shared_edit.status_code == 403
+            shared_submit = client.post(
+                f"/portal/api/orders/{shared['id']}/submit_review"
+            )
+            assert shared_submit.status_code == 403
 
             # Admin revokes the share; the user no longer sees it.
             revoke = client.post(
@@ -1016,5 +1058,118 @@ async def test_portal_user_delete_refund_records_order_id(
         refunds = [item for item in transactions if item["kind"] == "refund"]
         assert len(refunds) == 1
         assert int(refunds[0]["order_id"]) == order_id
+    finally:
+        await store.close()
+
+
+async def test_portal_shared_order_is_read_only_and_removable(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        ads.ads[("acc-a", 9001)] = _shared_ad()
+        shared = await service.admin_share_ad(
+            account_id="acc-a",
+            ad_id=9001,
+            user_id=int(user["id"]),
+        )
+        shared_id = int(shared["id"])
+        assert shared["shared"] is True
+        assert shared["read_only"] is True
+        assert shared["can_copy"] is True
+        assert shared["can_remove_share"] is True
+        assert shared["can_delete"] is False
+
+        for action in ("pause", "resume", "submit_review"):
+            with pytest.raises(ToolError) as error:
+                await service.order_action(
+                    int(user["id"]), shared_id, action
+                )
+            assert error.value.code == "PORTAL_ORDER_READ_ONLY"
+        with pytest.raises(ToolError) as error:
+            await service.update_order(
+                int(user["id"]), shared_id, title="不能改"
+            )
+        assert error.value.code == "PORTAL_ORDER_READ_ONLY"
+
+        removed = await service.order_action(
+            int(user["id"]), shared_id, "remove_share"
+        )
+        assert removed["removed"] is True
+        assert removed["order"]["status"] == "revoked"
+        assert ("acc-a", 9001) in ads.ads
+        row = await store.get_portal_order(shared_id)
+        assert row is not None
+        assert row["status"] == "revoked"
+        assert row["revoked_at"] is not None
+        assert str(row["remaining_budget"]) == "0.1"
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "100"
+        orders = await store.list_portal_orders(user_id=int(user["id"]))
+        assert all(int(item["id"]) != shared_id for item in orders)
+        transactions = await store.list_portal_transactions(int(user["id"]))
+        assert not [
+            item for item in transactions if item["kind"] == "refund"
+        ]
+
+        again = await service.admin_share_ad(
+            account_id="acc-a",
+            ad_id=9001,
+            user_id=int(user["id"]),
+        )
+        assert int(again["id"]) != shared_id
+        removed_by_delete = await service.order_action(
+            int(user["id"]), int(again["id"]), "delete"
+        )
+        assert removed_by_delete["removed"] is True
+        assert ("acc-a", 9001) in ads.ads
+    finally:
+        await store.close()
+
+
+async def test_portal_copy_shared_order_locks_text_and_image(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        ads.ads[("acc-a", 9001)] = _shared_ad()
+        shared = await service.admin_share_ad(
+            account_id="acc-a",
+            ad_id=9001,
+            user_id=int(user["id"]),
+        )
+        copied = await service.create_order_from_shared(
+            int(user["id"]),
+            int(shared["id"]),
+            link_id=int(link["id"]),
+            title="我的复制投放",
+            cpm="2",
+            budget="10",
+            target_channels="@target_one",
+        )
+        order = copied["order"]
+        order_id = int(order["id"])
+        assert order["locked_content"] is True
+        assert order["shared"] is False
+        assert order["text"] == "这是一条官方样板文案"
+        assert order["title"] == "我的复制投放"
+        assert copied["balance_ton"] == "90"
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        assert int(row["copy_of_order_id"]) == int(shared["id"])
+        assert row["photo_asset_id"] is not None
+        assert str(row["text"]) == "这是一条官方样板文案"
+
+        updated = await service.update_order(
+            int(user["id"]), order_id, title="改订单名", cpm="3"
+        )
+        assert updated["order"]["title"] == "改订单名"
+        assert updated["order"]["cpm_input"] == "3"
+        with pytest.raises(ToolError) as error:
+            await service.update_order(
+                int(user["id"]), order_id, text="尝试改文案"
+            )
+        assert error.value.code == "PORTAL_ORDER_TEXT_LOCKED"
     finally:
         await store.close()

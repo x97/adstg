@@ -65,6 +65,7 @@
     generatedAI: null,
     pendingAction: false,
     currentOrder: null,
+    copySource: null,
   };
 
   function el(tag, className, text) {
@@ -914,6 +915,43 @@
       return;
     }
 
+    if (state.copySource) {
+      const body = {
+        link_id: link.id,
+        title,
+        cpm: String(cpm),
+        budget: String(budget),
+        target_channels: targets.join("\n"),
+      };
+      const frequency = $("create-frequency").value;
+      if (frequency) body.impression_frequency = Number(frequency);
+      setBusyButton(button, true, "提交中…");
+      try {
+        const data = await api(
+          `/portal/api/orders/from-shared/${state.copySource.id}`,
+          { method: "POST", body }
+        );
+        showResult(
+          $("create-result"),
+          `复制投流已创建：${data.order.title}。广告文案和图片沿用官方样板，已提交审核。`,
+          false
+        );
+        toast("复制投流创建成功，已提交审核", "success");
+        setBalance(data.balance_ton || state.balance);
+        state.copySource = null;
+        resetCopyControls();
+        clearCreateForm();
+        await loadDashboard(false);
+        window.setTimeout(() => showPortalView("orders"), 900);
+      } catch (error) {
+        showResult($("create-result"), error.message, true);
+        toast(error.message, "error");
+      } finally {
+        setBusyButton(button, false);
+      }
+      return;
+    }
+
     const payload = new FormData();
     payload.append("link_id", String(link.id));
     payload.append("title", title);
@@ -939,18 +977,7 @@
       );
       toast("投流创建成功，已提交审核", "success");
       setBalance(data.balance_ton || state.balance);
-      state.aiPricePaid = 0;
-      state.generatedAI = null;
-      $("create-title").value = "";
-      $("create-text").value = "";
-      $("create-cpm").value = "";
-      $("create-budget").value = "";
-      $("create-frequency").value = "";
-      clearPhoto();
-      resetTargets();
-      updatePreview();
-      updateCost();
-      state.ordersLoaded = false;
+      clearCreateForm();
       await loadDashboard(false);
       window.setTimeout(() => showPortalView("orders"), 900);
     } catch (error) {
@@ -959,6 +986,83 @@
     } finally {
       setBusyButton(button, false);
     }
+  }
+
+  function clearCreateForm() {
+    state.aiPricePaid = 0;
+    state.generatedAI = null;
+    $("create-title").value = "";
+    $("create-text").value = "";
+    $("create-cpm").value = "";
+    $("create-budget").value = "";
+    $("create-frequency").value = "";
+    clearPhoto();
+    resetTargets();
+    updatePreview();
+    updateCost();
+    state.ordersLoaded = false;
+  }
+
+  function resetCopyControls() {
+    $("create-text").readOnly = false;
+    $("create-text").title = "";
+    $("create-photo-clear").hidden = false;
+    $("create-show-userpic").closest("label").hidden = false;
+    $("create-copy-note").hidden = true;
+  }
+
+  function resetCopyMode(resetForm = true) {
+    const active = Boolean(state.copySource);
+    state.copySource = null;
+    resetCopyControls();
+    if (!active || !resetForm) return;
+    clearCreateForm();
+  }
+
+  async function copySharedOrder(order) {
+    closeOrderDialog();
+    await showPortalView("create");
+    state.copySource = order;
+    $("create-copy-note").hidden = false;
+    $("create-title").value = order.title || "";
+    $("create-text").value = order.text || "";
+    $("create-text-count").textContent = String($("create-text").value.length);
+    $("create-text").readOnly = true;
+    $("create-text").title = "复制订单的广告文案由官方样板决定，不能修改";
+    $("create-cpm").value = order.cpm_input || "";
+    $("create-budget").value = "";
+    $("create-frequency").value = "";
+    $("create-photo-clear").hidden = true;
+    $("create-show-userpic").closest("label").hidden = true;
+    if (order.photo_url) {
+      setPhotoFile(null, order.photo_url);
+      $("create-photo-clear").hidden = true;
+      $("create-photo-drop").hidden = true;
+    } else {
+      clearPhoto();
+      $("create-photo-drop").hidden = true;
+    }
+    resetTargets();
+    const normalize = (value) =>
+      String(value || "").trim().replace(/\/+$/, "").toLowerCase();
+    const match = (state.links || []).find(
+      (link) => normalize(link.url) === normalize(order.promote_url)
+    );
+    if (match) {
+      selectLink(match.id);
+    } else {
+      state.selectedLinkId = null;
+      renderLinks();
+    }
+    updatePreview();
+    updateCost();
+    $("create-title").focus();
+    toast(
+      match
+        ? "已带入样板内容，请填写预算并解析目标频道"
+        : "已带入样板内容，请选择推广链接、填写预算并解析目标频道",
+      "success"
+    );
   }
 
   async function loadOrders(force = false) {
@@ -1009,7 +1113,13 @@
     const head = el("div", "order-card-head");
     const titleBox = el("div", "order-card-title");
     titleBox.append(el("h3", null, order.title || "未命名投流"));
-    titleBox.append(el("p", null, `${order.link_title || "推广链接"} · ${order.promote_url || ""}`));
+    titleBox.append(
+      el(
+        "p",
+        null,
+        `${order.link_title || "推广链接"}${order.shared ? " · 官方共享" : ""} · ${order.promote_url || ""}`
+      )
+    );
     const status = el("span", `order-status ${statusClass(order.status)}`, order.status_label);
     append(head, titleBox, status);
     card.append(head);
@@ -1066,35 +1176,52 @@
     detail.type = "button";
     detail.addEventListener("click", () => void openOrderDialog(order.id));
     actions.append(detail);
-    if (order.status === "active") {
-      const pause = el("button", "portal-btn ghost small", "暂停投放");
-      pause.type = "button";
-      pause.addEventListener("click", () => void runOrderAction(order.id, "pause", pause));
-      actions.append(pause);
-    }
-    if (order.status === "paused") {
-      const resume = el("button", "portal-btn ghost small", "恢复投放");
-      resume.type = "button";
-      resume.addEventListener("click", () => void runOrderAction(order.id, "resume", resume));
-      actions.append(resume);
-    }
-    if (order.status === "ready_for_review") {
-      const submit = el("button", "portal-btn primary small", "提交审核");
-      submit.type = "button";
-      submit.addEventListener("click", () => void runOrderAction(order.id, "submit_review", submit));
-      actions.append(submit);
-    }
-    if (EDITABLE_STATUSES.has(order.status)) {
-      const edit = el("button", "portal-btn ghost small", "编辑");
-      edit.type = "button";
-      edit.addEventListener("click", () => void openOrderDialog(order.id, true));
-      actions.append(edit);
-    }
-    if (order.can_delete) {
-      const remove = el("button", "portal-btn danger small", "删除");
-      remove.type = "button";
-      remove.addEventListener("click", () => void runOrderAction(order.id, "delete", remove));
-      actions.append(remove);
+    if (order.shared) {
+      if (order.can_copy) {
+        const copy = el("button", "portal-btn primary small", "复制投放");
+        copy.type = "button";
+        copy.addEventListener("click", () => void copySharedOrder(order));
+        actions.append(copy);
+      }
+      if (order.can_remove_share) {
+        const remove = el("button", "portal-btn danger small", "移除共享");
+        remove.type = "button";
+        remove.addEventListener("click", () =>
+          void runOrderAction(order.id, "remove_share", remove)
+        );
+        actions.append(remove);
+      }
+    } else {
+      if (order.status === "active") {
+        const pause = el("button", "portal-btn ghost small", "暂停投放");
+        pause.type = "button";
+        pause.addEventListener("click", () => void runOrderAction(order.id, "pause", pause));
+        actions.append(pause);
+      }
+      if (order.status === "paused") {
+        const resume = el("button", "portal-btn ghost small", "恢复投放");
+        resume.type = "button";
+        resume.addEventListener("click", () => void runOrderAction(order.id, "resume", resume));
+        actions.append(resume);
+      }
+      if (order.status === "ready_for_review") {
+        const submit = el("button", "portal-btn primary small", "提交审核");
+        submit.type = "button";
+        submit.addEventListener("click", () => void runOrderAction(order.id, "submit_review", submit));
+        actions.append(submit);
+      }
+      if (EDITABLE_STATUSES.has(order.status)) {
+        const edit = el("button", "portal-btn ghost small", "编辑");
+        edit.type = "button";
+        edit.addEventListener("click", () => void openOrderDialog(order.id, true));
+        actions.append(edit);
+      }
+      if (order.can_delete) {
+        const remove = el("button", "portal-btn danger small", "删除");
+        remove.type = "button";
+        remove.addEventListener("click", () => void runOrderAction(order.id, "delete", remove));
+        actions.append(remove);
+      }
     }
     card.append(actions);
     return card;
@@ -1102,7 +1229,12 @@
 
   async function runOrderAction(orderId, action, button) {
     if (state.pendingAction) return;
-    if (action === "delete") {
+    if (action === "remove_share") {
+      const ok = window.confirm(
+        "确认从你的列表中移除这条共享投流？\n\n广告本身不会被删除，也不会产生退款。"
+      );
+      if (!ok) return;
+    } else if (action === "delete") {
       const ok = window.confirm(
         "确认删除该投流？\n\n删除后未消耗预算会按比例退回余额。若广告仍在投放，请先暂停并等待至少 10 分钟。"
       );
@@ -1114,7 +1246,10 @@
       const data = await api(`/portal/api/orders/${orderId}/${action}`, {
         method: "POST",
       });
-      if (action === "delete") {
+      if (action === "remove_share") {
+        toast("已从列表移除共享投流，广告仍由管理员管理", "success");
+        closeOrderDialog();
+      } else if (action === "delete") {
         const refund = Number(data.refund_ton || 0);
         toast(
           refund > 0
@@ -1139,7 +1274,10 @@
       state.ordersLoaded = false;
       await loadOrders(true);
       await loadDashboard(false);
-      if (action !== "delete" && action !== "refresh" && $("order-dialog").open) {
+      if (
+        !["delete", "remove_share", "refresh"].includes(action) &&
+        $("order-dialog").open
+      ) {
         await openOrderDialog(orderId);
       }
     } catch (error) {
@@ -1183,7 +1321,15 @@
     const banner = el("div", "detail-banner");
     const bannerTitle = el("strong", null, order.status_label);
     banner.append(bannerTitle);
-    if (order.status === "active") {
+    if (order.shared) {
+      banner.append(
+        el(
+          "p",
+          null,
+          "官方共享投流：你可以查看和复制。广告的编辑、暂停和删除由创建者操作。"
+        )
+      );
+    } else if (order.status === "active") {
       banner.append(el("p", null, "广告正在 Telegram 广告位投放，数据会定期同步。"));
     } else if (order.status === "paused") {
       banner.append(el("p", null, "广告已暂停。恢复后将重新进入投放；删除前请保持暂停至少 10 分钟。"));
@@ -1195,6 +1341,11 @@
       banner.append(el("p", null, "订单创建失败，已自动退回预算。你可以重新创建投流。"));
     } else {
       banner.append(el("p", null, "该订单已结束。"));
+    }
+    if (!order.shared && order.locked_content) {
+      banner.append(
+        el("p", null, "该订单复制自官方样板，广告文案和图片不可修改。")
+      );
     }
     body.append(banner);
 
@@ -1256,35 +1407,57 @@
     }
 
     const actions = el("div", "detail-actions");
-    if (order.status === "active") {
-      const pause = el("button", "portal-btn ghost small", "暂停投放");
-      pause.type = "button";
-      pause.addEventListener("click", () => void runOrderAction(order.id, "pause", pause));
-      actions.append(pause);
-    }
-    if (order.status === "paused") {
-      const resume = el("button", "portal-btn ghost small", "恢复投放");
-      resume.type = "button";
-      resume.addEventListener("click", () => void runOrderAction(order.id, "resume", resume));
-      actions.append(resume);
-    }
-    if (order.status === "ready_for_review") {
-      const submit = el("button", "portal-btn primary small", "提交审核");
-      submit.type = "button";
-      submit.addEventListener("click", () => void runOrderAction(order.id, "submit_review", submit));
-      actions.append(submit);
-    }
-    if (EDITABLE_STATUSES.has(order.status)) {
-      const edit = el("button", "portal-btn ghost small", "编辑订单名称 / 文案 / CPM");
-      edit.type = "button";
-      edit.addEventListener("click", () => renderOrderDialog(order, true));
-      actions.append(edit);
+    if (order.shared) {
+      if (order.can_copy) {
+        const copy = el(
+          "button", "portal-btn primary small", "以此创建相似投放"
+        );
+        copy.type = "button";
+        copy.addEventListener("click", () => void copySharedOrder(order));
+        actions.append(copy);
+      }
+      if (order.can_remove_share) {
+        const remove = el("button", "portal-btn danger small", "移除共享");
+        remove.type = "button";
+        remove.addEventListener("click", () =>
+          void runOrderAction(order.id, "remove_share", remove)
+        );
+        actions.append(remove);
+      }
+    } else {
+      if (order.status === "active") {
+        const pause = el("button", "portal-btn ghost small", "暂停投放");
+        pause.type = "button";
+        pause.addEventListener("click", () => void runOrderAction(order.id, "pause", pause));
+        actions.append(pause);
+      }
+      if (order.status === "paused") {
+        const resume = el("button", "portal-btn ghost small", "恢复投放");
+        resume.type = "button";
+        resume.addEventListener("click", () => void runOrderAction(order.id, "resume", resume));
+        actions.append(resume);
+      }
+      if (order.status === "ready_for_review") {
+        const submit = el("button", "portal-btn primary small", "提交审核");
+        submit.type = "button";
+        submit.addEventListener("click", () => void runOrderAction(order.id, "submit_review", submit));
+        actions.append(submit);
+      }
+      if (EDITABLE_STATUSES.has(order.status)) {
+        const editLabel = order.locked_content
+          ? "编辑订单名称 / CPM"
+          : "编辑订单名称 / 文案 / CPM";
+        const edit = el("button", "portal-btn ghost small", editLabel);
+        edit.type = "button";
+        edit.addEventListener("click", () => renderOrderDialog(order, true));
+        actions.append(edit);
+      }
     }
     const refresh = el("button", "portal-btn ghost small", "刷新数据");
     refresh.type = "button";
     refresh.addEventListener("click", () => void runOrderAction(order.id, "refresh", refresh));
     actions.append(refresh);
-    if (order.can_delete) {
+    if (!order.shared && order.can_delete) {
       const remove = el("button", "portal-btn danger small", "删除投流");
       remove.type = "button";
       remove.addEventListener("click", () => void runOrderAction(order.id, "delete", remove));
@@ -1292,17 +1465,34 @@
     }
     body.append(actions);
 
-    if (editMode && EDITABLE_STATUSES.has(order.status)) {
+    if (editMode && !order.shared && EDITABLE_STATUSES.has(order.status)) {
+      if (order.locked_content) {
+        const locked = el("div", "detail-section");
+        locked.append(
+          el("h3", null, "广告文案（复制自官方样板，不可修改）")
+        );
+        locked.append(el("div", "detail-text", order.text || ""));
+        body.append(locked);
+      }
       const form = el("form", "edit-form");
       const gridBox = el("div", "edit-grid");
-      gridBox.append(
-        portalField("订单名称", inputEl("text", order.title || "", 128)),
-        portalField("广告文案", textareaEl(order.text || "", 160)),
-        portalField("CPM (Gram)", inputEl("number", order.cpm_input || "", null, "0.001"))
+      const titleField = portalField(
+        "订单名称", inputEl("text", order.title || "", 128)
       );
-      const titleInput = gridBox.querySelector('input[type="text"]');
+      const cpmField = portalField(
+        "CPM (Gram)",
+        inputEl("number", order.cpm_input || "", null, "0.001")
+      );
+      gridBox.append(titleField);
+      if (!order.locked_content) {
+        gridBox.append(
+          portalField("广告文案", textareaEl(order.text || "", 160))
+        );
+      }
+      gridBox.append(cpmField);
+      const titleInput = titleField.querySelector("input");
       const textInput = gridBox.querySelector("textarea");
-      const cpmInput = gridBox.querySelector('input[type="number"]');
+      const cpmInput = cpmField.querySelector("input");
       const submit = el("button", "portal-btn primary small", "保存修改");
       submit.type = "submit";
       form.append(gridBox, submit);
@@ -1310,13 +1500,14 @@
         event.preventDefault();
         setBusyButton(submit, true, "保存中…");
         try {
+          const payload = {
+            title: titleInput.value.trim(),
+            cpm: cpmInput.value.trim(),
+          };
+          if (textInput) payload.text = textInput.value.trim();
           await api(`/portal/api/orders/${order.id}/edit`, {
             method: "POST",
-            body: {
-              title: titleInput.value.trim(),
-              text: textInput.value.trim(),
-              cpm: cpmInput.value.trim(),
-            },
+            body: payload,
           });
           toast("修改已保存并同步到 Telegram", "success");
           state.ordersLoaded = false;
@@ -1547,6 +1738,7 @@
     $("create-photo-clear").addEventListener("click", clearPhoto);
     $("create-ai-open").addEventListener("click", openAiDialog);
     $("create-form").addEventListener("submit", submitOrder);
+    $("create-copy-exit").addEventListener("click", () => resetCopyMode(true));
     $("create-targets-parse").addEventListener("click", () => void parseTargets());
     $("create-targets").addEventListener("input", () => showTargetError([]));
 

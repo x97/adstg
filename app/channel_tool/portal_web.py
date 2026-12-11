@@ -78,6 +78,15 @@ class PortalOrderEditBody(BaseModel):
     impression_frequency: int | None = Field(default=None, ge=1, le=4)
 
 
+class PortalOrderCopyBody(BaseModel):
+    link_id: int = Field(gt=0)
+    title: str = Field(min_length=1, max_length=128)
+    cpm: str = Field(min_length=1, max_length=32)
+    budget: str = Field(min_length=1, max_length=32)
+    target_channels: str = Field(default="", max_length=20000)
+    impression_frequency: int | None = Field(default=None, ge=1, le=4)
+
+
 class PortalTargetsBody(BaseModel):
     targets: str = Field(min_length=1, max_length=20000)
 
@@ -522,6 +531,25 @@ def register_portal_routes(app: FastAPI) -> None:
         )
         return {"ok": True, "data": data}
 
+    @app.post("/portal/api/orders/from-shared/{order_id}")
+    async def portal_order_from_shared(
+        request: Request,
+        order_id: int,
+        body: PortalOrderCopyBody,
+        user: dict[str, Any] = Depends(_logged_in_user)  # noqa: B008,
+    ) -> dict[str, Any]:
+        data = await _service(request).create_order_from_shared(
+            int(user["id"]),
+            order_id,
+            link_id=body.link_id,
+            title=body.title,
+            cpm=body.cpm,
+            budget=body.budget,
+            target_channels=body.target_channels,
+            impression_frequency=body.impression_frequency,
+        )
+        return {"ok": True, "data": data}
+
     @app.get("/portal/api/orders/{order_id}")
     async def portal_order_detail(
         request: Request,
@@ -576,6 +604,17 @@ def register_portal_routes(app: FastAPI) -> None:
     ) -> dict[str, Any]:
         data = await _service(request).order_action(
             int(user["id"]), order_id, "delete"
+        )
+        return {"ok": True, "data": data}
+
+    @app.post("/portal/api/orders/{order_id}/remove_share")
+    async def portal_order_remove_share(
+        request: Request,
+        order_id: int,
+        user: dict[str, Any] = Depends(_logged_in_user)  # noqa: B008,
+    ) -> dict[str, Any]:
+        data = await _service(request).order_action(
+            int(user["id"]), order_id, "remove_share"
         )
         return {"ok": True, "data": data}
 

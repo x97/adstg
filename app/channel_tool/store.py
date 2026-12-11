@@ -267,6 +267,7 @@ CREATE TABLE IF NOT EXISTS portal_orders (
     ads_token_id INTEGER,
     ads_account_title TEXT NOT NULL DEFAULT '',
     ad_id INTEGER,
+    copy_of_order_id INTEGER,
     title TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL DEFAULT '',
     promote_url TEXT NOT NULL DEFAULT '',
@@ -602,6 +603,11 @@ class ChannelStore:
                 ("photo_url", "TEXT NOT NULL DEFAULT ''"),
                 ("source", "TEXT NOT NULL DEFAULT ''"),
             ),
+        )
+        _ensure_columns(
+            conn,
+            "portal_orders",
+            (("copy_of_order_id", "INTEGER"),),
         )
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_portal_links_entity "
@@ -3009,6 +3015,7 @@ class ChannelStore:
         *,
         user_id: int,
         source: str,
+        copy_of_order_id: int | None = None,
         link_id: int | None,
         link_title: str,
         link_url: str,
@@ -3041,17 +3048,19 @@ class ChannelStore:
             try:
                 cursor = self._conn.execute(
                     "INSERT INTO portal_orders ("
-                    "user_id, source, link_id, link_title, link_url, "
+                    "user_id, source, copy_of_order_id, link_id, "
+                    "link_title, link_url, "
                     "ads_account_id, ads_token_id, ads_account_title, "
                     "title, text, promote_url, target_channels, "
                     "photo_asset_id, photo_url, cpm_input, budget_input, "
                     "cpm_ordered, budget_ordered, status, upstream_status, "
                     "shared_note, created_at, updated_at"
                     ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                    "?, ?, ?, ?, ?, ?, ?)",
+                    "?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         int(user_id),
                         source,
+                        int(copy_of_order_id) if copy_of_order_id else None,
                         link_id,
                         link_title,
                         link_url,
@@ -3116,6 +3125,7 @@ class ChannelStore:
             "decline_reason",
             "error",
             "photo_url",
+            "promote_url",
             "cpm_input",
             "cpm_ordered",
             "budget_input",
