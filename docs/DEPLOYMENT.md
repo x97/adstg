@@ -41,9 +41,13 @@ The default public host is `www.adstg.org`. Create this DNS record:
 www.adstg.org.  A  104.160.39.154
 ```
 
-A wildcard `*.adstg.org` covers `www.adstg.org`. The apex `adstg.org` is a
-separate record and is optional; leave `APEX_ENABLED=0` (the default) unless
-you also add an apex A record and want a certificate for it.
+A wildcard `*.adstg.org` covers `www.adstg.org` but not the apex
+`adstg.org`. To redirect the apex to www, add an A record for `adstg.org`
+pointing at the server. `APEX_ENABLED=1` (the default) makes the deploy
+script request a certificate for the apex and configure Nginx to 301
+`adstg.org` to `www.adstg.org`; if the apex record is not live yet, the
+script installs a timer that expands the certificate once DNS resolves.
+Set `APEX_ENABLED=0` to proxy both names instead.
 
 The deploy script requests a certificate for every enabled name that resolves
 to the server. Normal renewal is handled by the distribution's

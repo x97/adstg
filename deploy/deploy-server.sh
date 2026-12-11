@@ -8,9 +8,9 @@
 # Options (environment variables):
 #   APP_DIR=/opt/adstg          runtime directory (kept across deploys)
 #   SOURCE_DIR=/opt/adstg-src   git checkout used as the deployment source
-#   DOMAIN=adstg.org           certificate lineage / optional apex name
+#   DOMAIN=adstg.org           certificate lineage / apex redirect name
 #   ALT_DOMAIN=www.adstg.org   public login host (always included)
-#   APEX_ENABLED=0             set to 1 to also obtain a certificate for DOMAIN
+#   APEX_ENABLED=1             obtain a certificate for DOMAIN and 301 it to ALT_DOMAIN
 #   PASSWORD_LOGIN_ALWAYS=true keep /passwd_login usable when Telegram is on
 #   PORT=8090
 #   DB_NAME=adstg DB_USER=adstg
@@ -34,7 +34,7 @@ DEPLOY_REVISION="${DEPLOY_REVISION:-main}"
 CERT_EMAIL="${CERT_EMAIL:-}"
 SKIP_NGINX="${SKIP_NGINX:-0}"
 REQUIRE_TLS="${REQUIRE_TLS:-0}"
-APEX_ENABLED="${APEX_ENABLED:-0}"
+APEX_ENABLED="${APEX_ENABLED:-1}"
 PASSWORD_LOGIN_ALWAYS="${PASSWORD_LOGIN_ALWAYS:-true}"
 ENV_FILE="$APP_DIR/.env"
 CREDENTIALS_FILE="/root/adstg-credentials.txt"
@@ -272,19 +272,36 @@ log "application is ready on 127.0.0.1:$PORT"
 # ---- 9. nginx + TLS --------------------------------------------------------
 render_nginx() {
     local tls="$1"
+    local app_names="$ALT_DOMAIN"
+    if [[ "$APEX_ENABLED" != "1" ]]; then
+        app_names="$ALT_DOMAIN $DOMAIN"
+    fi
     if [[ "$tls" == "1" ]]; then
         cat > "$NGINX_SITE" <<EOF
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
-    server_name $DOMAIN $ALT_DOMAIN;
+    server_name $app_names;
     return 301 https://\$host\$request_uri;
 }
+EOF
+        if [[ "$APEX_ENABLED" == "1" ]]; then
+            cat >> "$NGINX_SITE" <<EOF
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name $DOMAIN;
+    return 301 https://$ALT_DOMAIN\$request_uri;
+}
+EOF
+        fi
+        cat >> "$NGINX_SITE" <<EOF
 
 server {
     listen 443 ssl default_server;
     listen [::]:443 ssl default_server;
-    server_name $DOMAIN $ALT_DOMAIN;
+    server_name $app_names;
 
     ssl_certificate     $CERT_DIR/fullchain.pem;
     ssl_certificate_key $CERT_DIR/privkey.pem;
@@ -310,12 +327,32 @@ server {
     }
 }
 EOF
+        if [[ "$APEX_ENABLED" == "1" ]]; then
+            cat >> "$NGINX_SITE" <<EOF
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name $DOMAIN;
+
+    ssl_certificate     $CERT_DIR/fullchain.pem;
+    ssl_certificate_key $CERT_DIR/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    return 301 https://$ALT_DOMAIN\$request_uri;
+}
+EOF
+        fi
     else
         cat > "$NGINX_SITE" <<EOF
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
-    server_name $DOMAIN $ALT_DOMAIN;
+    server_name $app_names;
 
     client_max_body_size 20m;
 
@@ -331,6 +368,17 @@ server {
     }
 }
 EOF
+        if [[ "$APEX_ENABLED" == "1" ]]; then
+            cat >> "$NGINX_SITE" <<EOF
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name $DOMAIN;
+    return 301 \$scheme://$ALT_DOMAIN\$request_uri;
+}
+EOF
+        fi
     fi
     chmod 644 "$NGINX_SITE"
 }
