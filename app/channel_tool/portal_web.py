@@ -48,7 +48,8 @@ _PORTAL_CALLBACK_HTML = """<!doctype html>
 <main class="portal-auth-card">
   <div class="portal-brand">
     <span class="portal-brand-mark" aria-hidden="true">✦</span>
-    <span><strong>TG流量引擎</strong><small>Telegram Ads 增长平台</small></span>
+    <span class="portal-brand-text"><strong>TG流量引擎</strong>
+      <small>Telegram Ads 增长平台</small></span>
   </div>
   <div class="portal-auth-orb" aria-hidden="true"></div>
   <h1>正在完成 Telegram 登录</h1>
@@ -75,6 +76,10 @@ class PortalOrderEditBody(BaseModel):
     impression_frequency: int | None = Field(default=None, ge=1, le=4)
 
 
+class PortalTargetsBody(BaseModel):
+    targets: str = Field(min_length=1, max_length=20000)
+
+
 class AdminBalanceBody(BaseModel):
     amount: str = Field(min_length=1, max_length=32)
     note: str = Field(default="", max_length=500)
@@ -91,6 +96,15 @@ class AdminLinkBody(BaseModel):
     description: str = Field(default="", max_length=500)
     target_channels: str = Field(default="", max_length=20000)
     is_active: bool = True
+
+
+class AdminLinkParseBody(BaseModel):
+    url: str = Field(min_length=1, max_length=512)
+
+
+class AdminAssignLinkBody(BaseModel):
+    url: str = Field(min_length=1, max_length=512)
+    description: str = Field(default="", max_length=500)
 
 
 class AdminBlockBody(BaseModel):
@@ -401,6 +415,17 @@ def register_portal_routes(app: FastAPI) -> None:
         data = await _service(request).list_links(int(user["id"]))
         return {"ok": True, "data": {"links": data}}
 
+    @app.post("/portal/api/targets/resolve")
+    async def portal_resolve_targets(
+        request: Request,
+        body: PortalTargetsBody,
+        user: dict[str, Any] = Depends(_logged_in_user)  # noqa: B008,
+    ) -> dict[str, Any]:
+        data = await _service(request).resolve_targets(
+            body.targets, user_id=int(user["id"])
+        )
+        return {"ok": True, "data": data}
+
     @app.get("/portal/api/transactions")
     async def portal_transactions(
         request: Request, user: dict[str, Any] = Depends(_logged_in_user)  # noqa: B008
@@ -446,6 +471,7 @@ def register_portal_routes(app: FastAPI) -> None:
         text: Annotated[str, Form(min_length=1, max_length=160)],
         cpm: Annotated[str, Form(min_length=1, max_length=32)],
         budget: Annotated[str, Form(min_length=1, max_length=32)],
+        target_channels: Annotated[str, Form(max_length=20000)] = "",
         impression_frequency: Annotated[int | None, Form()] = None,
         photo_asset_id: Annotated[int | None, Form()] = None,
         show_userpic: Annotated[bool, Form()] = True,
@@ -462,6 +488,7 @@ def register_portal_routes(app: FastAPI) -> None:
             text=text,
             cpm=cpm,
             budget=budget,
+            target_channels=target_channels,
             impression_frequency=impression_frequency,
             photo_asset_id=photo_asset_id,
             photo_data=photo_data,
@@ -595,6 +622,29 @@ def register_portal_routes(app: FastAPI) -> None:
         data = await _service(request).admin_set_user_links(
             user_id, body.link_ids
         )
+        return {"ok": True, "data": data}
+
+    @app.post("/api/admin/portal/users/{user_id}/links")
+    async def admin_portal_assign_link(
+        request: Request, user_id: int, body: AdminAssignLinkBody
+    ) -> dict[str, Any]:
+        data = await _service(request).admin_assign_link(
+            user_id, body.url, description=body.description
+        )
+        return {"ok": True, "data": data}
+
+    @app.delete("/api/admin/portal/users/{user_id}/links/{link_id}")
+    async def admin_portal_unassign_link(
+        request: Request, user_id: int, link_id: int
+    ) -> dict[str, Any]:
+        data = await _service(request).admin_unassign_link(user_id, link_id)
+        return {"ok": True, "data": data}
+
+    @app.post("/api/admin/portal/links/parse")
+    async def admin_portal_parse_link(
+        request: Request, body: AdminLinkParseBody
+    ) -> dict[str, Any]:
+        data = await _service(request).admin_parse_link(body.url)
         return {"ok": True, "data": data}
 
     @app.post("/api/admin/portal/users/{user_id}/blocked")

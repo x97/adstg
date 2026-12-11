@@ -69,6 +69,7 @@ const state = {
   portalShareAd: null,
   portalBalanceUser: null,
   portalLinksUser: null,
+  portalLinkPreview: null,
   accountType: "telegram",
   accountTypeLoaded: { telegram: true, ads: false, ai: false },
   adsTab: "list",
@@ -8126,6 +8127,7 @@ function portalStatusBadge(status, label) {
 
 function portalKindLabel(kind) {
   if (kind === "bot") return "机器人";
+  if (kind === "user") return "用户";
   if (kind === "website") return "网站";
   return "频道";
 }
@@ -8198,16 +8200,12 @@ function renderPortalAdminLinks() {
   for (const link of state.portalAdminLinks) {
     const item = makeEl("div", "ads-token-item");
     const body = makeEl("div", "ads-token-body");
-    const title = makeEl("span", "ads-token-name", link.title);
-    title.append(
-      makeEl("span", "muted small-text", ` · ${portalKindLabel(link.kind)}`)
-    );
-    body.append(title);
+    body.append(makeEl("span", "ads-token-name", link.title));
     body.append(
       makeEl(
         "span",
         "ads-token-meta",
-        `${link.url} · ${link.target_channels.length} 个目标频道 · ${link.user_count} 个用户可用`
+        `${portalLinkMeta(link)} · ${link.user_count} 个用户可用`
       )
     );
     if (link.description) {
@@ -8437,35 +8435,118 @@ async function submitPortalBalance(event) {
   }
 }
 
+function portalLinkMeta(link) {
+  const parts = [portalKindLabel(link.kind)];
+  if (link.username) parts.push(`@${link.username}`);
+  if (link.entity_id) parts.push(`ID ${link.entity_id}`);
+  return parts.join(" · ");
+}
+
+function portalLinkSourceLabel(source) {
+  if (source === "local_channel") return "本地频道库";
+  if (source === "local_bot") return "本地机器人库";
+  if (source === "ads_api") return "Ads API 解析";
+  if (source === "telegram") return "Telegram 账号解析";
+  if (source === "existing") return "链接库中已存在";
+  return source || "未知";
+}
+
+function renderPortalAssignedLinks(links) {
+  const box = $("portal-links-assigned");
+  box.replaceChildren();
+  if (!links.length) {
+    box.append(makeEl("p", "muted small-text", "还没有分配投流链接。"));
+    return;
+  }
+  for (const link of links) {
+    const row = makeEl("div", "portal-link-row");
+    const body = makeEl("div", "portal-link-row-body");
+    body.append(makeEl("strong", null, link.title || link.url || "投流链接"));
+    body.append(makeEl("span", "muted small-text", portalLinkMeta(link)));
+    const remove = makeEl("button", "ghost small danger-text", "删除");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      if (!window.confirm(`从该用户删除「${link.title || link.url}」？`)) {
+        return;
+      }
+      try {
+        const detail = await api(
+          `/api/admin/portal/users/${state.portalLinksUser.id}/links/${link.id}`,
+          { method: "DELETE" }
+        );
+        renderPortalAssignedLinks(detail.assigned_links || []);
+        await loadPortalAdmin(true);
+        toast("链接已从该用户删除");
+      } catch (error) {
+        toast(error.message, "error");
+      }
+    });
+    row.append(body, remove);
+    box.append(row);
+  }
+}
+
 async function openPortalLinksDialog(user) {
   try {
     const detail = await api(`/api/admin/portal/users/${user.id}`);
     state.portalLinksUser = detail.user;
-    $("portal-links-user").textContent = `${portalUserLabel(detail.user)} · 勾选允许使用的推广链接`;
-    const box = $("portal-links-options");
-    box.replaceChildren();
-    const assigned = new Set(detail.assigned_link_ids || []);
-    for (const link of detail.links || []) {
-      const label = makeEl("label", "checkbox");
-      const input = document.createElement("input");
-      input.type = "checkbox";
-      input.value = String(link.id);
-      input.checked = assigned.has(link.id);
-      label.append(input);
-      label.append(
-        document.createTextNode(
-          ` ${link.title}（${portalKindLabel(link.kind)}）${link.is_active ? "" : " · 已停用"}`
-        )
-      );
-      box.append(label);
-    }
-    if (!(detail.links || []).length) {
-      box.append(makeEl("p", "muted", "还没有推广链接，请先在上方添加。"));
-    }
+    state.portalLinkPreview = null;
+    $("portal-links-user").textContent = `${portalUserLabel(detail.user)} · 可分配多个投流链接`;
+    $("portal-link-input").value = "";
+    const preview = $("portal-link-preview");
+    preview.hidden = true;
+    preview.replaceChildren();
+    preview.className = "result";
+    $("portal-link-confirm").disabled = true;
     $("portal-links-result").hidden = true;
+    renderPortalAssignedLinks(detail.assigned_links || []);
     $("portal-links-dialog").showModal();
   } catch (error) {
     toast(error.message, "error");
+  }
+}
+
+async function parsePortalLink() {
+  const button = $("portal-link-parse");
+  const url = $("portal-link-input").value.trim();
+  if (!url) {
+    toast("请输入频道/机器人链接", "error");
+    return;
+  }
+  setBusyButton(button, true, "解析中…");
+  $("portal-link-confirm").disabled = true;
+  try {
+    const data = await api("/api/admin/portal/links/parse", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ url }),
+    });
+    state.portalLinkPreview = data;
+    const box = $("portal-link-preview");
+    box.replaceChildren();
+    box.className = "result";
+    box.hidden = false;
+    box.append(makeEl("strong", null, data.title || data.username || url));
+    box.append(makeEl("div", null, `类型：${portalKindLabel(data.kind)}`));
+    if (data.username) {
+      box.append(makeEl("div", null, `用户名：@${data.username}`));
+    }
+    if (data.entity_id) {
+      box.append(makeEl("div", null, `唯一 ID：${data.entity_id}`));
+    }
+    box.append(makeEl("div", null, `来源：${portalLinkSourceLabel(data.source)}`));
+    if (data.exists) {
+      box.append(makeEl("div", "muted small-text", "链接库中已存在，确认后直接分配给该用户。"));
+    }
+    $("portal-link-confirm").disabled = false;
+  } catch (error) {
+    const box = $("portal-link-preview");
+    box.replaceChildren(document.createTextNode(error.message));
+    box.className = "result error";
+    box.hidden = false;
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
   }
 }
 
@@ -8473,18 +8554,27 @@ async function submitPortalLinks(event) {
   event.preventDefault();
   const user = state.portalLinksUser;
   if (!user) return;
-  const linkIds = Array.from(
-    $("portal-links-options").querySelectorAll('input[type="checkbox"]:checked')
-  ).map((input) => Number(input.value));
+  const url = $("portal-link-input").value.trim();
+  if (!url) {
+    showResult($("portal-links-result"), "请先输入链接并解析", true);
+    return;
+  }
   const form = $("portal-links-form");
   withBusy(form, true);
   try {
-    await api(`/api/admin/portal/users/${user.id}/links`, {
-      method: "PUT",
+    const detail = await api(`/api/admin/portal/users/${user.id}/links`, {
+      method: "POST",
       headers: JSON_HEADERS,
-      body: JSON.stringify({ link_ids: linkIds }),
+      body: JSON.stringify({ url }),
     });
-    showResult($("portal-links-result"), "推广链接权限已保存", false);
+    showResult($("portal-links-result"), "投流链接已分配给该用户", false);
+    renderPortalAssignedLinks(detail.assigned_links || []);
+    state.portalLinkPreview = null;
+    $("portal-link-input").value = "";
+    const preview = $("portal-link-preview");
+    preview.hidden = true;
+    preview.replaceChildren();
+    $("portal-link-confirm").disabled = true;
     await loadPortalAdmin(true);
   } catch (error) {
     showResult($("portal-links-result"), error.message, true);
@@ -8657,31 +8747,11 @@ $("portal-admin-refresh").addEventListener("click", () => {
   state.portalAdminLoaded = false;
   void loadPortalAdmin(true);
 });
-$("portal-link-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  withBusy(form, true);
-  try {
-    await api("/api/admin/portal/links", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({
-        title: $("portal-link-title").value.trim(),
-        url: $("portal-link-url").value.trim(),
-        kind: $("portal-link-kind").value,
-        target_channels: $("portal-link-targets").value.trim(),
-        description: $("portal-link-description").value.trim(),
-        is_active: true,
-      }),
-    });
-    form.reset();
-    showResult($("portal-link-result"), "推广链接已添加", false);
-    await loadPortalAdmin(true);
-  } catch (error) {
-    showResult($("portal-link-result"), error.message, true);
-  } finally {
-    withBusy(form, false);
-  }
+$("portal-link-parse").addEventListener("click", () => void parsePortalLink());
+$("portal-link-input").addEventListener("input", () => {
+  state.portalLinkPreview = null;
+  $("portal-link-confirm").disabled = true;
+  $("portal-link-preview").hidden = true;
 });
 $("portal-orders-sync").addEventListener("click", async (event) => {
   const button = event.currentTarget;

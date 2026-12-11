@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <meta name="theme-color" content="#070d18">
+  <meta name="theme-color" content="#eef6ff">
   <title>用户中心 · TG流量引擎</title>
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="stylesheet" href="/portal.css">
@@ -35,6 +35,7 @@
         <span>余额</span>
         <strong id="header-balance">— TON</strong>
       </div>
+      <button type="button" class="portal-recharge-chip" data-open-recharge>充值</button>
       <button type="button" id="portal-user-chip" class="portal-user-chip" aria-label="账户信息">
         <span id="portal-avatar" class="portal-avatar">TG</span>
         <span class="portal-user-meta">
@@ -64,7 +65,8 @@
         <div class="balance-card-main">
           <span class="balance-label">可用余额</span>
           <strong class="balance-value"><span id="dashboard-balance">—</span><small> TON</small></strong>
-          <span class="balance-hint">Gram 与 TON 1:1 计价 · 充值请联系专属顾问</span>
+          <span class="balance-hint">Gram 与 TON 1:1 计价 · 在线充值暂未开放，请联系客服充值</span>
+          <button type="button" class="portal-btn primary small balance-recharge" data-open-recharge>充值</button>
         </div>
         <div class="balance-card-side">
           <div><span>累计消耗</span><strong id="dashboard-spent">—</strong></div>
@@ -141,13 +143,35 @@
             <div id="create-links" class="create-links"></div>
             <div id="create-link-detail" class="create-link-detail" hidden></div>
             <p id="create-links-empty" class="portal-empty" hidden>
-              暂无可用的推广链接。请联系专属顾问为你分配投放链接。
-            </p>
+              暂无可用的推广链接。请联系客服为你分配投放链接。            </p>
           </section>
 
           <section class="portal-form-card">
             <div class="form-card-head">
               <span class="form-step">02</span>
+              <div><h2>目标频道</h2><p>广告会展示在你填写的 Telegram 公开频道中</p></div>
+              <button type="button" class="info-dot" data-tip="目标频道是广告的展示位置。填写多个公开频道链接后点击“解析”，系统会一次性校验并生成可删除的气泡。">?</button>
+            </div>
+            <label class="portal-field">
+              <span class="portal-label">频道链接
+                <em>每行一个，支持 t.me 链接或 @username</em>
+              </span>
+              <textarea id="create-targets" rows="2" maxlength="20000"
+                        placeholder="https://t.me/channel_one&#10;@channel_two"></textarea>
+            </label>
+            <div class="target-parse-row">
+              <button type="button" id="create-targets-parse" class="portal-btn ghost">
+                解析频道
+              </button>
+              <span class="field-hint">批量解析，减少请求；解析后可单独删除</span>
+            </div>
+            <div id="create-target-chips" class="target-chips"></div>
+            <div id="create-target-error" class="portal-result error" hidden></div>
+          </section>
+
+          <section class="portal-form-card">
+            <div class="form-card-head">
+              <span class="form-step">03</span>
               <div><h2>广告内容</h2><p>标题与文案会展示在 Telegram 广告卡片中</p></div>
             </div>
             <label class="portal-field">
@@ -201,7 +225,7 @@
 
           <section class="portal-form-card">
             <div class="form-card-head">
-              <span class="form-step">03</span>
+              <span class="form-step">04</span>
               <div><h2>出价与预算</h2><p>金额以 Gram 计价，1 Gram = 1 TON</p></div>
             </div>
             <div class="create-price-grid">
@@ -261,26 +285,58 @@
               <h2>广告预览</h2>
               <span>Telegram 信息流效果</span>
             </div>
-            <div class="tg-preview">
-              <div class="tg-preview-wallpaper" aria-hidden="true"></div>
-              <div class="tg-preview-card">
-                <div id="tg-preview-image" class="tg-preview-image" hidden>
-                  <img id="tg-preview-img" alt="广告预览图">
-                  <span class="tg-preview-ad">Ad</span>
-                </div>
-                <div class="tg-preview-body">
-                  <div class="tg-preview-head">
-                    <span id="tg-preview-avatar" class="tg-preview-avatar">TG</span>
-                    <div>
-                      <strong id="tg-preview-title">你的广告标题</strong>
-                      <small id="tg-preview-link">推广链接</small>
+            <div class="ads-create-preview-card">
+              <div class="ads-create-preview-chat" id="portal-preview-chat">
+                <svg class="ads-preview-wallpaper" aria-hidden="true">
+                  <defs>
+                    <pattern id="portal-tg-doodles" width="240" height="240"
+                             patternUnits="userSpaceOnUse">
+                      <g fill="none" stroke="#6cae65" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round"
+                         opacity=".4">
+                        <path d="M30 40l24-12-7 26-6-9-11-5z"/>
+                        <path d="M188 42c7-8 20 0 13 8-5 6-13 3-13 3s-8 3-13-3c-7-8 6-16 13-8z"/>
+                        <path d="M54 154l7 18 18 7-18 7-7 18-7-18-18-7 18-7z"/>
+                        <circle cx="174" cy="158" r="16"/>
+                        <path d="M158 158h32M174 142v32"/>
+                        <path d="M96 82c13-17 29 0 17 13S83 99 96 82z"/>
+                        <path d="M122 204q8-16 16 0t16 0"/>
+                        <path d="M208 104l-11 6 11 6"/>
+                        <path d="M16 212q8-14 16 0t16 0"/>
+                      </g>
+                    </pattern>
+                  </defs>
+                  <rect width="100%" height="100%" fill="url(#portal-tg-doodles)"/>
+                </svg>
+                <div class="ads-create-preview-message">
+                  <img id="portal-preview-image" class="ads-create-preview-image"
+                       alt="广告预览图" hidden>
+                  <div class="ads-create-preview-content">
+                    <div class="ads-create-preview-badges">
+                      <span class="ads-create-preview-ad">Ad</span>
+                      <span class="ads-create-preview-what">what's this?</span>
                     </div>
+                    <div class="ads-create-preview-main">
+                      <div id="portal-preview-avatar" class="ads-create-preview-avatar">
+                        <img id="portal-preview-avatar-image" alt="推广对象头像" hidden>
+                        <span id="portal-preview-avatar-fallback" aria-hidden="true">TG</span>
+                      </div>
+                      <div class="ads-create-preview-body">
+                        <strong id="portal-preview-title" class="ads-create-preview-title">你的广告标题</strong>
+                        <p id="portal-preview-text">广告文案会显示在这里。写清楚用户点击后能得到什么。</p>
+                      </div>
+                    </div>
+                    <div class="ads-create-preview-divider"></div>
+                    <span id="portal-preview-cta" class="ads-create-preview-cta">
+                      VIEW CHANNEL
+                    </span>
                   </div>
-                  <p id="tg-preview-text">广告文案会显示在这里。写清楚用户点击后能得到什么。</p>
-                  <span class="tg-preview-cta">查看详情</span>
+                </div>
+                <div class="ads-create-preview-chrome" aria-hidden="true">
+                  <span>×</span>
+                  <span>⋮</span>
                 </div>
               </div>
-              <span class="tg-preview-note">Sponsored</span>
             </div>
             <div class="preview-tips">
               <h3>投放小贴士</h3>
@@ -417,6 +473,33 @@
       <button type="button" id="order-dialog-close" class="dialog-close" aria-label="关闭">×</button>
     </div>
     <div id="order-dialog-body" class="order-dialog-body"></div>
+  </dialog>
+
+  <button type="button" id="preview-fab" class="preview-fab" aria-label="打开文字广告预览" hidden>
+    <span>文字<br>广告预览</span>
+  </button>
+
+  <dialog id="preview-dialog" class="portal-dialog preview-dialog">
+    <div class="dialog-head">
+      <div><h2>广告预览</h2><p>Telegram 信息流效果</p></div>
+      <button type="button" id="preview-dialog-close" class="dialog-close" aria-label="关闭">×</button>
+    </div>
+    <div id="preview-dialog-body" class="preview-dialog-body"></div>
+  </dialog>
+
+  <dialog id="recharge-dialog" class="portal-dialog recharge-dialog">
+    <div class="dialog-head">
+      <div><h2>充值</h2><p>在线充值暂未开放，请联系客服充值。</p></div>
+      <button type="button" id="recharge-dialog-close" class="dialog-close" aria-label="关闭">×</button>
+    </div>
+    <div class="recharge-body">
+      <p class="recharge-copy">客服会为你核对金额并手动充值，到账后即可创建投流。</p>
+      <p id="recharge-support" class="recharge-support">客服：@—</p>
+      <a id="recharge-contact" class="portal-btn primary block" target="_blank" rel="noreferrer">
+        联系客服
+      </a>
+      <p id="recharge-empty" class="portal-muted small" hidden>客服账号暂未配置，请联系管理员。</p>
+    </div>
   </dialog>
 
   <div id="portal-toast" class="portal-toast" role="status" aria-live="polite" hidden></div>

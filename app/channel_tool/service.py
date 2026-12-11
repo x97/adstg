@@ -649,10 +649,20 @@ class ChannelToolService:
                     )
                     if part
                 )
+            elif isinstance(entity, User):
+                kind = "user"
+                title = " ".join(
+                    part
+                    for part in (
+                        getattr(entity, "first_name", "") or "",
+                        getattr(entity, "last_name", "") or "",
+                    )
+                    if part
+                )
             else:
                 raise ToolError(
                     "PROMOTE_NOT_CHANNEL_OR_BOT",
-                    "推广链接必须是公开频道或机器人",
+                    "推广链接必须是公开频道、机器人或用户",
                     status=400,
                 )
             username = str(getattr(entity, "username", "") or "")
@@ -682,6 +692,7 @@ class ChannelToolService:
                 encoded = base64.b64encode(photo_data).decode("ascii")
                 photo_url = f"data:{media_type};base64,{encoded}"
             return {
+                "id": int(getattr(entity, "id", 0) or 0),
                 "kind": kind,
                 "title": title or username or ref,
                 "username": username,

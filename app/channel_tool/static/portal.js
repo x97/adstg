@@ -52,6 +52,8 @@
     links: [],
     linksLoaded: false,
     selectedLinkId: null,
+    resolvedTargets: [],
+    targetErrors: [],
     orders: [],
     ordersLoaded: false,
     ordersFilter: "all",
@@ -336,9 +338,9 @@
       icon.append(linkIcon(link.kind));
       const body = el("div", "create-link-body");
       body.append(el("strong", null, link.title || "推广链接"));
-      body.append(el("span", null, kindLabel(link.kind)));
-      body.append(el("small", null, link.target_channels && link.target_channels.length
-        ? `投放 ${link.target_channels.length} 个目标频道`
+      body.append(el("span", null, `${kindLabel(link.kind)}${link.username ? ` · @${link.username}` : ""}`));
+      body.append(el("small", null, link.entity_id
+        ? `ID ${link.entity_id}`
         : "平台已审核链接"));
       const check = el("span", "create-link-check");
       append(card, input, icon, body, check);
@@ -362,6 +364,7 @@
 
   function kindLabel(kind) {
     if (kind === "bot") return "Telegram 机器人";
+    if (kind === "user") return "Telegram 用户";
     if (kind === "website") return "网站链接";
     return "Telegram 频道";
   }
@@ -392,17 +395,126 @@
       return;
     }
     box.hidden = false;
-    box.append(el("strong", null, "投放目标："));
-    if (link.target_channels && link.target_channels.length) {
-      for (const channel of link.target_channels) {
-        box.append(el("span", "channel-chip", channel));
-      }
-    } else {
-      box.append(el("span", null, "由平台配置投放范围"));
+    box.append(el("strong", null, "推广对象："));
+    box.append(el("span", "channel-chip", kindLabel(link.kind)));
+    if (link.username) {
+      box.append(el("span", "channel-chip", `@${link.username}`));
+    }
+    if (link.entity_id) {
+      box.append(el("span", "channel-chip", `ID ${link.entity_id}`));
     }
     if (link.description) {
       box.append(el("span", null, ` · ${link.description}`));
     }
+  }
+
+  function targetKey(item) {
+    return String(item.username || item.channel || "")
+      .replace(/^@/, "")
+      .toLowerCase();
+  }
+
+  function renderTargetChips() {
+    const box = $("create-target-chips");
+    box.replaceChildren();
+    if (!state.resolvedTargets.length) {
+      box.append(el("span", "target-empty", "还未解析目标频道"));
+      return;
+    }
+    for (const target of state.resolvedTargets) {
+      const chip = el("span", "target-chip");
+      const main = el("span", "target-chip-main");
+      main.append(el("strong", null, target.title || target.username || target.channel));
+      main.append(el("small", null, target.username ? `@${target.username}` : target.channel));
+      const remove = el("button", "target-chip-remove", "×");
+      remove.type = "button";
+      remove.title = `移除 ${target.title || target.username}`;
+      remove.setAttribute("aria-label", `移除 ${target.title || target.username}`);
+      remove.addEventListener("click", () => {
+        state.resolvedTargets = state.resolvedTargets.filter(
+          (item) => targetKey(item) !== targetKey(target)
+        );
+        renderTargetChips();
+      });
+      chip.append(main, remove);
+      box.append(chip);
+    }
+  }
+
+  function showTargetError(messages) {
+    const box = $("create-target-error");
+    if (!messages || !messages.length) {
+      box.hidden = true;
+      box.textContent = "";
+      return;
+    }
+    box.textContent = messages.join("\n");
+    box.hidden = false;
+  }
+
+  async function parseTargets() {
+    const input = $("create-targets");
+    const button = $("create-targets-parse");
+    const raw = input.value.trim();
+    if (!raw) {
+      showTargetError(["请先填写目标频道链接"]);
+      return;
+    }
+    setBusyButton(button, true, "解析中…");
+    showTargetError([]);
+    try {
+      const data = await api("/portal/api/targets/resolve", {
+        method: "POST",
+        body: { targets: raw },
+      });
+      const known = new Set(state.resolvedTargets.map(targetKey));
+      for (const channel of data.channels || []) {
+        const key = targetKey(channel);
+        if (!key || known.has(key)) continue;
+        known.add(key);
+        state.resolvedTargets.push(channel);
+      }
+      state.targetErrors = data.errors || [];
+      renderTargetChips();
+      const errors = (data.errors || []).map(
+        (item) => `${item.channel}：${item.message}`
+      );
+      showTargetError(errors);
+      if ((data.channels || []).length) {
+        input.value = errors.length
+          ? (data.errors || []).map((item) => item.channel).join("\n")
+          : "";
+        toast(
+          `已解析 ${(data.channels || []).length} 个目标频道`,
+          "success"
+        );
+      } else if (errors.length) {
+        toast("频道解析失败，请检查链接", "error");
+      }
+    } catch (error) {
+      showTargetError([error.message]);
+    } finally {
+      setBusyButton(button, false);
+    }
+  }
+
+  function resetTargets() {
+    state.resolvedTargets = [];
+    state.targetErrors = [];
+    $("create-targets").value = "";
+    renderTargetChips();
+    showTargetError([]);
+  }
+
+  function selectedTargetChannels() {
+    return state.resolvedTargets
+      .map((item) => {
+        const name = String(item.username || item.channel || "")
+          .replace(/^@/, "")
+          .trim();
+        return name ? `@${name}` : "";
+      })
+      .filter(Boolean);
   }
 
   function updateCreateConfig() {
@@ -434,7 +546,7 @@
     const warning = $("cost-warning");
     const balance = Number(state.balance);
     if (hasBudget && Number.isFinite(balance) && budget > balance) {
-      warning.textContent = "余额不足，请先联系顾问充值后再提交。";
+      warning.textContent = "余额不足，请点击充值联系客服后再提交。";
       warning.hidden = false;
     } else {
       warning.hidden = true;
@@ -445,22 +557,39 @@
     const title = $("create-title").value.trim() || "你的广告标题";
     const text = $("create-text").value.trim() || "广告文案会显示在这里。写清楚用户点击后能得到什么。";
     const link = selectedLink();
-    $("tg-preview-title").textContent = title;
-    $("tg-preview-text").textContent = text;
-    $("tg-preview-link").textContent = link
-      ? link.title || "推广链接"
-      : "推广链接";
-    const avatarText = (link && link.title ? link.title : title).slice(0, 2).toUpperCase();
-    $("tg-preview-avatar").textContent = avatarText || "TG";
+    $("portal-preview-title").textContent = title;
+    $("portal-preview-text").textContent = text;
     $("create-text-count").textContent = String($("create-text").value.length);
 
-    const imageBox = $("tg-preview-image");
+    const kind = link ? link.kind : "channel";
+    $("portal-preview-chat").classList.toggle("is-bot", kind === "bot");
+    const cta = $("portal-preview-cta");
+    if (kind === "bot") cta.textContent = "VIEW BOT";
+    else if (kind === "user") cta.textContent = "VIEW USER";
+    else if (kind === "website") cta.textContent = "VIEW SITE";
+    else cta.textContent = "VIEW CHANNEL";
+
+    const imageBox = $("portal-preview-image");
     if (state.photoUrl) {
-      $("tg-preview-img").src = state.photoUrl;
+      imageBox.src = state.photoUrl;
       imageBox.hidden = false;
     } else {
       imageBox.hidden = true;
-      $("tg-preview-img").removeAttribute("src");
+      imageBox.removeAttribute("src");
+    }
+
+    // Like the admin preview: with an image, no avatar; without an image the
+    // promoted object's initial is shown when "show userpic" is enabled.
+    const showAvatar = !state.photoUrl && $("create-show-userpic").checked;
+    const avatar = $("portal-preview-avatar");
+    avatar.hidden = !showAvatar;
+    if (showAvatar) {
+      const label = (link && (link.title || link.username)) || title;
+      $("portal-preview-avatar-fallback").textContent =
+        String(label).trim().slice(0, 1).toUpperCase() || "TG";
+      $("portal-preview-avatar-image").hidden = true;
+      $("portal-preview-avatar-image").removeAttribute("src");
+      $("portal-preview-avatar-fallback").hidden = false;
     }
   }
 
@@ -708,7 +837,16 @@
       return;
     }
     if (budget > Number(state.balance)) {
-      showResult($("create-result"), "余额不足，请先联系顾问充值", true);
+      showResult($("create-result"), "余额不足，请先联系客服充值", true);
+      return;
+    }
+    const targets = selectedTargetChannels();
+    if ($("create-targets").value.trim()) {
+      showResult($("create-result"), "请先点击“解析频道”处理新填写的目标频道", true);
+      return;
+    }
+    if (!targets.length) {
+      showResult($("create-result"), "请填写并解析至少一个目标频道", true);
       return;
     }
 
@@ -718,6 +856,7 @@
     payload.append("text", text);
     payload.append("cpm", String(cpm));
     payload.append("budget", String(budget));
+    payload.append("target_channels", targets.join("\n"));
     payload.append("show_userpic", $("create-show-userpic").checked ? "true" : "false");
     const frequency = $("create-frequency").value;
     if (frequency) payload.append("impression_frequency", frequency);
@@ -744,6 +883,7 @@
       $("create-budget").value = "";
       $("create-frequency").value = "";
       clearPhoto();
+      resetTargets();
       updatePreview();
       updateCost();
       state.ordersLoaded = false;
@@ -1200,6 +1340,8 @@
     for (const view of document.querySelectorAll(".portal-view")) {
       view.hidden = view.id !== `pv-${name}`;
     }
+    const fab = $("preview-fab");
+    if (fab) fab.hidden = name !== "create";
     for (const tab of document.querySelectorAll(".portal-tab")) {
       tab.classList.toggle("active", tab.dataset.portalView === name);
     }
@@ -1210,6 +1352,7 @@
       updateCreateConfig();
       updatePreview();
       updateCost();
+      renderTargetChips();
     } else if (name === "orders") {
       await loadOrders();
     } else if (name === "transactions") {
@@ -1238,6 +1381,54 @@
 
   function hideTooltip() {
     $("portal-tooltip").hidden = true;
+  }
+
+  function openRechargeDialog() {
+    const config = state.config || {};
+    const username = String(config.support_username || "").replace(/^@/, "");
+    const support = $("recharge-support");
+    const contact = $("recharge-contact");
+    const empty = $("recharge-empty");
+    if (username) {
+      support.textContent = `客服：@${username}`;
+      support.hidden = false;
+      contact.hidden = false;
+      contact.href = config.support_url || `https://t.me/${username}`;
+      empty.hidden = true;
+    } else {
+      support.hidden = true;
+      contact.hidden = true;
+      contact.removeAttribute("href");
+      empty.hidden = false;
+    }
+    const dialog = $("recharge-dialog");
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function closeRechargeDialog() {
+    const dialog = $("recharge-dialog");
+    if (dialog.open) dialog.close();
+  }
+
+  function openPreviewDialog() {
+    const dialog = $("preview-dialog");
+    const body = $("preview-dialog-body");
+    const sticky = document.querySelector(".create-aside .preview-sticky");
+    if (sticky && !body.contains(sticky)) {
+      body.append(sticky);
+    }
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function closePreviewDialog() {
+    const dialog = $("preview-dialog");
+    if (dialog.open) dialog.close();
+    const body = $("preview-dialog-body");
+    const sticky = body.querySelector(".preview-sticky");
+    const aside = document.querySelector(".create-aside");
+    if (sticky && aside) {
+      aside.append(sticky);
+    }
   }
 
   function bindEvents() {
@@ -1284,6 +1475,7 @@
     });
     $("create-cpm").addEventListener("input", updateCost);
     $("create-budget").addEventListener("input", updateCost);
+    $("create-show-userpic").addEventListener("change", updatePreview);
     $("create-photo-file").addEventListener("change", (event) => {
       const file = event.target.files && event.target.files[0];
       if (file) void handlePhotoFile(file);
@@ -1291,6 +1483,25 @@
     $("create-photo-clear").addEventListener("click", clearPhoto);
     $("create-ai-open").addEventListener("click", openAiDialog);
     $("create-form").addEventListener("submit", submitOrder);
+    $("create-targets-parse").addEventListener("click", () => void parseTargets());
+    $("create-targets").addEventListener("input", () => showTargetError([]));
+
+    for (const button of document.querySelectorAll("[data-open-recharge]")) {
+      button.addEventListener("click", openRechargeDialog);
+    }
+    $("recharge-dialog-close").addEventListener("click", closeRechargeDialog);
+    $("recharge-dialog").addEventListener("click", (event) => {
+      if (event.target === $("recharge-dialog")) closeRechargeDialog();
+    });
+
+    $("preview-fab").addEventListener("click", openPreviewDialog);
+    $("preview-dialog-close").addEventListener("click", closePreviewDialog);
+    $("preview-dialog").addEventListener("close", () => {
+      const body = $("preview-dialog-body");
+      const sticky = body.querySelector(".preview-sticky");
+      const aside = document.querySelector(".create-aside");
+      if (sticky && aside) aside.append(sticky);
+    });
 
     $("ai-dialog-close").addEventListener("click", closeAiDialog);
     $("ai-generate").addEventListener("click", () => void generateAIImage());
@@ -1331,6 +1542,7 @@
 
   async function init() {
     bindEvents();
+    renderTargetChips();
     const data = await loadDashboard();
     if (data) {
       await loadLinks();

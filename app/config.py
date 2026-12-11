@@ -93,7 +93,7 @@ class Settings(BaseSettings):
     # The channel tool is now the primary runtime; disable only for local
     # account-management-only runs or tests.
     admin_enable_scheduler: bool = True
-    support_username: str = ""
+    support_username: str = "adstgkf"
 
     # ---- user portal (TG流量引擎) -------------------------------------
     portal_enabled: bool = True

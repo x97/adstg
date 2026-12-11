@@ -235,9 +235,12 @@ CREATE TABLE IF NOT EXISTS portal_links (
     title TEXT NOT NULL,
     url TEXT NOT NULL,
     kind TEXT NOT NULL DEFAULT 'channel',
+    entity_id INTEGER NOT NULL DEFAULT 0,
+    username TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
     target_channels TEXT NOT NULL DEFAULT '',
     is_active INTEGER NOT NULL DEFAULT 1,
+    source TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -575,6 +578,23 @@ class ChannelStore:
                 ("about", "TEXT"),
                 ("about_updated_at", "TEXT"),
             ),
+        )
+        _ensure_columns(
+            conn,
+            "portal_links",
+            (
+                ("entity_id", "INTEGER NOT NULL DEFAULT 0"),
+                ("username", "TEXT NOT NULL DEFAULT ''"),
+                ("source", "TEXT NOT NULL DEFAULT ''"),
+            ),
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_portal_links_entity "
+            "ON portal_links (kind, entity_id) WHERE entity_id > 0"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_portal_links_username "
+            "ON portal_links (username)"
         )
         self._encrypt_legacy_values(conn)
         conn.commit()
@@ -1469,6 +1489,81 @@ class ChannelStore:
 
         return await self._call(do)
 
+    async def find_channel_by_username(
+        self, username: str
+    ) -> dict[str, Any] | None:
+        """Look up a locally known channel by its public @username."""
+
+        clean = (username or "").strip().lstrip("@").lower()
+        if not clean:
+            return None
+
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM channels WHERE lower(username) = ? "
+                "ORDER BY COALESCE(about_updated_at, updated_at) DESC LIMIT 1",
+                (clean,),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def cache_channel(
+        self,
+        *,
+        channel_id: int,
+        title: str,
+        username: str,
+        kind: str = "channel",
+        source: str = "portal",
+    ) -> None:
+        """Remember a channel resolved through Ads API or Telegram.
+
+        The row intentionally has no ``channel_accounts`` membership, so it
+        does not appear in the channel-management list; it only serves as a
+        reusable local profile for promotion links and target channels.
+        """
+        clean_username = (username or "").strip().lstrip("@")
+        now = _now()
+
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO channels (
+                        channel_id, title, username, kind, creator_session,
+                        creator_source, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
+                    ON CONFLICT(channel_id) DO UPDATE SET
+                        title = CASE
+                            WHEN excluded.title <> '' THEN excluded.title
+                            ELSE channels.title
+                        END,
+                        username = CASE
+                            WHEN excluded.username <> '' THEN excluded.username
+                            ELSE channels.username
+                        END,
+                        kind = CASE
+                            WHEN excluded.kind <> '' THEN excluded.kind
+                            ELSE channels.kind
+                        END,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        int(channel_id),
+                        title or clean_username or str(channel_id),
+                        clean_username or None,
+                        kind or "channel",
+                        source or "portal",
+                        now,
+                        now,
+                    ),
+                )
+
+        await self._call(do)
+
     # ---- managed bots ----------------------------------------------------
 
     async def save_managed_bot(
@@ -1565,6 +1660,24 @@ class ChannelStore:
                 (bot_row_id,),
             ).fetchone()
             return self._hydrate_bot_row(row) if row else None
+
+        return await self._call(do)
+
+    async def find_managed_bot_by_username(
+        self, username: str
+    ) -> dict[str, Any] | None:
+        clean = (username or "").strip().lstrip("@").lower()
+        if not clean:
+            return None
+
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM managed_bots WHERE lower(username) = ? "
+                "ORDER BY updated_at DESC LIMIT 1",
+                (clean,),
+            ).fetchone()
+            return self._decrypt_item(dict(row)) if row else None
 
         return await self._call(do)
 
@@ -2429,9 +2542,12 @@ class ChannelStore:
         title: str,
         url: str,
         kind: str,
+        entity_id: int = 0,
+        username: str = "",
         description: str = "",
         target_channels: str = "",
         is_active: bool = True,
+        source: str = "",
     ) -> dict[str, Any]:
         def do() -> dict[str, Any]:
             assert self._conn is not None
@@ -2439,16 +2555,19 @@ class ChannelStore:
             with self._conn:
                 cursor = self._conn.execute(
                     "INSERT INTO portal_links ("
-                    "title, url, kind, description, target_channels, "
-                    "is_active, created_at, updated_at"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "title, url, kind, entity_id, username, description, "
+                    "target_channels, is_active, source, created_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         title,
                         url,
                         kind,
+                        int(entity_id or 0),
+                        (username or "").strip().lstrip("@"),
                         description,
                         target_channels,
                         1 if is_active else 0,
+                        source,
                         now,
                         now,
                     ),
@@ -2469,6 +2588,8 @@ class ChannelStore:
             "title",
             "url",
             "kind",
+            "username",
+            "source",
             "description",
             "target_channels",
             "is_active",
@@ -2505,6 +2626,66 @@ class ChannelStore:
                 "SELECT * FROM portal_links WHERE id = ?", (int(link_id),)
             ).fetchone()
             return self._portal_user(row)
+
+        return await self._call(do)
+
+    async def find_portal_link_by_entity(
+        self, kind: str, entity_id: int
+    ) -> dict[str, Any] | None:
+        if int(entity_id or 0) <= 0:
+            return None
+
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM portal_links WHERE kind = ? AND entity_id = ? "
+                "ORDER BY is_active DESC, id LIMIT 1",
+                (kind, int(entity_id)),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def find_portal_link_by_username(
+        self, username: str
+    ) -> dict[str, Any] | None:
+        clean = (username or "").strip().lstrip("@").lower()
+        if not clean:
+            return None
+
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM portal_links WHERE lower(username) = ? "
+                "ORDER BY is_active DESC, id LIMIT 1",
+                (clean,),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def assign_portal_link(self, user_id: int, link_id: int) -> None:
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO portal_user_links "
+                    "(user_id, link_id, created_at) VALUES (?, ?, ?)",
+                    (int(user_id), int(link_id), _now()),
+                )
+
+        await self._call(do)
+
+    async def unassign_portal_link(self, user_id: int, link_id: int) -> bool:
+        def do() -> bool:
+            assert self._conn is not None
+            with self._conn:
+                cursor = self._conn.execute(
+                    "DELETE FROM portal_user_links "
+                    "WHERE user_id = ? AND link_id = ?",
+                    (int(user_id), int(link_id)),
+                )
+                return bool(cursor.rowcount)
 
         return await self._call(do)
 

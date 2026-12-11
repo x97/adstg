@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -42,10 +43,10 @@ _PORTAL_STATUS_LABELS = {
 
 _TERMINAL_STATUSES = {"deleted", "failed", "completed", "stopped", "revoked"}
 _ACTIVE_STATUSES = {"active", "paused", "in_review", "on_hold", "creating"}
-_ALLOWED_LINK_KINDS = {"channel", "bot", "website"}
 _IMAGE_MAX_BYTES = 12 * 1024 * 1024
 _PORTAL_AD_TITLE_MAX_BYTES = 128
 _PORTAL_AD_TEXT_MAX = 160
+_ENTITY_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
 
 
 def _now() -> str:
@@ -62,6 +63,49 @@ def _split_channels(value: str) -> list[str]:
         for item in (value or "").replace(",", "\n").splitlines()
         if item.strip()
     ]
+
+
+def _parse_link_username(value: str) -> str:
+    """Extract a public Telegram username from a t.me link or @username."""
+    raw = (value or "").strip()
+    if not raw:
+        raise ToolError("PORTAL_LINK_REQUIRED", "请输入频道或机器人链接", status=400)
+    if raw.startswith("@"):
+        name = raw[1:]
+    else:
+        name = re.sub(r"^https?://", "", raw, flags=re.IGNORECASE)
+        name = re.sub(
+            r"^(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/",
+            "",
+            name,
+            flags=re.IGNORECASE,
+        )
+        name = (
+            name.split("/", 1)[0]
+            .split("?", 1)[0]
+            .split("#", 1)[0]
+            .lstrip("@")
+        )
+    if (
+        not name
+        or name.startswith("+")
+        or name.lower() in {"joinchat", "c", "s"}
+        or not _ENTITY_USERNAME_RE.fullmatch(name)
+    ):
+        raise ToolError(
+            "PORTAL_LINK_INVALID",
+            f"链接无效或不支持：{value}；请使用公开的 t.me 链接或 @username",
+            status=400,
+        )
+    return name
+
+
+def _entity_url(username: str, kind: str) -> str:
+    if username:
+        return f"https://t.me/{username}"
+    if kind == "channel":
+        return "https://t.me/"
+    return ""
 
 
 def _image_media_type(data: bytes) -> str:
@@ -166,6 +210,9 @@ class PortalService:
             "title": str(row.get("title") or ""),
             "url": str(row.get("url") or ""),
             "kind": str(row.get("kind") or "channel"),
+            "entity_id": int(row.get("entity_id") or 0),
+            "username": str(row.get("username") or ""),
+            "source": str(row.get("source") or ""),
             "description": str(row.get("description") or ""),
             "target_channels": _split_channels(
                 str(row.get("target_channels") or "")
@@ -308,6 +355,9 @@ class PortalService:
                 )
             except Exception:  # noqa: BLE001 - portal must still render
                 configured = False
+        support_username = (
+            self._settings.support_username or ""
+        ).strip().lstrip("@")
         return {
             "enabled": self.enabled,
             "currency": self._currency(),
@@ -320,6 +370,12 @@ class PortalService:
             "max_cpm_gram": money_str(self._settings.portal_max_cpm_gram),
             "max_budget_gram": money_str(
                 self._settings.portal_max_budget_gram
+            ),
+            "support_username": support_username,
+            "support_url": (
+                f"https://t.me/{support_username}"
+                if support_username
+                else ""
             ),
         }
 
@@ -492,6 +548,78 @@ class PortalService:
         except Exception:  # noqa: BLE001 - never mask the original error
             logger.exception("portal_refund_failed", user_id=user_id)
 
+    # ---- target channels -------------------------------------------------
+
+    async def resolve_targets(
+        self, raw: str, *, user_id: int | None = None
+    ) -> dict[str, Any]:
+        """Parse all target links in one request and resolve them server-side.
+
+        The Ads API only exposes a single-channel lookup, so deduplicating the
+        user input and letting AdsService cache lookups is the best way to
+        keep request volume low.  The frontend also only sends newly typed
+        links, so re-parsing after adding one more channel is cheap.
+        """
+        if user_id is not None:
+            await self._user(user_id)
+        from app.channel_tool.ads_service import parse_target_channels
+
+        channels = parse_target_channels(raw)
+        if self._ads is None:
+            raise ToolError(
+                "PORTAL_ADS_UNAVAILABLE",
+                "投流服务暂不可用，请稍后再试",
+                status=503,
+            )
+        account = await self._first_account()
+        resolved = await self._ads.resolve_channels(
+            str(account.account_id),
+            channel_links="\n".join(channels),
+        )
+        found: list[dict[str, Any]] = []
+        for item in resolved.get("targets") or []:
+            found.append(
+                {
+                    "channel": str(item.get("channel") or ""),
+                    "channel_id": int(item.get("channel_id") or 0),
+                    "title": str(item.get("title") or ""),
+                    "username": str(item.get("username") or ""),
+                    "photo_url": str(item.get("photo_url") or ""),
+                    "ok": True,
+                }
+            )
+        errors = [
+            {
+                "channel": str(item.get("channel") or ""),
+                "code": str(item.get("code") or ""),
+                "message": str(item.get("message") or "频道解析失败"),
+                "ok": False,
+            }
+            for item in resolved.get("target_errors") or []
+        ]
+        return {
+            "requested": len(channels),
+            "channels": found,
+            "errors": errors,
+        }
+
+    async def _first_account(self) -> Any:
+        if self._ads is None:
+            raise ToolError(
+                "PORTAL_ADS_UNAVAILABLE",
+                "投流服务暂不可用，请稍后再试",
+                status=503,
+            )
+        accounts, _ = await self._ads.list_accounts()
+        for account in accounts:
+            if str(getattr(account, "account_id", "") or ""):
+                return account
+        raise ToolError(
+            "PORTAL_NO_ADS_ACCOUNT",
+            "暂无可用的投流账号，请联系管理员",
+            status=409,
+        )
+
     # ---- order creation --------------------------------------------------
 
     async def _choose_account(
@@ -541,6 +669,7 @@ class PortalService:
         text: str,
         cpm: object,
         budget: object,
+        target_channels: str = "",
         impression_frequency: int | None = None,
         photo_asset_id: int | None = None,
         photo_data: bytes | None = None,
@@ -556,6 +685,16 @@ class PortalService:
                 "该推广链接未分配给当前用户",
                 status=403,
             )
+        raw_targets = (target_channels or "").strip()
+        if not raw_targets:
+            raise ToolError(
+                "PORTAL_TARGETS_REQUIRED",
+                "请填写并解析至少一个目标频道",
+                status=400,
+            )
+        from app.channel_tool.ads_service import parse_target_channels
+
+        targets = parse_target_channels(raw_targets)
         clean_title = (title or "").strip()
         clean_text = (text or "").strip()
         if not clean_title:
@@ -660,7 +799,7 @@ class PortalService:
                 the_title=clean_title,
                 text=clean_text,
                 promote_url=str(link.get("url") or ""),
-                target_channels=str(link.get("target_channels") or ""),
+                target_channels="\n".join(targets),
                 photo_asset_id=asset_id,
                 photo_url="",
                 cpm_input=clean_cpm,
@@ -684,7 +823,7 @@ class PortalService:
                 promote_url=str(link.get("url") or ""),
                 cpm=float(ordered_cpm),
                 initial_budget=float(ordered_budget),
-                channel_links=str(link.get("target_channels") or ""),
+                channel_links="\n".join(targets),
                 photo_data=photo_data,
                 show_userpic=bool(show_userpic and not photo_data),
                 impression_frequency=impression_frequency,
@@ -1076,6 +1215,9 @@ class PortalService:
                 self._public_link(row) | {"assigned": int(row["id"]) in assigned_ids}
                 for row in links
             ],
+            "assigned_links": [
+                self._public_link(row) for row in assigned
+            ],
             "assigned_link_ids": sorted(assigned_ids),
             "orders": [self._public_order(row, admin=True) for row in orders],
             "transactions": [
@@ -1127,10 +1269,254 @@ class PortalService:
         await self._store.set_portal_user_links(user_id, link_ids)
         return await self.admin_user_detail(user_id)
 
+    async def _resolve_link_entity(self, url: str) -> dict[str, Any]:
+        """Resolve an admin-entered link to a stable Telegram entity ID.
+
+        Order of preference:
+        1. an existing portal link (same @username),
+        2. the local channels table,
+        3. the local managed-bots table,
+        4. the official Ads API (channels only),
+        5. a connected Telegram account (channels, bots and users).
+        """
+        username = _parse_link_username(url)
+        existing = await self._store.find_portal_link_by_username(username)
+        if existing is not None:
+            return {
+                "kind": str(existing.get("kind") or "channel"),
+                "entity_id": int(existing.get("entity_id") or 0),
+                "username": str(existing.get("username") or username),
+                "title": str(existing.get("title") or username),
+                "url": str(existing.get("url") or _entity_url(username, "channel")),
+                "source": str(existing.get("source") or "existing"),
+                "existing_link_id": int(existing["id"]),
+            }
+
+        channel = await self._store.find_channel_by_username(username)
+        if channel is not None:
+            return {
+                "kind": "channel",
+                "entity_id": int(channel.get("channel_id") or 0),
+                "username": str(channel.get("username") or username),
+                "title": str(channel.get("title") or username),
+                "url": _entity_url(str(channel.get("username") or username), "channel"),
+                "source": "local_channel",
+                "existing_link_id": None,
+            }
+
+        bot = await self._store.find_managed_bot_by_username(username)
+        if bot is not None and int(bot.get("bot_id") or 0) > 0:
+            bot_username = str(bot.get("username") or username)
+            return {
+                "kind": "bot",
+                "entity_id": int(bot["bot_id"]),
+                "username": bot_username,
+                "title": str(bot.get("name") or bot_username),
+                "url": _entity_url(bot_username, "bot"),
+                "source": "local_bot",
+                "existing_link_id": None,
+            }
+
+        ads_error: ToolError | None = None
+        if self._ads is not None:
+            resolve_channels = getattr(self._ads, "resolve_channels", None)
+            if callable(resolve_channels):
+                try:
+                    account = await self._first_account()
+                    resolved = await resolve_channels(
+                        str(account.account_id),
+                        channel_links=f"@{username}",
+                    )
+                except ToolError as exc:
+                    ads_error = exc
+                else:
+                    for item in resolved.get("targets") or []:
+                        channel_id = int(item.get("channel_id") or 0)
+                        if channel_id <= 0:
+                            continue
+                        resolved_username = str(
+                            item.get("username") or username
+                        ).lstrip("@")
+                        title = str(item.get("title") or resolved_username)
+                        await self._store.cache_channel(
+                            channel_id=channel_id,
+                            title=title,
+                            username=resolved_username,
+                            kind="channel",
+                            source="ads_api",
+                        )
+                        return {
+                            "kind": "channel",
+                            "entity_id": channel_id,
+                            "username": resolved_username,
+                            "title": title,
+                            "url": _entity_url(resolved_username, "channel"),
+                            "source": "ads_api",
+                            "existing_link_id": None,
+                        }
+
+        profile_error: ToolError | None = None
+        if self._ads is not None:
+            resolver = getattr(self._ads, "resolve_profile", None)
+            if callable(resolver):
+                try:
+                    profile = await resolver(f"@{username}")
+                except ToolError as exc:
+                    profile_error = exc
+                except Exception as exc:  # noqa: BLE001
+                    profile_error = ToolError(
+                        "PORTAL_PROFILE_FAILED",
+                        f"Telegram 资料解析失败：{type(exc).__name__}",
+                    )
+                else:
+                    if isinstance(profile, dict) and profile:
+                        kind = str(profile.get("kind") or "").strip()
+                        if kind not in {"channel", "bot", "user"}:
+                            kind = "channel"
+                        entity_id = int(profile.get("id") or 0)
+                        resolved_username = str(
+                            profile.get("username") or username
+                        ).lstrip("@")
+                        title = str(
+                            profile.get("title") or resolved_username
+                        )
+                        if entity_id > 0:
+                            if kind == "channel":
+                                await self._store.cache_channel(
+                                    channel_id=entity_id,
+                                    title=title,
+                                    username=resolved_username,
+                                    kind="channel",
+                                    source="telegram",
+                                )
+                            return {
+                                "kind": kind,
+                                "entity_id": entity_id,
+                                "username": resolved_username,
+                                "title": title,
+                                "url": _entity_url(
+                                    resolved_username, kind
+                                ),
+                                "source": "telegram",
+                                "existing_link_id": None,
+                            }
+
+        hint = "请确认链接是公开的频道、机器人或用户"
+        for error in (ads_error, profile_error):
+            if error is not None and error.message:
+                hint = error.message
+                break
+        raise ToolError(
+            "PORTAL_LINK_RESOLVE_FAILED",
+            f"无法解析该链接：{hint}",
+            status=404,
+        )
+
+    async def admin_parse_link(self, url: str) -> dict[str, Any]:
+        entity = await self._resolve_link_entity(url)
+        return {
+            **entity,
+            "exists": bool(entity.get("existing_link_id")),
+        }
+
+    async def _find_or_create_link(
+        self, entity: dict[str, Any], *, description: str = ""
+    ) -> dict[str, Any]:
+        link_id = entity.get("existing_link_id")
+        by_entity = None
+        if int(entity.get("entity_id") or 0) > 0:
+            by_entity = await self._store.find_portal_link_by_entity(
+                str(entity["kind"]), int(entity["entity_id"])
+            )
+        if link_id:
+            row = await self._store.get_portal_link(int(link_id))
+        elif by_entity is not None:
+            row = by_entity
+        else:
+            row = await self._store.find_portal_link_by_username(
+                str(entity.get("username") or "")
+            )
+        if row is None:
+            try:
+                return await self._store.create_portal_link(
+                    title=str(
+                        entity.get("title") or entity.get("username") or ""
+                    ),
+                    url=str(entity.get("url") or ""),
+                    kind=str(entity.get("kind") or "channel"),
+                    entity_id=int(entity.get("entity_id") or 0),
+                    username=str(entity.get("username") or ""),
+                    description=description[:500],
+                    source=str(entity.get("source") or ""),
+                )
+            except Exception:  # noqa: BLE001 - concurrent insert race
+                row = None
+                if int(entity.get("entity_id") or 0) > 0:
+                    row = await self._store.find_portal_link_by_entity(
+                        str(entity.get("kind") or "channel"),
+                        int(entity["entity_id"]),
+                    )
+                if row is None:
+                    row = await self._store.find_portal_link_by_username(
+                        str(entity.get("username") or "")
+                    )
+                if row is None:
+                    raise
+                return row
+        updates: dict[str, Any] = {}
+        for key in ("title", "url", "username"):
+            value = str(entity.get(key) or "").strip()
+            if value and value != str(row.get(key) or ""):
+                updates[key] = value
+        if description:
+            updates["description"] = description[:500]
+        if updates:
+            updated = await self._store.update_portal_link(
+                int(row["id"]), **updates
+            )
+            return updated or row
+        return row
+
     async def admin_create_link(self, payload: dict[str, Any]) -> dict[str, Any]:
-        clean = self._validate_link(payload)
-        row = await self._store.create_portal_link(**clean)
+        entity = await self._resolve_link_entity(
+            str(payload.get("url") or "")
+        )
+        row = await self._find_or_create_link(
+            entity,
+            description=str(payload.get("description") or ""),
+        )
+        if "is_active" in payload and bool(payload.get("is_active")) != bool(
+            row.get("is_active")
+        ):
+            updated = await self._store.update_portal_link(
+                int(row["id"]), is_active=bool(payload.get("is_active"))
+            )
+            row = updated or row
         return self._public_link(row)
+
+    async def admin_assign_link(
+        self, user_id: int, url: str, *, description: str = ""
+    ) -> dict[str, Any]:
+        user = await self._store.get_portal_user(user_id)
+        if user is None:
+            raise ToolError("PORTAL_USER_NOT_FOUND", "用户不存在", status=404)
+        entity = await self._resolve_link_entity(url)
+        row = await self._find_or_create_link(entity, description=description)
+        await self._store.assign_portal_link(user_id, int(row["id"]))
+        return await self.admin_user_detail(user_id)
+
+    async def admin_unassign_link(
+        self, user_id: int, link_id: int
+    ) -> dict[str, Any]:
+        user = await self._store.get_portal_user(user_id)
+        if user is None:
+            raise ToolError("PORTAL_USER_NOT_FOUND", "用户不存在", status=404)
+        removed = await self._store.unassign_portal_link(user_id, link_id)
+        if not removed:
+            raise ToolError(
+                "PORTAL_LINK_NOT_ASSIGNED", "该链接未分配给此用户", status=404
+            )
+        return await self.admin_user_detail(user_id)
 
     async def admin_update_link(
         self, link_id: int, payload: dict[str, Any]
@@ -1144,22 +1530,8 @@ class PortalService:
     def _validate_link(
         self, payload: dict[str, Any], *, partial: bool = False
     ) -> dict[str, Any]:
+        del partial
         clean: dict[str, Any] = {}
-        required = (
-            (
-                ("title", "请填写链接名称"),
-                ("url", "请填写推广链接"),
-                ("kind", "请选择链接类型"),
-                ("target_channels", "请填写至少一个投放目标频道"),
-            )
-            if not partial
-            else ()
-        )
-        for field, message in required:
-            if not str(payload.get(field) or "").strip():
-                raise ToolError(
-                    "PORTAL_LINK_FIELD_REQUIRED", message, status=400
-                )
         if "title" in payload:
             title = str(payload.get("title") or "").strip()
             if not title:
@@ -1167,40 +1539,6 @@ class PortalService:
                     "PORTAL_LINK_TITLE_REQUIRED", "请填写链接名称", status=400
                 )
             clean["title"] = title[:120]
-        if "url" in payload:
-            url = str(payload.get("url") or "").strip()
-            if not url.lower().startswith(("https://", "http://", "tg://")):
-                raise ToolError(
-                    "PORTAL_LINK_URL_INVALID",
-                    "推广链接必须以 https://、http:// 或 tg:// 开头",
-                    status=400,
-                )
-            if len(url) > 256:
-                raise ToolError(
-                    "PORTAL_LINK_URL_TOO_LONG",
-                    "推广链接不能超过 256 个字符",
-                    status=400,
-                )
-            clean["url"] = url
-        if "kind" in payload:
-            kind = str(payload.get("kind") or "").strip()
-            if kind not in _ALLOWED_LINK_KINDS:
-                raise ToolError(
-                    "PORTAL_LINK_KIND_INVALID", "链接类型不正确", status=400
-                )
-            clean["kind"] = kind
-        if "target_channels" in payload:
-            targets = str(payload.get("target_channels") or "").strip()
-            if not targets:
-                raise ToolError(
-                    "PORTAL_LINK_TARGETS_REQUIRED",
-                    "请填写至少一个投放目标频道",
-                    status=400,
-                )
-            from app.channel_tool.ads_service import parse_target_channels
-
-            channels = parse_target_channels(targets)
-            clean["target_channels"] = "\n".join(channels)
         if "description" in payload:
             clean["description"] = str(payload.get("description") or "")[:500]
         if "is_active" in payload:

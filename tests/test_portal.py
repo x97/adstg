@@ -35,6 +35,7 @@ def _settings(tmp_path: Any) -> Settings:
         channel_tool_auto_connect=False,
         admin_enable_scheduler=False,
         portal_sync_interval_seconds=0,
+        support_username="adstg_service",
     )
 
 
@@ -105,6 +106,72 @@ class _FakeAds:
 
     async def list_accounts(self, *, force: bool = False) -> tuple[Any, Any]:
         return self._accounts, []
+
+    async def resolve_channels(
+        self,
+        account_id: str,
+        *,
+        promote_url: str = "",
+        channel_links: str = "",
+    ) -> dict[str, Any]:
+        self.calls.append(
+            ("resolve_channels", account_id, promote_url, channel_links)
+        )
+        targets: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        for raw in channel_links.replace(",", "\n").splitlines():
+            name = raw.strip().lstrip("@")
+            if not name:
+                continue
+            if name == "tiny_channel":
+                errors.append(
+                    {
+                        "channel": f"@{name}",
+                        "code": "CHANNEL_TOO_SMALL",
+                        "message": "目标频道订阅者不足 1000",
+                    }
+                )
+                continue
+            if name.endswith("bot"):
+                errors.append(
+                    {
+                        "channel": f"@{name}",
+                        "code": "CHANNEL_NOT_FOUND",
+                        "message": "Telegram Ads 不支持机器人目标频道",
+                    }
+                )
+                continue
+            targets.append(
+                {
+                    "channel": f"@{name}",
+                    "kind": "channel",
+                    "channel_id": 7000 + len(targets),
+                    "title": (
+                        "官方频道" if name == "official_channel" else name
+                    ),
+                    "username": name,
+                    "photo_url": "",
+                }
+            )
+        return {
+            "promote": None,
+            "promote_error": None,
+            "targets": targets,
+            "target_errors": errors,
+            "resolved_at": "2026-01-01T00:00:00+00:00",
+        }
+
+    async def resolve_profile(self, ref: str) -> dict[str, Any] | None:
+        name = ref.strip().lstrip("@")
+        if name == "portal_test_bot":
+            return {
+                "id": 9201730751,
+                "kind": "bot",
+                "title": "测试机器人",
+                "username": name,
+                "photo_url": "",
+            }
+        return None
 
     async def create_ad(
         self, account_id: str, **kwargs: Any
@@ -267,6 +334,11 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             assert user["tg_user_id"] == 42
             assert user["balance_ton"] == "0"
             assert dashboard["config"]["ai_price_ton"] == "0.08"
+            assert dashboard["config"]["support_username"] == "adstg_service"
+            assert (
+                dashboard["config"]["support_url"]
+                == "https://t.me/adstg_service"
+            )
             assert (
                 client.get("/api/admin/portal/overview").status_code == 401
             )
@@ -276,20 +348,90 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
                 "/api/auth/login", json={"password": "test-password"}
             ).status_code == 200
 
-            link = client.post(
-                "/api/admin/portal/links",
-                json={
-                    "title": "官方频道",
-                    "url": "https://t.me/official_channel",
-                    "kind": "channel",
-                    "description": "主推频道",
-                    "target_channels": "@target_one\n@target_two",
-                    "is_active": True,
-                },
+            # Seed a local channel so the admin link flow reuses local data
+            # instead of calling the Ads API.
+            async def seed_channel() -> None:
+                await store.cache_channel(
+                    channel_id=5551,
+                    title="官方频道",
+                    username="official_channel",
+                    source="test",
+                )
+
+            asyncio.run(seed_channel())
+
+            parsed = client.post(
+                "/api/admin/portal/links/parse",
+                json={"url": "https://t.me/official_channel"},
             )
-            assert link.status_code == 200
-            link_data = link.json()["data"]
-            assert link_data["target_channels"] == ["@target_one", "@target_two"]
+            assert parsed.status_code == 200
+            parsed_data = parsed.json()["data"]
+            assert parsed_data["kind"] == "channel"
+            assert parsed_data["entity_id"] == 5551
+            assert parsed_data["source"] == "local_channel"
+            assert parsed_data["exists"] is False
+
+            assigned = client.post(
+                f"/api/admin/portal/users/{user['id']}/links",
+                json={"url": "https://t.me/official_channel"},
+            )
+            assert assigned.status_code == 200
+            assigned_data = assigned.json()["data"]
+            assert len(assigned_data["assigned_links"]) == 1
+            link_data = assigned_data["assigned_links"][0]
+            assert link_data["entity_id"] == 5551
+            assert link_data["username"] == "official_channel"
+
+            # Re-adding the same entity is idempotent.
+            again = client.post(
+                f"/api/admin/portal/users/{user['id']}/links",
+                json={"url": "@official_channel"},
+            )
+            assert again.status_code == 200
+            assert len(again.json()["data"]["assigned_links"]) == 1
+
+            # A bot that is not in the local bot table is resolved through
+            # the connected Telegram account and saved as an entity ID.
+            bot_assigned = client.post(
+                f"/api/admin/portal/users/{user['id']}/links",
+                json={"url": "https://t.me/portal_test_bot"},
+            )
+            assert bot_assigned.status_code == 200
+            bot_links = bot_assigned.json()["data"]["assigned_links"]
+            assert len(bot_links) == 2
+            bot_link = next(
+                item for item in bot_links if item["kind"] == "bot"
+            )
+            assert bot_link["entity_id"] == 9201730751
+
+            # The admin can remove a single link from the user.
+            unassigned = client.delete(
+                f"/api/admin/portal/users/{user['id']}/links/{bot_link['id']}"
+            )
+            assert unassigned.status_code == 200
+            assert [
+                item["id"] for item in unassigned.json()["data"]["assigned_links"]
+            ] == [link_data["id"]]
+
+            # A bot already in the local managed-bots table reuses local data
+            # and its stable bot ID without any external request.
+            async def seed_bot() -> None:
+                await store.save_managed_bot(
+                    bot_id=777001,
+                    username="local_bot",
+                    name="本地机器人",
+                    token="bot-token",
+                    owner_session="owner",
+                )
+
+            asyncio.run(seed_bot())
+            parsed_bot = client.post(
+                "/api/admin/portal/links/parse",
+                json={"url": "https://t.me/local_bot"},
+            )
+            assert parsed_bot.status_code == 200
+            assert parsed_bot.json()["data"]["source"] == "local_bot"
+            assert parsed_bot.json()["data"]["entity_id"] == 777001
 
             # Partial updates must not overwrite unrelated fields.
             disabled = client.patch(
@@ -321,6 +463,20 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             # User only sees assigned links.
             links = client.get("/portal/api/links").json()["data"]["links"]
             assert [item["id"] for item in links] == [link_data["id"]]
+            assert links[0]["entity_id"] == 5551
+
+            # Target links are parsed in one batch; failures are returned
+            # alongside valid channels so the UI can render removable chips.
+            targets = client.post(
+                "/portal/api/targets/resolve",
+                json={"targets": "@target_one\n@tiny_channel"},
+            )
+            assert targets.status_code == 200
+            targets_data = targets.json()["data"]
+            assert [item["username"] for item in targets_data["channels"]] == [
+                "target_one"
+            ]
+            assert targets_data["errors"][0]["channel"] == "@tiny_channel"
 
             # AI generation succeeds, charges 0.08 TON, and returns an asset.
             generated = client.post(
@@ -343,6 +499,7 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
                     "text": "这是一条测试广告文案",
                     "cpm": "2",
                     "budget": "10",
+                    "target_channels": "@target_one\n@target_two",
                     "show_userpic": "true",
                 },
             )
@@ -360,6 +517,9 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             assert create_call[1] == "acc-a"
             assert create_call[2]["initial_budget"] == 8.0
             assert create_call[2]["cpm"] == 1.6
+            assert create_call[2]["channel_links"] == (
+                "@target_one\n@target_two"
+            )
 
             # The account is recorded for admins, but not exposed to the user.
             assert "ads_account_id" not in order
@@ -393,6 +553,7 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
                     "text": "第二条测试广告文案",
                     "cpm": "1",
                     "budget": "5",
+                    "target_channels": "@target_one",
                     "show_userpic": "true",
                 },
             )

@@ -956,41 +956,10 @@
           <div class="card">
             <div class="row between wrap">
               <div>
-                <h3>推广链接</h3>
-                <p class="muted small-text">用户下单时只能选择这里配置并分配给自己的链接。目标频道会用于 Telegram Ads 投放。</p>
+                <h3>投流链接库</h3>
+                <p class="muted small-text">链接以 Telegram 频道/机器人/用户 ID 唯一标识，用户名变化不会影响已分配的链接。请在用户列表中点击“分配链接”，输入链接 → 解析 → 确认添加。</p>
               </div>
             </div>
-            <form id="portal-link-form" class="stack">
-              <div class="grid two">
-                <label>链接名称
-                  <input id="portal-link-title" type="text" maxlength="120"
-                         placeholder="例如：品牌官方频道" required>
-                </label>
-                <label>链接类型
-                  <select id="portal-link-kind">
-                    <option value="channel">Telegram 频道</option>
-                    <option value="bot">Telegram 机器人</option>
-                    <option value="website">网站链接</option>
-                  </select>
-                </label>
-              </div>
-              <label>推广链接
-                <input id="portal-link-url" type="text" maxlength="512"
-                       placeholder="https://t.me/your_channel 或 https://t.me/your_bot" required>
-              </label>
-              <label>目标频道（每行一个，必须为公开 t.me 链接或 @username）
-                <textarea id="portal-link-targets" rows="3"
-                          placeholder="https://t.me/channel_one&#10;@channel_two" required></textarea>
-              </label>
-              <label>说明（可选）
-                <input id="portal-link-description" type="text" maxlength="500"
-                       placeholder="用户在选择链接时看到的补充说明">
-              </label>
-              <div class="row end">
-                <button type="submit" id="portal-link-submit" class="primary">添加推广链接</button>
-              </div>
-            </form>
-            <div id="portal-link-result" class="result" hidden></div>
             <div id="portal-link-list" class="stack"></div>
           </div>
 
@@ -1801,16 +1770,28 @@
 
         <dialog id="portal-links-dialog" class="tg-dialog">
           <div class="tg-dialog-head">
-            <h3>分配推广链接</h3>
+            <h3>分配投流链接</h3>
             <button type="button" id="portal-links-close" class="ghost">关闭</button>
           </div>
           <form id="portal-links-form" class="stack">
             <p id="portal-links-user" class="muted"></p>
-            <div id="portal-links-options" class="stack"></div>
-            <p class="muted small-text">未勾选的链接不会出现在该用户的创建投流页面。</p>
-            <div class="row end">
-              <button type="button" id="portal-links-cancel" class="ghost">取消</button>
-              <button type="submit" class="primary">保存权限</button>
+            <div class="stack">
+              <strong>已分配链接</strong>
+              <div id="portal-links-assigned" class="stack"></div>
+            </div>
+            <div class="stack portal-link-add">
+              <label>输入频道 / 机器人 / 用户链接
+                <input id="portal-link-input" type="text" maxlength="512"
+                       placeholder="https://t.me/your_channel 或 @username">
+              </label>
+              <div class="row end">
+                <button type="button" id="portal-link-parse" class="ghost">解析链接</button>
+              </div>
+              <div id="portal-link-preview" class="result" hidden></div>
+              <div class="row end">
+                <button type="button" id="portal-links-cancel" class="ghost">取消</button>
+                <button type="submit" id="portal-link-confirm" class="primary" disabled>确认添加</button>
+              </div>
             </div>
           </form>
           <div id="portal-links-result" class="result" hidden></div>

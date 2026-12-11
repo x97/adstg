@@ -80,12 +80,19 @@ PORTAL_AI_IMAGE_PRICE_TON=0.08   # AI 生图每张扣费
 PORTAL_ORDER_FACTOR=0.8         # 实际下单按用户输入金额的 80%
 PORTAL_MIN_CPM_GRAM=0.1
 PORTAL_MIN_BUDGET_GRAM=1
+SUPPORT_USERNAME=adstgkf   # 充值客服，不带 @
 ```
 
 用户中心下单时，用户看到的 CPM 和初始预算保持其输入值；系统按
 `PORTAL_ORDER_FACTOR` 折扣后调用 Telegram Ads 创建订单，并按用户输入的初始预算
-预扣 TON 余额。删除订单后，上游未消耗预算会按比例退回用户余额。管理员在
-「用户管理」中调整余额、配置推广链接并分配权限，也可以在投流详情中把广告共享给用户。
+预扣 TON 余额。删除订单后，上游未消耗预算会按比例退回用户余额。在线充值暂未开放，
+点击「充值」会引导用户到 `https://t.me/<SUPPORT_USERNAME>` 联系客服手动充值。
+
+管理员在「用户管理」中分配投流链接：输入频道/机器人链接 → 解析 → 确认添加。
+链接以 Telegram 实体 ID 唯一标识，优先复用本地频道库和机器人库，本地不存在时再调用
+Ads API 或已连接的 Telegram 账号解析并保存。用户可以同时拥有多个投流链接；管理员也可以
+单独删除某个用户的链接。创建广告时，目标频道（广告展示位置）由用户填写并批量解析，
+解析结果以可删除的气泡展示，避免频繁调用接口。
 
 `BOT_TOKEN`、`WEBHOOK_*`、`SUPER_ADMIN_IDS` 等旧 Bot 配置不再需要。
 

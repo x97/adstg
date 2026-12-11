@@ -502,6 +502,18 @@ class AdsService:
 
     # ---- target / promoted channel lookup -------------------------------
 
+    async def resolve_profile(self, ref: str) -> dict[str, Any] | None:
+        """Resolve a public channel, bot or user through a linked account.
+
+        Used by the portal when an administrator adds a promotion link that
+        is not yet present in the local channel/bot tables.  The returned
+        ``id`` is the stable Telegram entity ID.
+        """
+        if self._profile_resolver is None:
+            return None
+        profile = await self._profile_resolver(ref)
+        return profile if isinstance(profile, dict) else None
+
     async def resolve_channels(
         self,
         account_id: str,

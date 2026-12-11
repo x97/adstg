@@ -1734,6 +1734,34 @@ tbody tr:hover {
   color: var(--danger);
 }
 
+.portal-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+
+.portal-link-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.portal-link-add {
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+#portal-link-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
 .ads-review-item {
   margin-top: 10px;
   padding: 13px 14px;
