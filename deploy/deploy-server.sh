@@ -217,6 +217,19 @@ log "installing Python dependencies"
 runuser -u "$APP_USER" -- "$APP_DIR/.venv/bin/pip" install --quiet --upgrade pip
 runuser -u "$APP_USER" -- "$APP_DIR/.venv/bin/pip" install --quiet "$APP_DIR"
 
+# Playwright drives my.telegram.org for automatic API app registration.
+if [[ -x "$APP_DIR/.venv/bin/playwright" ]]; then
+    if [[ ! -d "$APP_DIR/data/playwright" ]] \
+        || [[ -z "$(ls -A "$APP_DIR/data/playwright" 2>/dev/null)" ]]; then
+        log "installing Playwright Chromium"
+        "$APP_DIR/.venv/bin/playwright" install-deps chromium
+        runuser -u "$APP_USER" -- env \
+            PLAYWRIGHT_BROWSERS_PATH="$APP_DIR/data/playwright" \
+            "$APP_DIR/.venv/bin/playwright" install chromium
+        chown -R "$APP_USER:$APP_USER" "$APP_DIR/data/playwright"
+    fi
+fi
+
 schema_present="$(
     PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -U "$DB_USER" -d "$DB_NAME" \
         -tAc "SELECT to_regclass('public.users')" || true

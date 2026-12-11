@@ -140,11 +140,11 @@ Telegram 账号 Tab 下方的「Telegram API 应用」可以免去手动打开 m
 
 1. 填手机号，点「获取 / 注册 API 凭据」。
 2. 如果该手机号在本站注册过，会直接返回已保存的 `api_id` / `api_hash`，不会再次登录 Telegram。
-3. 否则 Telegram 会把验证码发到该账号已登录的客户端（不是短信）；输入验证码后，工具自动登录 my.telegram.org、填写应用信息并创建应用。
+3. 否则 Telegram 会把验证码发到该账号已登录的客户端（不是短信）；输入验证码后，服务器用 **Playwright + Chromium 模拟浏览器点击**，自动登录 my.telegram.org、填写应用信息并点击创建。
 4. 如果该账号在 Telegram 上已有应用，会直接读取并保存它的凭据，不再重复创建。
 5. 结果里的「填入添加账号表单」可把凭据带回添加账号流程。
 
-手机号、`api_hash` 加密保存在本机 SQLite 的 `telegram_api_apps` 表；自动生成的应用名称、短名、平台、描述等注册信息只保存下来，不在网页展示。自动注册依赖服务器能访问 `my.telegram.org`；如果 Telegram 拒绝来自机房 IP 的创建请求，可配置 `TELEGRAM_APP_PROXY` 使用住宅出口，或改用手动注册。
+手机号、`api_hash` 加密保存在本机 SQLite 的 `telegram_api_apps` 表；自动生成的应用名称、短名、平台、描述等注册信息只保存下来，不在网页展示。自动注册依赖服务器能访问 `my.telegram.org`，服务器需安装 Playwright 的 Chromium（部署脚本会自动下载到 `data/playwright`）。如果 Telegram 对机房 IP 返回 `Too many attempts`，可配置 `TELEGRAM_APP_PROXY` 使用住宅出口，并等待 8–24 小时后再试一次；也可以改用手动注册。
 
 ### 2. 同步并查看全部频道
 

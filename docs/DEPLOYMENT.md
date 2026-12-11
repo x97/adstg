@@ -17,7 +17,8 @@ The script is idempotent and creates/updates:
 
 - the `adstg` system user and `/opt/adstg` runtime directory;
 - the `adstg` PostgreSQL role and database, the initial schema and migrations;
-- a Python virtualenv with the application installed;
+- a Python virtualenv with the application installed, including Chromium for
+  Playwright (downloaded under `/opt/adstg/data/playwright`);
 - `/etc/systemd/system/adstg.service`;
 - an Nginx reverse proxy for `adstg.org`;
 - a Let's Encrypt certificate when the domain's A record already points at

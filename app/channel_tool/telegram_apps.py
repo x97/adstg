@@ -149,6 +149,37 @@ def _find_hash_near(
     return None
 
 
+def _data_value_credentials(
+    html: str, form_hash: str
+) -> tuple[int, str] | None:
+    """Fallback for the masked hash: current pages keep it in ``data-value``."""
+    values: list[tuple[str, str, int]] = []
+    for match in re.finditer(r'data-value=["\']([^"\']*)["\']', html, re.I):
+        raw = html_module.unescape(match.group(1)).strip()
+        if re.fullmatch(r"[0-9a-fA-F]{32}", raw):
+            if raw.lower() != form_hash:
+                values.append(("hash", raw.lower(), match.start()))
+        elif re.fullmatch(r"\d{4,12}", raw):
+            values.append(("id", raw, match.start()))
+    hashes = [item for item in values if item[0] == "hash"]
+    ids = [item for item in values if item[0] == "id"]
+    if not hashes or not ids:
+        return None
+    if len(hashes) == 1:
+        api_hash = hashes[0][1]
+        closest_id = min(ids, key=lambda item: abs(item[2] - hashes[0][2]))
+        return int(closest_id[1]), api_hash
+    best: tuple[int, int, str] | None = None
+    for hash_item in hashes:
+        for id_item in ids:
+            distance = abs(hash_item[2] - id_item[2])
+            if best is None or distance < best[0]:
+                best = (distance, int(id_item[1]), hash_item[1])
+    if best is not None and best[0] < 3000:
+        return best[1], best[2]
+    return None
+
+
 def parse_api_credentials(html: str) -> tuple[int, str] | None:
     """Read api_id/api_hash from the my.telegram.org apps page.
 
@@ -184,9 +215,12 @@ def parse_api_credentials(html: str) -> tuple[int, str] | None:
         form_hash,
     )
     if not api_id or not api_hash:
-        api_id = api_id or _find_near(html, ("api_id", "app_id"), _ID_PATTERN, 400)
+        data_values = _data_value_credentials(html, form_hash)
+        if data_values is not None:
+            return data_values
+        api_id = api_id or _find_near(html, ("api_id", "app_id"), _ID_PATTERN, 1200)
         api_hash = api_hash or _find_hash_near(
-            html, ("api_hash", "app_hash"), 400, form_hash
+            html, ("api_hash", "app_hash"), 1200, form_hash
         )
     if api_id and api_hash:
         return int(api_id), api_hash.lower()
@@ -271,6 +305,15 @@ class TelegramAppService:
         for item in pending:
             with suppress(Exception):
                 await item.client.aclose()
+
+    async def cancel(self, attempt_id: str) -> bool:
+        pending = self._pending.pop(attempt_id, None)
+        if pending is None:
+            return False
+        async with pending.lock:
+            with suppress(Exception):
+                await pending.client.aclose()
+        return True
 
     def _proxy(self) -> str | None:
         if self._transport is not None:

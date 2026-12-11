@@ -10,6 +10,7 @@ User=adstg
 Group=adstg
 WorkingDirectory=/opt/adstg
 EnvironmentFile=/opt/adstg/.env
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/adstg/data/playwright
 ExecStart=/opt/adstg/.venv/bin/python -m app.channel_tool
 Restart=on-failure
 RestartSec=5

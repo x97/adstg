@@ -1339,6 +1339,21 @@ function resetTelegramAppCodeForm() {
   $("telegram-app-code-hint").textContent = "";
 }
 
+async function cancelTelegramApp() {
+  const attemptId = state.telegramAppAttemptId;
+  resetTelegramAppCodeForm();
+  if (!attemptId) return;
+  try {
+    await api("/api/telegram-apps/cancel", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ attempt_id: attemptId }),
+    });
+  } catch (error) {
+    // The attempt will also expire server-side; cancellation is best-effort.
+  }
+}
+
 async function startTelegramApp(event) {
   event.preventDefault();
   const form = event.currentTarget;
@@ -1404,7 +1419,10 @@ async function verifyTelegramApp(event) {
     toast(data.reused ? "已读取已有的 API 凭据" : "API 应用已创建");
   } catch (error) {
     $("telegram-app-code").value = "";
-    if (error.code === "TELEGRAM_APP_EXPIRED") {
+    const retryable =
+      error.code === "TELEGRAM_APP_CODE_INVALID" ||
+      error.code === "TELEGRAM_APP_NETWORK";
+    if (!retryable) {
       resetTelegramAppCodeForm();
     }
     toast(error.message, "error");
@@ -2700,7 +2718,7 @@ $("telegram-app-code-form").addEventListener("submit", (event) => {
   void verifyTelegramApp(event);
 });
 $("telegram-app-code-cancel").addEventListener("click", () => {
-  resetTelegramAppCodeForm();
+  void cancelTelegramApp();
 });
 
 $("add-account-form").addEventListener("submit", async (event) => {

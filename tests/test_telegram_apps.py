@@ -11,6 +11,11 @@ from fastapi.testclient import TestClient
 from app.channel_tool.secrets import SecretBox
 from app.channel_tool.service import ToolError
 from app.channel_tool.store import ChannelStore
+from app.channel_tool.telegram_app_browser import (
+    BrowserTelegramAppService,
+    _has_app_card,
+    _map_page_error,
+)
 from app.channel_tool.telegram_apps import (
     TelegramAppService,
     parse_api_credentials,
@@ -104,6 +109,38 @@ def _service(
         transport=httpx.MockTransport(mock),
         settle_delay=0,
     )
+
+
+def test_browser_error_mapping_and_page_detection() -> None:
+    limited = _map_page_error(
+        "Too many attempts. Please try again later.", context="create"
+    )
+    assert limited.code == "TELEGRAM_APP_CREATE_LIMITED"
+    assert limited.status == 429
+    assert "8–24" in limited.message
+
+    flood = _map_page_error("Too many attempts.", context="login")
+    assert flood.code == "TELEGRAM_APP_FLOOD"
+
+    invalid = _map_page_error("Invalid confirmation code!", context="login")
+    assert invalid.code == "TELEGRAM_APP_CODE_INVALID"
+
+    assert _has_app_card('<label for="app_id">api_id</label>')
+    assert _has_app_card('<div data-value="x" id="app_hash">')
+    assert not _has_app_card('<form id="app_create_form"></form>')
+
+
+def test_browser_proxy_settings() -> None:
+    class _ProxySettings:
+        telegram_app_proxy = ""
+        telegram_proxy = "http://user:pass@127.0.0.1:7897"
+
+    service = BrowserTelegramAppService(_ProxySettings(), None)
+    assert service._proxy_settings() == {
+        "server": "http://127.0.0.1:7897",
+        "username": "user",
+        "password": "pass",
+    }
 
 
 async def test_store_saves_and_encrypts_api_app(tmp_path: Any) -> None:
