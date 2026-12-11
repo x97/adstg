@@ -47,6 +47,8 @@ from app.channel_tool.content_web import (
 from app.channel_tool.content_web import (
     router as content_router,
 )
+from app.channel_tool.portal import PortalService
+from app.channel_tool.portal_web import register_portal_routes
 from app.channel_tool.posts import DEFAULT_POST_LIMIT, MAX_POST_LIMIT
 from app.channel_tool.service import (
     MAX_PHOTO_BYTES,
@@ -121,7 +123,9 @@ _SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
-        "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; "
+        "img-src 'self' data: blob: https://t.me https://*.telesco.pe; "
+        "connect-src 'self'; "
+        "object-src 'none'; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     ),
 }
@@ -418,6 +422,20 @@ def _log_scheduler_result(task: asyncio.Task[None]) -> None:
         )
 
 
+async def _portal_sync_loop(portal: PortalService, interval: float) -> None:
+    """Keep portal order statuses fresh without requiring a page refresh."""
+    while True:
+        try:
+            await asyncio.sleep(interval)
+            await portal.admin_sync_all()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - keep the loop alive
+            logger.warning(
+                "portal_sync_tick_failed", error_type=type(exc).__name__
+            )
+
+
 def create_app(
     settings: Settings | None = None,
     manager: Any = None,
@@ -527,6 +545,31 @@ def create_app(
         app.state.traffic_service = traffic
         app.state.traffic_scheduler = traffic_scheduler
 
+        portal: PortalService | None = None
+        if store is not None and settings.portal_enabled:
+            try:
+                portal = PortalService(settings, store, ads, ai)
+            except Exception as exc:
+                logger.warning(
+                    "channel_tool_portal_service_unavailable",
+                    error_type=type(exc).__name__,
+                )
+                portal = None
+        app.state.portal_service = portal
+
+        portal_sync_task: asyncio.Task[None] | None = None
+        if (
+            portal is not None
+            and enable_automation
+            and settings.portal_sync_interval_seconds > 0
+        ):
+            portal_sync_task = asyncio.create_task(
+                _portal_sync_loop(
+                    portal, float(settings.portal_sync_interval_seconds)
+                ),
+                name="portal-order-sync",
+            )
+
         scheduler_task: asyncio.Task[None] | None = None
         if (
             stack is not None
@@ -586,6 +629,10 @@ def create_app(
             if traffic is not None:
                 with suppress(Exception):
                     await traffic.close()
+            if portal_sync_task is not None:
+                portal_sync_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await portal_sync_task
             telegram_app_service = getattr(app.state, "telegram_apps", None)
             if telegram_app_service is not None:
                 closer = getattr(telegram_app_service, "close", None)
@@ -713,6 +760,7 @@ def create_app(
     app.include_router(content_router)
     register_clone_routes(app)
     register_traffic_routes(app)
+    register_portal_routes(app)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:
@@ -750,36 +798,63 @@ def create_app(
         )
 
     @app.get("/", include_in_schema=False)
-    async def index(request: Request) -> Response:
+    async def index() -> Response:
+        # Public marketing landing page.  The admin workspace lives at /admin.
+        return FileResponse(
+            _STATIC_DIR / "landing.html",
+            media_type="text/html; charset=utf-8",
+        )
+
+    async def serve_admin_index(request: Request) -> Response:
         if not await _is_authenticated(request):
-            return RedirectResponse("/login", status_code=303)
+            return RedirectResponse("/admin/login", status_code=303)
         return FileResponse(
             _STATIC_DIR / "index.html",
             media_type="text/html; charset=utf-8",
         )
 
-    @app.get("/login", include_in_schema=False)
-    async def login_page(request: Request) -> Response:
+    async def serve_admin_telegram_login(request: Request) -> Response:
         if await _is_authenticated(request):
-            return RedirectResponse("/", status_code=303)
+            return RedirectResponse("/admin", status_code=303)
         config = await request.app.state.telegram_login.config()
         if not config["active"]:
-            return RedirectResponse("/passwd_login", status_code=303)
+            return RedirectResponse("/admin/passwd_login", status_code=303)
         return FileResponse(
             _STATIC_DIR / "login.html",
             media_type="text/html; charset=utf-8",
         )
 
-    @app.get("/passwd_login", include_in_schema=False)
-    async def password_login_page(request: Request) -> Response:
+    async def serve_admin_password_login(request: Request) -> Response:
         if await _is_authenticated(request):
-            return RedirectResponse("/", status_code=303)
+            return RedirectResponse("/admin", status_code=303)
         if not await password_login_enabled(request):
-            return RedirectResponse("/login", status_code=303)
+            return RedirectResponse("/admin/login", status_code=303)
         return FileResponse(
             _STATIC_DIR / "passwd_login.html",
             media_type="text/html; charset=utf-8",
         )
+
+    @app.get("/admin", include_in_schema=False)
+    async def admin_index(request: Request) -> Response:
+        return await serve_admin_index(request)
+
+    @app.get("/admin/login", include_in_schema=False)
+    async def admin_login_page(request: Request) -> Response:
+        return await serve_admin_telegram_login(request)
+
+    @app.get("/admin/passwd_login", include_in_schema=False)
+    async def admin_password_login_page(request: Request) -> Response:
+        return await serve_admin_password_login(request)
+
+    # Legacy aliases kept so old bookmarks keep working; the admin UI's
+    # canonical entry points are /admin, /admin/login and /admin/passwd_login.
+    @app.get("/login", include_in_schema=False)
+    async def login_page(request: Request) -> Response:
+        return await serve_admin_telegram_login(request)
+
+    @app.get("/passwd_login", include_in_schema=False)
+    async def password_login_page(request: Request) -> Response:
+        return await serve_admin_password_login(request)
 
     @app.get("/app.js", include_in_schema=False)
     async def app_js() -> Response:
@@ -884,7 +959,7 @@ def create_app(
             url = await request.app.state.telegram_login.start_url(request)
         except ToolError as exc:
             return RedirectResponse(
-                f"/login?telegram_error={exc.code}", status_code=303
+                f"/admin/login?telegram_error={exc.code}", status_code=303
             )
         return RedirectResponse(url, status_code=303)
 
@@ -901,9 +976,9 @@ def create_app(
             user = await request.app.state.telegram_login.verify(query)
         except ToolError as exc:
             return RedirectResponse(
-                f"/login?telegram_error={exc.code}", status_code=303
+                f"/admin/login?telegram_error={exc.code}", status_code=303
             )
-        response = RedirectResponse("/", status_code=303)
+        response = RedirectResponse("/admin", status_code=303)
         await _set_auth_cookie(request, response)
         logger.info(
             "web_telegram_login",

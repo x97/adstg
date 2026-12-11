@@ -26,7 +26,7 @@ The script is idempotent and creates/updates:
 
 The initial web password is written to `/root/adstg-credentials.txt` (mode
 `0600`). The default page at `/` uses Telegram authorization; the password
-form is available only at `/passwd_login` (controlled by
+form is available only at `/admin/passwd_login` (controlled by
 `CHANNEL_TOOL_PASSWORD_LOGIN_ALWAYS`, default `true` in the generated env).
 To update later, rerun the same command after pulling:
 
@@ -192,7 +192,7 @@ managed in adstg:
    with `getMe` before it is stored.
 6. Log out and confirm the Telegram button authorizes and returns to the app.
    The default login page is Telegram authorization; the password form lives
-   at `https://<domain>/passwd_login` and is not linked from the main page.
+   at `https://<domain>/admin/passwd_login` and is not linked from the main page.
 
 The bot token is encrypted in SQLite and never sent to Telegram’s OAuth page.
 As soon as both a token and allowed user IDs are configured, password login is

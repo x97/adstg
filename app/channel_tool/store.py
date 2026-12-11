@@ -12,11 +12,13 @@ import asyncio
 import sqlite3
 from contextlib import suppress
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import structlog
 
+from app.channel_tool.money import money_str, to_money
 from app.channel_tool.secrets import SecretBox
 
 logger = structlog.get_logger(__name__)
@@ -199,6 +201,128 @@ CREATE TABLE IF NOT EXISTS traffic_orders (
 
 CREATE INDEX IF NOT EXISTS idx_traffic_orders_next
     ON traffic_orders (status, next_run_at);
+
+CREATE TABLE IF NOT EXISTS portal_users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tg_user_id INTEGER NOT NULL UNIQUE,
+    username TEXT NOT NULL DEFAULT '',
+    first_name TEXT NOT NULL DEFAULT '',
+    last_name TEXT NOT NULL DEFAULT '',
+    photo_url TEXT NOT NULL DEFAULT '',
+    balance_ton TEXT NOT NULL DEFAULT '0',
+    is_blocked INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_login_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_portal_users_last_login
+    ON portal_users (last_login_at);
+
+CREATE TABLE IF NOT EXISTS portal_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_portal_sessions_expires
+    ON portal_sessions (expires_at);
+
+CREATE TABLE IF NOT EXISTS portal_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'channel',
+    description TEXT NOT NULL DEFAULT '',
+    target_channels TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS portal_user_links (
+    user_id INTEGER NOT NULL,
+    link_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, link_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_portal_user_links_link
+    ON portal_user_links (link_id);
+
+CREATE TABLE IF NOT EXISTS portal_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'portal',
+    link_id INTEGER,
+    link_title TEXT NOT NULL DEFAULT '',
+    link_url TEXT NOT NULL DEFAULT '',
+    ads_account_id TEXT NOT NULL DEFAULT '',
+    ads_token_id INTEGER,
+    ads_account_title TEXT NOT NULL DEFAULT '',
+    ad_id INTEGER,
+    title TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    promote_url TEXT NOT NULL DEFAULT '',
+    target_channels TEXT NOT NULL DEFAULT '',
+    photo_asset_id INTEGER,
+    photo_url TEXT NOT NULL DEFAULT '',
+    cpm_input TEXT NOT NULL DEFAULT '0',
+    budget_input TEXT NOT NULL DEFAULT '0',
+    cpm_ordered TEXT NOT NULL DEFAULT '0',
+    budget_ordered TEXT NOT NULL DEFAULT '0',
+    status TEXT NOT NULL DEFAULT 'creating',
+    upstream_status TEXT NOT NULL DEFAULT '',
+    spent_budget TEXT NOT NULL DEFAULT '0',
+    remaining_budget TEXT NOT NULL DEFAULT '0',
+    views INTEGER NOT NULL DEFAULT 0,
+    clicks INTEGER NOT NULL DEFAULT 0,
+    opens INTEGER NOT NULL DEFAULT 0,
+    decline_reason TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    shared_note TEXT NOT NULL DEFAULT '',
+    revoked_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_synced_at TEXT,
+    deleted_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_portal_orders_user
+    ON portal_orders (user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_portal_orders_account
+    ON portal_orders (ads_account_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_portal_orders_shared_ad
+    ON portal_orders (ads_account_id, ad_id)
+    WHERE source = 'admin_share' AND revoked_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS portal_transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    amount_ton TEXT NOT NULL,
+    balance_after_ton TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    order_id INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_portal_transactions_user
+    ON portal_transactions (user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS portal_assets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    media_type TEXT NOT NULL,
+    price_ton TEXT NOT NULL DEFAULT '0',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_portal_assets_user
+    ON portal_assets (user_id, created_at);
 """
 
 _UPSERT_ACCOUNT_SQL = """
@@ -256,6 +380,18 @@ class DuplicateAccountError(StoreError):
             else "该 Telegram 账号已被其他会话管理"
         )
         super().__init__(message)
+
+
+class InsufficientPortalBalance(StoreError):
+    """The user portal wallet does not have enough TON for this operation."""
+
+    def __init__(self, balance: object = "0", required: object = "0") -> None:
+        self.balance = to_money(balance)
+        self.required = to_money(required)
+        super().__init__(
+            f"余额不足：当前 {money_str(self.balance)} TON，"
+            f"需要 {money_str(self.required)} TON"
+        )
 
 
 def _now() -> str:
@@ -2058,6 +2194,800 @@ class ChannelStore:
             with self._conn:
                 self._conn.execute(
                     "DELETE FROM web_sessions WHERE expires_at <= ?",
+                    (int(now),),
+                )
+
+        await self._call(do)
+
+    # ---- portal users ----------------------------------------------------
+
+    @staticmethod
+    def _portal_user(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        return dict(row) if row is not None else None
+
+    async def upsert_portal_user(
+        self,
+        *,
+        tg_user_id: int,
+        username: str = "",
+        first_name: str = "",
+        last_name: str = "",
+        photo_url: str = "",
+    ) -> dict[str, Any]:
+        def do() -> dict[str, Any]:
+            assert self._conn is not None
+            now = _now()
+            with self._conn:
+                row = self._conn.execute(
+                    "SELECT id FROM portal_users WHERE tg_user_id = ?",
+                    (int(tg_user_id),),
+                ).fetchone()
+                if row is None:
+                    cursor = self._conn.execute(
+                        "INSERT INTO portal_users ("
+                        "tg_user_id, username, first_name, last_name, photo_url, "
+                        "balance_ton, created_at, updated_at, last_login_at"
+                        ") VALUES (?, ?, ?, ?, ?, '0', ?, ?, ?)",
+                        (
+                            int(tg_user_id),
+                            username.strip(),
+                            first_name.strip(),
+                            last_name.strip(),
+                            photo_url.strip(),
+                            now,
+                            now,
+                            now,
+                        ),
+                    )
+                    user_id = int(cursor.lastrowid or 0)
+                else:
+                    user_id = int(row["id"])
+                    self._conn.execute(
+                        "UPDATE portal_users SET username = ?, first_name = ?, "
+                        "last_name = ?, photo_url = ?, updated_at = ?, "
+                        "last_login_at = ? WHERE id = ?",
+                        (
+                            username.strip(),
+                            first_name.strip(),
+                            last_name.strip(),
+                            photo_url.strip(),
+                            now,
+                            now,
+                            user_id,
+                        ),
+                    )
+                updated = self._conn.execute(
+                    "SELECT * FROM portal_users WHERE id = ?", (user_id,)
+                ).fetchone()
+                assert updated is not None
+                return dict(updated)
+
+        return await self._call(do)
+
+    async def get_portal_user(self, user_id: int) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM portal_users WHERE id = ?", (int(user_id),)
+            ).fetchone()
+            return self._portal_user(row)
+
+        return await self._call(do)
+
+    async def get_portal_user_by_tg_id(
+        self, tg_user_id: int
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM portal_users WHERE tg_user_id = ?",
+                (int(tg_user_id),),
+            ).fetchone()
+            return self._portal_user(row)
+
+        return await self._call(do)
+
+    async def list_portal_users(self) -> list[dict[str, Any]]:
+        def do() -> list[dict[str, Any]]:
+            assert self._conn is not None
+            rows = self._conn.execute(
+                "SELECT u.*, "
+                "(SELECT COUNT(*) FROM portal_orders o WHERE o.user_id = u.id) "
+                "AS order_count FROM portal_users u "
+                "ORDER BY COALESCE(u.last_login_at, '') DESC, u.id DESC"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._call(do)
+
+    async def set_portal_user_blocked(
+        self, user_id: int, blocked: bool
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE portal_users SET is_blocked = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (1 if blocked else 0, _now(), int(user_id)),
+                )
+                row = self._conn.execute(
+                    "SELECT * FROM portal_users WHERE id = ?", (int(user_id),)
+                ).fetchone()
+                return self._portal_user(row)
+
+        return await self._call(do)
+
+    @staticmethod
+    def _adjust_portal_balance_tx(
+        conn: sqlite3.Connection,
+        *,
+        user_id: int,
+        amount: Decimal,
+        kind: str,
+        description: str,
+        order_id: int | None = None,
+    ) -> tuple[Decimal, dict[str, Any]]:
+        row = conn.execute(
+            "SELECT balance_ton FROM portal_users WHERE id = ?",
+            (int(user_id),),
+        ).fetchone()
+        if row is None:
+            raise StoreError("portal user not found")
+        balance = to_money(row["balance_ton"])
+        new_balance = to_money(balance + amount)
+        if new_balance < 0:
+            raise InsufficientPortalBalance(balance, -amount)
+        now = _now()
+        conn.execute(
+            "UPDATE portal_users SET balance_ton = ?, updated_at = ? WHERE id = ?",
+            (money_str(new_balance), now, int(user_id)),
+        )
+        cursor = conn.execute(
+            "INSERT INTO portal_transactions ("
+            "user_id, kind, amount_ton, balance_after_ton, description, "
+            "order_id, created_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                int(user_id),
+                kind,
+                money_str(amount),
+                money_str(new_balance),
+                description[:500],
+                order_id,
+                now,
+            ),
+        )
+        transaction = {
+            "id": int(cursor.lastrowid or 0),
+            "user_id": int(user_id),
+            "kind": kind,
+            "amount_ton": money_str(amount),
+            "balance_after_ton": money_str(new_balance),
+            "description": description[:500],
+            "order_id": order_id,
+            "created_at": now,
+        }
+        return new_balance, transaction
+
+    async def adjust_portal_balance(
+        self,
+        user_id: int,
+        amount: object,
+        *,
+        kind: str,
+        description: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Atomically change a user's TON balance and write the ledger row."""
+        parsed = to_money(amount)
+        if parsed == 0:
+            raise StoreError("amount must not be zero")
+
+        def do() -> tuple[dict[str, Any], dict[str, Any]]:
+            assert self._conn is not None
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                _, transaction = self._adjust_portal_balance_tx(
+                    self._conn,
+                    user_id=int(user_id),
+                    amount=parsed,
+                    kind=kind,
+                    description=description,
+                )
+                row = self._conn.execute(
+                    "SELECT * FROM portal_users WHERE id = ?", (int(user_id),)
+                ).fetchone()
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            if row is None:
+                raise StoreError("portal user not found")
+            return dict(row), transaction
+
+        return await self._call(do)
+
+    async def list_portal_transactions(
+        self, user_id: int, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        def do() -> list[dict[str, Any]]:
+            assert self._conn is not None
+            rows = self._conn.execute(
+                "SELECT * FROM portal_transactions WHERE user_id = ? "
+                "ORDER BY id DESC LIMIT ?",
+                (int(user_id), int(limit)),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._call(do)
+
+    # ---- portal promotion links -----------------------------------------
+
+    async def create_portal_link(
+        self,
+        *,
+        title: str,
+        url: str,
+        kind: str,
+        description: str = "",
+        target_channels: str = "",
+        is_active: bool = True,
+    ) -> dict[str, Any]:
+        def do() -> dict[str, Any]:
+            assert self._conn is not None
+            now = _now()
+            with self._conn:
+                cursor = self._conn.execute(
+                    "INSERT INTO portal_links ("
+                    "title, url, kind, description, target_channels, "
+                    "is_active, created_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        title,
+                        url,
+                        kind,
+                        description,
+                        target_channels,
+                        1 if is_active else 0,
+                        now,
+                        now,
+                    ),
+                )
+                row = self._conn.execute(
+                    "SELECT * FROM portal_links WHERE id = ?",
+                    (int(cursor.lastrowid or 0),),
+                ).fetchone()
+                assert row is not None
+                return dict(row)
+
+        return await self._call(do)
+
+    async def update_portal_link(
+        self, link_id: int, **fields: Any
+    ) -> dict[str, Any] | None:
+        allowed = {
+            "title",
+            "url",
+            "kind",
+            "description",
+            "target_channels",
+            "is_active",
+        }
+        updates = {key: value for key, value in fields.items() if key in allowed}
+        if not updates:
+            return await self.get_portal_link(link_id)
+
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            if "is_active" in updates:
+                updates["is_active"] = 1 if updates["is_active"] else 0
+            assignments = ", ".join(f"{key} = ?" for key in updates)
+            values = list(updates.values())
+            values.append(_now())
+            values.append(int(link_id))
+            with self._conn:
+                self._conn.execute(
+                    f"UPDATE portal_links SET {assignments}, updated_at = ? "
+                    "WHERE id = ?",
+                    tuple(values),
+                )
+                row = self._conn.execute(
+                    "SELECT * FROM portal_links WHERE id = ?", (int(link_id),)
+                ).fetchone()
+                return self._portal_user(row)
+
+        return await self._call(do)
+
+    async def get_portal_link(self, link_id: int) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM portal_links WHERE id = ?", (int(link_id),)
+            ).fetchone()
+            return self._portal_user(row)
+
+        return await self._call(do)
+
+    async def list_portal_links(
+        self, *, active_only: bool = False
+    ) -> list[dict[str, Any]]:
+        def do() -> list[dict[str, Any]]:
+            assert self._conn is not None
+            where = "WHERE l.is_active = 1" if active_only else ""
+            rows = self._conn.execute(
+                "SELECT l.*, "
+                "(SELECT COUNT(*) FROM portal_user_links ul "
+                " WHERE ul.link_id = l.id) AS user_count "
+                f"FROM portal_links l {where} ORDER BY l.id DESC"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._call(do)
+
+    async def delete_portal_link(self, link_id: int) -> bool:
+        def do() -> bool:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM portal_user_links WHERE link_id = ?",
+                    (int(link_id),),
+                )
+                cursor = self._conn.execute(
+                    "DELETE FROM portal_links WHERE id = ?", (int(link_id),)
+                )
+                return bool(cursor.rowcount)
+
+        return await self._call(do)
+
+    async def set_portal_user_links(
+        self, user_id: int, link_ids: list[int]
+    ) -> None:
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM portal_user_links WHERE user_id = ?",
+                    (int(user_id),),
+                )
+                now = _now()
+                for link_id in sorted(set(int(item) for item in link_ids)):
+                    exists = self._conn.execute(
+                        "SELECT 1 FROM portal_links WHERE id = ?", (link_id,)
+                    ).fetchone()
+                    if exists is None:
+                        continue
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO portal_user_links "
+                        "(user_id, link_id, created_at) VALUES (?, ?, ?)",
+                        (int(user_id), link_id, now),
+                    )
+
+        await self._call(do)
+
+    async def list_portal_user_links(
+        self, user_id: int, *, active_only: bool = True
+    ) -> list[dict[str, Any]]:
+        def do() -> list[dict[str, Any]]:
+            assert self._conn is not None
+            active = "AND l.is_active = 1" if active_only else ""
+            rows = self._conn.execute(
+                "SELECT l.* FROM portal_user_links ul "
+                "JOIN portal_links l ON l.id = ul.link_id "
+                f"WHERE ul.user_id = ? {active} ORDER BY l.id DESC",
+                (int(user_id),),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._call(do)
+
+    async def portal_user_can_use_link(
+        self, user_id: int, link_id: int
+    ) -> bool:
+        def do() -> bool:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT l.id FROM portal_user_links ul "
+                "JOIN portal_links l ON l.id = ul.link_id "
+                "WHERE ul.user_id = ? AND ul.link_id = ? AND l.is_active = 1",
+                (int(user_id), int(link_id)),
+            ).fetchone()
+            return row is not None
+
+        return await self._call(do)
+
+    # ---- portal assets ---------------------------------------------------
+
+    async def create_portal_asset(
+        self,
+        user_id: int,
+        data: bytes,
+        media_type: str,
+        *,
+        price_ton: object = "0",
+    ) -> dict[str, Any]:
+        def do() -> dict[str, Any]:
+            assert self._conn is not None
+            with self._conn:
+                cursor = self._conn.execute(
+                    "INSERT INTO portal_assets ("
+                    "user_id, data, media_type, price_ton, created_at"
+                    ") VALUES (?, ?, ?, ?, ?)",
+                    (
+                        int(user_id),
+                        data,
+                        media_type,
+                        money_str(price_ton),
+                        _now(),
+                    ),
+                )
+                row = self._conn.execute(
+                    "SELECT id, user_id, media_type, price_ton, created_at "
+                    "FROM portal_assets WHERE id = ?",
+                    (int(cursor.lastrowid or 0),),
+                ).fetchone()
+                assert row is not None
+                return dict(row)
+
+        return await self._call(do)
+
+    async def get_portal_asset(
+        self, asset_id: int, *, user_id: int | None = None
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            if user_id is None:
+                row = self._conn.execute(
+                    "SELECT * FROM portal_assets WHERE id = ?", (int(asset_id),)
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM portal_assets WHERE id = ? AND user_id = ?",
+                    (int(asset_id), int(user_id)),
+                ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
+
+    # ---- portal orders ---------------------------------------------------
+
+    async def create_portal_order(
+        self,
+        *,
+        user_id: int,
+        source: str,
+        link_id: int | None,
+        link_title: str,
+        link_url: str,
+        ads_account_id: str,
+        ads_token_id: int | None,
+        ads_account_title: str,
+        the_title: str,
+        text: str,
+        promote_url: str,
+        target_channels: str,
+        photo_asset_id: int | None,
+        photo_url: str,
+        cpm_input: object,
+        budget_input: object,
+        cpm_ordered: object,
+        budget_ordered: object,
+        status: str,
+        upstream_status: str = "",
+        shared_note: str = "",
+        debit_amount: object = "0",
+        debit_description: str = "",
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Create an order; when ``debit_amount`` > 0 debit the wallet atomically."""
+        debit = to_money(debit_amount)
+
+        def do() -> tuple[dict[str, Any], dict[str, Any] | None]:
+            assert self._conn is not None
+            now = _now()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    "INSERT INTO portal_orders ("
+                    "user_id, source, link_id, link_title, link_url, "
+                    "ads_account_id, ads_token_id, ads_account_title, "
+                    "title, text, promote_url, target_channels, "
+                    "photo_asset_id, photo_url, cpm_input, budget_input, "
+                    "cpm_ordered, budget_ordered, status, upstream_status, "
+                    "shared_note, created_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                    "?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        int(user_id),
+                        source,
+                        link_id,
+                        link_title,
+                        link_url,
+                        ads_account_id,
+                        ads_token_id,
+                        ads_account_title,
+                        the_title,
+                        text,
+                        promote_url,
+                        target_channels,
+                        photo_asset_id,
+                        photo_url,
+                        money_str(cpm_input),
+                        money_str(budget_input),
+                        money_str(cpm_ordered),
+                        money_str(budget_ordered),
+                        status,
+                        upstream_status,
+                        shared_note,
+                        now,
+                        now,
+                    ),
+                )
+                order_id = int(cursor.lastrowid or 0)
+                transaction: dict[str, Any] | None = None
+                if debit > 0:
+                    _, transaction = self._adjust_portal_balance_tx(
+                        self._conn,
+                        user_id=int(user_id),
+                        amount=-debit,
+                        kind="order",
+                        description=debit_description or f"投流订单 #{order_id}",
+                        order_id=order_id,
+                    )
+                row = self._conn.execute(
+                    "SELECT * FROM portal_orders WHERE id = ?", (order_id,)
+                ).fetchone()
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            assert row is not None
+            return dict(row), transaction
+
+        return await self._call(do)
+
+    async def update_portal_order(
+        self, order_id: int, **fields: Any
+    ) -> dict[str, Any] | None:
+        allowed = {
+            "ads_account_id",
+            "ads_token_id",
+            "ads_account_title",
+            "ad_id",
+            "status",
+            "upstream_status",
+            "spent_budget",
+            "remaining_budget",
+            "views",
+            "clicks",
+            "opens",
+            "decline_reason",
+            "error",
+            "photo_url",
+            "cpm_input",
+            "cpm_ordered",
+            "budget_input",
+            "budget_ordered",
+            "last_synced_at",
+            "deleted_at",
+            "revoked_at",
+            "title",
+            "text",
+        }
+        updates = {key: value for key, value in fields.items() if key in allowed}
+        if not updates:
+            return await self.get_portal_order(order_id)
+
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            assignments = ", ".join(f"{key} = ?" for key in updates)
+            values = list(updates.values())
+            values.append(_now())
+            values.append(int(order_id))
+            with self._conn:
+                self._conn.execute(
+                    f"UPDATE portal_orders SET {assignments}, updated_at = ? "
+                    "WHERE id = ?",
+                    tuple(values),
+                )
+                row = self._conn.execute(
+                    "SELECT * FROM portal_orders WHERE id = ?", (int(order_id),)
+                ).fetchone()
+                return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def get_portal_order(self, order_id: int) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT o.*, u.tg_user_id AS owner_tg_user_id, "
+                "u.username AS owner_username, "
+                "u.first_name AS owner_first_name, "
+                "u.last_name AS owner_last_name "
+                "FROM portal_orders o JOIN portal_users u ON u.id = o.user_id "
+                "WHERE o.id = ?",
+                (int(order_id),),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def list_portal_orders(
+        self,
+        *,
+        user_id: int | None = None,
+        limit: int = 100,
+        include_revoked: bool = False,
+    ) -> list[dict[str, Any]]:
+        def do() -> list[dict[str, Any]]:
+            assert self._conn is not None
+            clauses: list[str] = []
+            params: list[Any] = []
+            if user_id is not None:
+                clauses.append("o.user_id = ?")
+                params.append(int(user_id))
+            if not include_revoked:
+                clauses.append("o.revoked_at IS NULL")
+            where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            params.append(int(limit))
+            rows = self._conn.execute(
+                "SELECT o.*, u.tg_user_id AS owner_tg_user_id, "
+                "u.username AS owner_username, "
+                "u.first_name AS owner_first_name, "
+                "u.last_name AS owner_last_name "
+                "FROM portal_orders o JOIN portal_users u ON u.id = o.user_id "
+                f"{where} ORDER BY o.id DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._call(do)
+
+    async def portal_account_loads(self) -> dict[str, int]:
+        def do() -> dict[str, int]:
+            assert self._conn is not None
+            rows = self._conn.execute(
+                "SELECT ads_account_id, COUNT(*) AS load FROM portal_orders "
+                "WHERE ads_account_id <> '' AND revoked_at IS NULL AND "
+                "status NOT IN ('deleted', 'failed', 'completed', 'stopped') "
+                "GROUP BY ads_account_id"
+            ).fetchall()
+            return {
+                str(row["ads_account_id"]): int(row["load"] or 0)
+                for row in rows
+            }
+
+        return await self._call(do)
+
+    async def find_shared_portal_order(
+        self, account_id: str, ad_id: int
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT o.*, u.tg_user_id AS owner_tg_user_id, "
+                "u.username AS owner_username "
+                "FROM portal_orders o JOIN portal_users u ON u.id = o.user_id "
+                "WHERE o.ads_account_id = ? AND o.ad_id = ? AND "
+                "o.source = 'admin_share' AND o.revoked_at IS NULL",
+                (account_id, int(ad_id)),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def portal_user_order_stats(self, user_id: int) -> dict[str, Any]:
+        def do() -> dict[str, Any]:
+            assert self._conn is not None
+            rows = self._conn.execute(
+                "SELECT status, budget_input, spent_budget, views, clicks, "
+                "opens FROM portal_orders WHERE user_id = ? AND revoked_at IS NULL",
+                (int(user_id),),
+            ).fetchall()
+            total_budget = Decimal("0")
+            total_spent = Decimal("0")
+            views = clicks = opens = 0
+            active = 0
+            for row in rows:
+                total_budget += to_money(row["budget_input"])
+                total_spent += to_money(row["spent_budget"])
+                views += int(row["views"] or 0)
+                clicks += int(row["clicks"] or 0)
+                opens += int(row["opens"] or 0)
+                if row["status"] in {"active", "paused", "in_review", "on_hold"}:
+                    active += 1
+            return {
+                "order_count": len(rows),
+                "active_count": active,
+                "budget_total_ton": money_str(total_budget),
+                "spent_total_ton": money_str(total_spent),
+                "views": views,
+                "clicks": clicks,
+                "opens": opens,
+            }
+
+        return await self._call(do)
+
+    async def portal_admin_stats(self) -> dict[str, Any]:
+        def do() -> dict[str, Any]:
+            assert self._conn is not None
+            user_row = self._conn.execute(
+                "SELECT COUNT(*) AS total, "
+                "COALESCE(SUM(CAST(balance_ton AS REAL)), 0) AS balance "
+                "FROM portal_users"
+            ).fetchone()
+            order_row = self._conn.execute(
+                "SELECT COUNT(*) AS total, "
+                "COALESCE(SUM(CAST(budget_input AS REAL)), 0) AS budget, "
+                "COALESCE(SUM(CAST(spent_budget AS REAL)), 0) AS spent "
+                "FROM portal_orders WHERE revoked_at IS NULL"
+            ).fetchone()
+            active_row = self._conn.execute(
+                "SELECT COUNT(*) AS total FROM portal_orders WHERE "
+                "revoked_at IS NULL AND status IN "
+                "('active', 'paused', 'in_review', 'on_hold', 'creating')"
+            ).fetchone()
+            assert user_row is not None
+            assert order_row is not None
+            assert active_row is not None
+            return {
+                "user_count": int(user_row["total"] or 0),
+                "balance_total_ton": money_str(user_row["balance"]),
+                "order_count": int(order_row["total"] or 0),
+                "order_budget_total_ton": money_str(order_row["budget"]),
+                "order_spent_total_ton": money_str(order_row["spent"]),
+                "active_order_count": int(active_row["total"] or 0),
+            }
+
+        return await self._call(do)
+
+    # ---- portal sessions -------------------------------------------------
+
+    async def create_portal_session(
+        self, token_hash: str, user_id: int, expires_at: int
+    ) -> None:
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO portal_sessions "
+                    "(token_hash, user_id, created_at, expires_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (token_hash, int(user_id), _now(), int(expires_at)),
+                )
+
+        await self._call(do)
+
+    async def get_portal_session(
+        self, token_hash: str, now: int
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT token_hash, user_id, created_at, expires_at "
+                "FROM portal_sessions WHERE token_hash = ? AND expires_at > ?",
+                (token_hash, int(now)),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def delete_portal_session(self, token_hash: str) -> None:
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM portal_sessions WHERE token_hash = ?",
+                    (token_hash,),
+                )
+
+        await self._call(do)
+
+    async def delete_expired_portal_sessions(self, now: int) -> None:
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM portal_sessions WHERE expires_at <= ?",
                     (int(now),),
                 )
 

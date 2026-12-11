@@ -50,7 +50,7 @@
           payload?.error?.message || `登录失败（HTTP ${response.status}）`
         );
       }
-      window.location.replace("/");
+      window.location.replace("/admin");
     } catch (error) {
       if (result) {
         result.textContent = error.message;

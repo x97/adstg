@@ -1,0 +1,478 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import time
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from app.channel_tool.ads_service import AdsAccount
+from app.channel_tool.store import ChannelStore
+from app.channel_tool.telegram_login import (
+    LOGIN_TOKEN_SETTING,
+    LOGIN_USERNAME_SETTING,
+)
+from app.channel_tool.web import create_app
+from app.config import Settings
+
+BOT_TOKEN = "123456789:AAH-test-token-abcdefghijklmnopqrstuv"
+BOT_USERNAME = "adstg_login_bot"
+_PNG = base64.b64encode(
+    b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+).decode("ascii")
+
+
+def _settings(tmp_path: Any) -> Settings:
+    return Settings(
+        _env_file=None,
+        channel_tool_password="test-password",
+        channel_tool_session_dir=str(tmp_path / "sessions"),
+        channel_tool_db_path=str(tmp_path / "channel_tool.db"),
+        channel_tool_public_url="https://testserver",
+        channel_tool_auto_connect=False,
+        admin_enable_scheduler=False,
+        portal_sync_interval_seconds=0,
+    )
+
+
+def _signed_query(
+    *, token: str = BOT_TOKEN, tg_id: int = 42, **overrides: str
+) -> dict[str, str]:
+    data = {
+        "id": str(tg_id),
+        "first_name": "Ada",
+        "last_name": "Lovelace",
+        "username": f"user{tg_id}",
+        "auth_date": str(int(time.time())),
+    }
+    data.update(overrides)
+    check_string = "\n".join(f"{key}={data[key]}" for key in sorted(data))
+    secret = hashlib.sha256(token.encode("utf-8")).digest()
+    data["hash"] = hmac.new(
+        secret, check_string.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    return data
+
+
+class _Manager:
+    def __init__(self, store: ChannelStore) -> None:
+        self.store = store
+
+    async def initialize(self) -> None:
+        await self.store.init()
+
+    async def start(self) -> None:
+        return None
+
+    async def shutdown(self) -> None:
+        await self.store.close()
+
+
+class _FakeAds:
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+        self.ads: dict[tuple[str, int], dict[str, Any]] = {}
+        self._next_id = 1
+        self._accounts = [
+            AdsAccount(
+                account_id="acc-a",
+                title="主账号 A",
+                currency="Gram",
+                spent_budget=0,
+                remaining_budget=500,
+                ads_budget=500,
+                token_row_id=1,
+                token_label="A",
+                is_primary=True,
+                token="token-a",
+            ),
+            AdsAccount(
+                account_id="acc-b",
+                title="备用账号 B",
+                currency="Gram",
+                spent_budget=0,
+                remaining_budget=300,
+                ads_budget=300,
+                token_row_id=2,
+                token_label="B",
+                is_primary=False,
+                token="token-b",
+            ),
+        ]
+
+    async def list_accounts(self, *, force: bool = False) -> tuple[Any, Any]:
+        return self._accounts, []
+
+    async def create_ad(
+        self, account_id: str, **kwargs: Any
+    ) -> dict[str, Any]:
+        self.calls.append(("create_ad", account_id, kwargs))
+        ad_id = self._next_id
+        self._next_id += 1
+        account = next(
+            item for item in self._accounts if item.account_id == account_id
+        )
+        ad = {
+            "ad_id": ad_id,
+            "account_id": account_id,
+            "account_title": account.title,
+            "token_id": account.token_row_id,
+            "currency": "Gram",
+            "title": kwargs["title"],
+            "text": kwargs["text"],
+            "status": "active",
+            "is_paused": False,
+            "promote_url": kwargs["promote_url"],
+            "cpm": kwargs["cpm"],
+            "spent_budget": 0,
+            "remaining_budget": kwargs["initial_budget"],
+            "views": 0,
+            "clicks": 0,
+            "opens": 0,
+            "photo": None,
+            "decline_reason": None,
+        }
+        self.ads[(account_id, ad_id)] = ad
+        return dict(ad)
+
+    async def get_ad(self, account_id: str, ad_id: int) -> dict[str, Any] | None:
+        ad = self.ads.get((account_id, ad_id))
+        return dict(ad) if ad else None
+
+    async def ad_action(
+        self, account_id: str, ad_id: int, action: str
+    ) -> dict[str, Any]:
+        self.calls.append(("ad_action", account_id, ad_id, action))
+        ad = self.ads[(account_id, ad_id)]
+        if action == "pause":
+            ad["is_paused"] = True
+        elif action == "resume":
+            ad["is_paused"] = False
+        elif action == "submit_review":
+            ad["status"] = "in_review"
+        return dict(ad)
+
+    async def delete_ad(self, account_id: str, ad_id: int) -> dict[str, Any]:
+        self.calls.append(("delete_ad", account_id, ad_id))
+        ad = self.ads[(account_id, ad_id)]
+        returned = ad["remaining_budget"]
+        ad["status"] = "deleted"
+        ad["remaining_budget"] = 0
+        return {
+            "ad_id": ad_id,
+            "account_id": account_id,
+            "deleted": True,
+            "returned_budget": returned,
+            "currency": "Gram",
+        }
+
+    async def edit_ad(
+        self, account_id: str, ad_id: int, **kwargs: Any
+    ) -> dict[str, Any]:
+        self.calls.append(("edit_ad", account_id, ad_id, kwargs))
+        ad = self.ads[(account_id, ad_id)]
+        if kwargs.get("title") is not None:
+            ad["title"] = kwargs["title"]
+        if kwargs.get("text") is not None:
+            ad["text"] = kwargs["text"]
+        if kwargs.get("cpm") is not None:
+            ad["cpm"] = kwargs["cpm"]
+        return dict(ad)
+
+    async def fetch_ad_photo(self, url: str) -> tuple[bytes, str]:
+        return b"\xff\xd8\xff\xe0photo", "image/jpeg"
+
+
+class _FakeAI:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def config(self) -> dict[str, Any]:
+        return {
+            "default_provider": "zhipu",
+            "providers": {"zhipu": {"configured": True}},
+        }
+
+    async def generate(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(kwargs)
+        return {
+            "provider": "zhipu",
+            "provider_label": "智谱 CogView-4",
+            "data_url": f"data:image/png;base64,{_PNG}",
+            "target": "ad_photo",
+        }
+
+
+def _app(
+    settings: Settings,
+    store: ChannelStore,
+    ads: _FakeAds,
+    ai: _FakeAI,
+) -> Any:
+    return create_app(
+        settings,
+        manager=_Manager(store),
+        access_password="test-password",
+        enable_automation=False,
+        ads_service=ads,
+        ai_service=ai,
+    )
+
+
+def _login_as(client: TestClient, tg_id: int) -> dict[str, Any]:
+    response = client.get(
+        "/portal/api/auth/telegram/callback",
+        params=_signed_query(tg_id=tg_id),
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/portal"
+    dashboard = client.get("/portal/api/dashboard")
+    assert dashboard.status_code == 200
+    return dashboard.json()["data"]
+
+
+def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
+    settings = _settings(tmp_path)
+    store = ChannelStore(settings.channel_tool_db_path)
+    ads = _FakeAds()
+    ai = _FakeAI()
+    # Configure the Telegram OAuth bot directly in the store; the signature
+    # checks in verify() do not call the Bot API.
+    async def setup() -> None:
+        await store.init()
+        await store.set_web_secret(LOGIN_TOKEN_SETTING, BOT_TOKEN)
+        await store.set_web_setting(LOGIN_USERNAME_SETTING, BOT_USERNAME)
+
+    asyncio.run(setup())
+    app = _app(settings, store, ads, ai)
+    try:
+        with TestClient(app, base_url="https://testserver") as client:
+            page = client.get("/portal", follow_redirects=False)
+            assert page.status_code == 303
+            assert page.headers["location"] == "/portal/login"
+            login_page = client.get("/portal/login")
+            assert login_page.status_code == 200
+            assert "使用 Telegram 登录" in login_page.text
+            assert client.get("/portal/api/dashboard").status_code == 401
+            assert client.get("/landing.css").status_code == 200
+            assert client.get("/portal.css").status_code == 200
+
+            dashboard = _login_as(client, 42)
+            assert client.get("/portal").status_code == 200
+            user = dashboard["user"]
+            assert user["tg_user_id"] == 42
+            assert user["balance_ton"] == "0"
+            assert dashboard["config"]["ai_price_ton"] == "0.08"
+            assert (
+                client.get("/api/admin/portal/overview").status_code == 401
+            )
+
+            # Admin authentication uses the separate admin cookie.
+            assert client.post(
+                "/api/auth/login", json={"password": "test-password"}
+            ).status_code == 200
+
+            link = client.post(
+                "/api/admin/portal/links",
+                json={
+                    "title": "官方频道",
+                    "url": "https://t.me/official_channel",
+                    "kind": "channel",
+                    "description": "主推频道",
+                    "target_channels": "@target_one\n@target_two",
+                    "is_active": True,
+                },
+            )
+            assert link.status_code == 200
+            link_data = link.json()["data"]
+            assert link_data["target_channels"] == ["@target_one", "@target_two"]
+
+            # Partial updates must not overwrite unrelated fields.
+            disabled = client.patch(
+                f"/api/admin/portal/links/{link_data['id']}",
+                json={"is_active": False},
+            )
+            assert disabled.status_code == 200
+            assert disabled.json()["data"]["kind"] == "channel"
+            assert disabled.json()["data"]["is_active"] is False
+            enabled = client.patch(
+                f"/api/admin/portal/links/{link_data['id']}",
+                json={"is_active": True},
+            )
+            assert enabled.status_code == 200
+
+            assigned = client.put(
+                f"/api/admin/portal/users/{user['id']}/links",
+                json={"link_ids": [link_data["id"]]},
+            )
+            assert assigned.status_code == 200
+
+            recharge = client.post(
+                f"/api/admin/portal/users/{user['id']}/balance",
+                json={"amount": "100", "note": "客户充值"},
+            )
+            assert recharge.status_code == 200
+            assert recharge.json()["data"]["user"]["balance_ton"] == "100"
+
+            # User only sees assigned links.
+            links = client.get("/portal/api/links").json()["data"]["links"]
+            assert [item["id"] for item in links] == [link_data["id"]]
+
+            # AI generation succeeds, charges 0.08 TON, and returns an asset.
+            generated = client.post(
+                "/portal/api/ai/generate",
+                json={"style": "tech", "extra": "城市夜景"},
+            )
+            assert generated.status_code == 200
+            generated_data = generated.json()["data"]
+            assert generated_data["price_ton"] == "0.08"
+            assert generated_data["balance_ton"] == "99.92"
+            assert generated_data["asset_id"] > 0
+
+            # Create an order: the portal charges the entered 10 TON but sends
+            # 8 TON and CPM 1.6 downstream (0.8 factor).
+            created = client.post(
+                "/portal/api/orders",
+                data={
+                    "link_id": str(link_data["id"]),
+                    "title": "测试投流",
+                    "text": "这是一条测试广告文案",
+                    "cpm": "2",
+                    "budget": "10",
+                    "show_userpic": "true",
+                },
+            )
+            assert created.status_code == 200
+            order = created.json()["data"]["order"]
+            assert order["budget_input"] == "10"
+            assert order["cpm_input"] == "2"
+            assert order["status"] == "active"
+            # Upstream reserved 8 Gram; the portal shows the user's 10 TON.
+            assert order["remaining_budget"] == "10"
+            assert created.json()["data"]["balance_ton"] == "89.92"
+            create_call = next(
+                call for call in ads.calls if call[0] == "create_ad"
+            )
+            assert create_call[1] == "acc-a"
+            assert create_call[2]["initial_budget"] == 8.0
+            assert create_call[2]["cpm"] == 1.6
+
+            # The account is recorded for admins, but not exposed to the user.
+            assert "ads_account_id" not in order
+            admin_orders = client.get(
+                "/api/admin/portal/orders", params={"user_id": user["id"]}
+            ).json()["data"]["orders"]
+            assert admin_orders[0]["ads_account_id"] == "acc-a"
+            assert admin_orders[0]["ads_account_title"] == "主账号 A"
+            assert admin_orders[0]["source"] == "portal"
+            assert admin_orders[0]["remaining_budget"] == "8"
+
+            # Pause and resume while the ad is active.
+            paused = client.post(
+                f"/portal/api/orders/{order['id']}/pause"
+            )
+            assert paused.status_code == 200
+            assert paused.json()["data"]["order"]["status"] == "paused"
+            resumed = client.post(
+                f"/portal/api/orders/{order['id']}/resume"
+            )
+            assert resumed.status_code == 200
+            assert resumed.json()["data"]["order"]["status"] == "active"
+
+            # A second order goes to the least-loaded account (A already has
+            # one active order, B has none).
+            second = client.post(
+                "/portal/api/orders",
+                data={
+                    "link_id": str(link_data["id"]),
+                    "title": "第二笔投流",
+                    "text": "第二条测试广告文案",
+                    "cpm": "1",
+                    "budget": "5",
+                    "show_userpic": "true",
+                },
+            )
+            assert second.status_code == 200
+            second_order = second.json()["data"]["order"]
+            create_calls = [
+                call for call in ads.calls if call[0] == "create_ad"
+            ]
+            assert create_calls[1][1] == "acc-b"
+
+            # Deleting the second order refunds the 5 TON the user paid.
+            deleted2 = client.post(
+                f"/portal/api/orders/{second_order['id']}/delete"
+            )
+            assert deleted2.status_code == 200
+            assert deleted2.json()["data"]["refund_ton"] == "5"
+            assert deleted2.json()["data"]["balance_ton"] == "89.92"
+
+            # Create user 2 directly so the admin can share the still-active
+            # first ad with them.
+            async def make_user2() -> dict[str, Any]:
+                return await store.upsert_portal_user(
+                    tg_user_id=99, username="user99", first_name="Bob"
+                )
+
+            user2_row = asyncio.run(make_user2())
+
+            share = client.post(
+                "/api/admin/portal/orders/share",
+                json={
+                    "account_id": "acc-a",
+                    "ad_id": 1,
+                    "user_id": user2_row["id"],
+                    "note": "客户自行管理",
+                },
+            )
+            assert share.status_code == 200
+            shared = share.json()["data"]
+            assert shared["user_id"] == user2_row["id"]
+            assert shared["source"] == "admin_share"
+
+            # Logout user 1 and sign in user 2.
+            client.post("/portal/api/auth/logout")
+            dashboard2 = _login_as(client, 99)
+            user2 = dashboard2["user"]
+            assert user2["id"] == user2_row["id"]
+            assert client.get(
+                f"/portal/api/orders/{order['id']}"
+            ).status_code == 404
+
+            shared_orders = client.get("/portal/api/orders").json()["data"][
+                "orders"
+            ]
+            assert [item["id"] for item in shared_orders] == [shared["id"]]
+            assert shared_orders[0]["shared"] is True
+
+            # The shared order behaves like the user's own: pause it.
+            shared_pause = client.post(
+                f"/portal/api/orders/{shared['id']}/pause"
+            )
+            assert shared_pause.status_code == 200
+            assert shared_pause.json()["data"]["order"]["status"] == "paused"
+
+            # Admin revokes the share; the user no longer sees it.
+            revoke = client.post(
+                f"/api/admin/portal/orders/{shared['id']}/revoke"
+            )
+            assert revoke.status_code == 200
+            assert client.get("/portal/api/orders").json()["data"][
+                "orders"
+            ] == []
+
+            # Back as user 1: deleting the first order refunds 10 TON.
+            client.post("/portal/api/auth/logout")
+            _login_as(client, 42)
+            deleted = client.post(
+                f"/portal/api/orders/{order['id']}/delete"
+            )
+            assert deleted.status_code == 200
+            assert deleted.json()["data"]["refund_ton"] == "10"
+            assert deleted.json()["data"]["balance_ton"] == "99.92"
+    finally:
+        asyncio.run(store.close())

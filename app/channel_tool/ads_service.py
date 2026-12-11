@@ -990,6 +990,18 @@ class AdsService:
             )
         return self._ad(raw, account)
 
+    async def get_ad(self, account_id: str, ad_id: int) -> dict[str, Any] | None:
+        """Fetch one ad from Telegram Ads, used by the user portal sync."""
+        if ad_id <= 0:
+            return None
+        account = await self._resolve_account(account_id)
+        raw = await self._api.get_ad_by_id(
+            account.token, account.account_id, ad_id
+        )
+        if raw is None:
+            return None
+        return self._ad(raw, account)
+
     async def delete_ad(self, account_id: str, ad_id: int) -> dict[str, Any]:
         """Delete an inactive ad and return its unused budget to the account.
 

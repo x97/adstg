@@ -215,7 +215,12 @@ class TelegramLoginService:
                 return f"{parsed.scheme}://{parsed.netloc}"
         return str(request.base_url).rstrip("/")
 
-    async def start_url(self, request: Request) -> str:
+    async def start_url(
+        self,
+        request: Request,
+        *,
+        callback_path: str = "/api/auth/telegram/callback",
+    ) -> str:
         bot = await self._bot()
         if bot is None:
             raise ToolError(
@@ -224,7 +229,7 @@ class TelegramLoginService:
                 status=409,
             )
         origin = self.origin(request)
-        callback = f"{origin}/api/auth/telegram/callback"
+        callback = f"{origin}{callback_path}"
         params = {
             "bot_id": str(bot.get("bot_id") or ""),
             "origin": origin,
@@ -233,7 +238,9 @@ class TelegramLoginService:
         }
         return "https://oauth.telegram.org/auth?" + urlencode(params)
 
-    async def verify(self, query: dict[str, str]) -> dict[str, Any]:
+    async def verify(
+        self, query: dict[str, str], *, require_allowed: bool = True
+    ) -> dict[str, Any]:
         bot = await self._bot()
         if bot is None:
             raise ToolError(
@@ -286,13 +293,14 @@ class TelegramLoginService:
                 "Telegram 登录用户信息不完整",
                 status=400,
             )
-        allowed_ids = await self._allowed_ids()
-        if not allowed_ids or tg_user_id not in allowed_ids:
-            raise ToolError(
-                "TELEGRAM_LOGIN_FORBIDDEN",
-                "该 Telegram 用户未被允许登录",
-                status=403,
-            )
+        if require_allowed:
+            allowed_ids = await self._allowed_ids()
+            if not allowed_ids or tg_user_id not in allowed_ids:
+                raise ToolError(
+                    "TELEGRAM_LOGIN_FORBIDDEN",
+                    "该 Telegram 用户未被允许登录",
+                    status=403,
+                )
         return {
             "id": tg_user_id,
             "first_name": str(data.get("first_name") or ""),

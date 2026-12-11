@@ -17,6 +17,7 @@
     <symbol id="icon-traffic" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></symbol>
     <symbol id="icon-ads" viewBox="0 0 24 24"><path d="m3 17 6-6 4 4 8-8"/><path d="M14 7h7v7"/></symbol>
     <symbol id="icon-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+    <symbol id="icon-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.6"/><path d="M15.5 20a5.5 5.5 0 0 1 5.5-5.2"/></symbol>
     <symbol id="icon-sparkles" viewBox="0 0 24 24"><path d="m12 3 1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8z"/><path d="M19 14v4M17 16h4"/></symbol>
     <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></symbol>
     <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
@@ -75,6 +76,9 @@
           </button>
           <button type="button" class="side-link" data-view="ads">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-ads"></use></svg> 投流
+          </button>
+          <button type="button" class="side-link" data-view="users">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-users"></use></svg> 用户管理
           </button>
           <button type="button" class="side-link" data-view="accounts">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-user"></use></svg> 账号
@@ -399,7 +403,7 @@
               <div id="telegram-login-token-state" class="muted small-text"></div>
               <div id="telegram-login-note" class="muted small-text"></div>
               <div class="row between wrap">
-                <span class="muted small-text">启用后默认登录页只显示 Telegram 授权；/passwd_login 仍可密码登录。</span>
+                <span class="muted small-text">启用后默认登录页只显示 Telegram 授权；/admin/passwd_login 仍可密码登录。</span>
                 <div class="row wrap">
                   <button type="button" id="telegram-login-clear" class="ghost danger-text">清除 Token</button>
                   <button type="submit" id="telegram-login-save" class="primary">保存</button>
@@ -934,6 +938,83 @@
                 <div id="ads-account-summary" class="ads-account-grid"></div>
               </div>
             </div>
+          </div>
+        </section>
+
+        <section id="view-users" class="view" hidden>
+          <div class="card">
+            <div class="row between wrap">
+              <div>
+                <h2>用户管理</h2>
+                <p class="muted">查看 Telegram 登录用户、调整 TON 余额、分配可投流链接，并将管理员投流共享给用户。</p>
+              </div>
+              <button type="button" id="portal-admin-refresh" class="ghost">刷新</button>
+            </div>
+            <div id="portal-admin-stats" class="metric-grid"></div>
+          </div>
+
+          <div class="card">
+            <div class="row between wrap">
+              <div>
+                <h3>推广链接</h3>
+                <p class="muted small-text">用户下单时只能选择这里配置并分配给自己的链接。目标频道会用于 Telegram Ads 投放。</p>
+              </div>
+            </div>
+            <form id="portal-link-form" class="stack">
+              <div class="grid two">
+                <label>链接名称
+                  <input id="portal-link-title" type="text" maxlength="120"
+                         placeholder="例如：品牌官方频道" required>
+                </label>
+                <label>链接类型
+                  <select id="portal-link-kind">
+                    <option value="channel">Telegram 频道</option>
+                    <option value="bot">Telegram 机器人</option>
+                    <option value="website">网站链接</option>
+                  </select>
+                </label>
+              </div>
+              <label>推广链接
+                <input id="portal-link-url" type="text" maxlength="512"
+                       placeholder="https://t.me/your_channel 或 https://t.me/your_bot" required>
+              </label>
+              <label>目标频道（每行一个，必须为公开 t.me 链接或 @username）
+                <textarea id="portal-link-targets" rows="3"
+                          placeholder="https://t.me/channel_one&#10;@channel_two" required></textarea>
+              </label>
+              <label>说明（可选）
+                <input id="portal-link-description" type="text" maxlength="500"
+                       placeholder="用户在选择链接时看到的补充说明">
+              </label>
+              <div class="row end">
+                <button type="submit" id="portal-link-submit" class="primary">添加推广链接</button>
+              </div>
+            </form>
+            <div id="portal-link-result" class="result" hidden></div>
+            <div id="portal-link-list" class="stack"></div>
+          </div>
+
+          <div class="card">
+            <div class="row between wrap">
+              <div>
+                <h3>用户列表</h3>
+                <p class="muted small-text">用户通过 Telegram 授权登录后自动出现在这里。</p>
+              </div>
+            </div>
+            <div id="portal-user-list" class="stack"></div>
+          </div>
+
+          <div class="card">
+            <div class="row between wrap">
+              <div>
+                <h3>最近用户投流</h3>
+                <p class="muted small-text">所有用户订单及共享投流，可用于核对投放账号与状态。</p>
+              </div>
+              <div class="row end">
+                <button type="button" id="portal-orders-sync" class="ghost">同步全部状态</button>
+              </div>
+            </div>
+            <div id="portal-admin-orders" class="table-wrap responsive-table"></div>
           </div>
         </section>
 
@@ -1693,6 +1774,79 @@
             </div>
           </form>
           <div id="bot-transfer-result" class="result" hidden></div>
+        </dialog>
+
+        <dialog id="portal-balance-dialog" class="tg-dialog">
+          <div class="tg-dialog-head">
+            <h3>调整用户余额</h3>
+            <button type="button" id="portal-balance-close" class="ghost">关闭</button>
+          </div>
+          <form id="portal-balance-form" class="stack">
+            <p id="portal-balance-user" class="muted"></p>
+            <label>调整金额（TON，正数充值 / 负数扣减）
+              <input id="portal-balance-amount" type="number" step="0.000000001"
+                     inputmode="decimal" placeholder="例如 100 或 -10" required>
+            </label>
+            <label>备注
+              <input id="portal-balance-note" type="text" maxlength="500"
+                     placeholder="例如：客户线下充值 / 人工调整">
+            </label>
+            <div class="row end">
+              <button type="button" id="portal-balance-cancel" class="ghost">取消</button>
+              <button type="submit" id="portal-balance-submit" class="primary">确认调整</button>
+            </div>
+          </form>
+          <div id="portal-balance-result" class="result" hidden></div>
+        </dialog>
+
+        <dialog id="portal-links-dialog" class="tg-dialog">
+          <div class="tg-dialog-head">
+            <h3>分配推广链接</h3>
+            <button type="button" id="portal-links-close" class="ghost">关闭</button>
+          </div>
+          <form id="portal-links-form" class="stack">
+            <p id="portal-links-user" class="muted"></p>
+            <div id="portal-links-options" class="stack"></div>
+            <p class="muted small-text">未勾选的链接不会出现在该用户的创建投流页面。</p>
+            <div class="row end">
+              <button type="button" id="portal-links-cancel" class="ghost">取消</button>
+              <button type="submit" class="primary">保存权限</button>
+            </div>
+          </form>
+          <div id="portal-links-result" class="result" hidden></div>
+        </dialog>
+
+        <dialog id="portal-orders-dialog" class="tg-dialog tg-dialog-wide">
+          <div class="tg-dialog-head">
+            <h3 id="portal-orders-title">用户投流</h3>
+            <button type="button" id="portal-orders-close" class="ghost">关闭</button>
+          </div>
+          <div id="portal-orders-body" class="stack"></div>
+        </dialog>
+
+        <dialog id="portal-share-dialog" class="tg-dialog">
+          <div class="tg-dialog-head">
+            <h3>共享投流给用户</h3>
+            <button type="button" id="portal-share-close" class="ghost">关闭</button>
+          </div>
+          <form id="portal-share-form" class="stack">
+            <p id="portal-share-ad" class="muted"></p>
+            <label>选择用户
+              <select id="portal-share-user" required></select>
+            </label>
+            <label>备注（仅管理员可见）
+              <input id="portal-share-note" type="text" maxlength="500"
+                     placeholder="例如：12 月品牌推广，由客户自行管理">
+            </label>
+            <p class="muted small-text">
+              共享后，用户可以在自己的用户中心查看、暂停、恢复、编辑和删除该投流。
+            </p>
+            <div class="row end">
+              <button type="button" id="portal-share-cancel" class="ghost">取消</button>
+              <button type="submit" id="portal-share-submit" class="primary">确认共享</button>
+            </div>
+          </form>
+          <div id="portal-share-result" class="result" hidden></div>
         </dialog>
       </div>
     </section>

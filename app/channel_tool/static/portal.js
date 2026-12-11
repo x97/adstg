@@ -1,0 +1,1347 @@
+"use strict";
+
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  const STATUS_CLASS = {
+    active: "status-active",
+    paused: "status-paused",
+    in_review: "status-review",
+    ready_for_review: "status-review",
+    on_hold: "status-paused",
+    declined: "status-declined",
+    failed: "status-failed",
+    stopped: "status-stopped",
+    deleted: "status-deleted",
+    completed: "status-completed",
+    revoked: "status-revoked",
+    creating: "status-creating",
+  };
+
+  const REVIEW_STATUSES = new Set(["in_review", "ready_for_review"]);
+  const ENDED_STATUSES = new Set([
+    "declined",
+    "failed",
+    "stopped",
+    "deleted",
+    "completed",
+    "revoked",
+  ]);
+  const EDITABLE_STATUSES = new Set([
+    "in_review",
+    "ready_for_review",
+    "on_hold",
+    "declined",
+    "stopped",
+    "paused",
+  ]);
+
+  const TX_KINDS = {
+    recharge: { label: "余额充值", icon: "＋" },
+    adjust: { label: "余额调整", icon: "±" },
+    ai_image: { label: "AI 生图", icon: "✦" },
+    order: { label: "投流消费", icon: "↗" },
+    refund: { label: "退款", icon: "↩" },
+  };
+
+  const state = {
+    dashboard: null,
+    config: null,
+    user: null,
+    balance: "0",
+    links: [],
+    linksLoaded: false,
+    selectedLinkId: null,
+    orders: [],
+    ordersLoaded: false,
+    ordersFilter: "all",
+    transactionsLoaded: false,
+    photoFile: null,
+    photoUrl: "",
+    photoIsObjectUrl: false,
+    aiPricePaid: 0,
+    generatedAI: null,
+    pendingAction: false,
+    currentOrder: null,
+  };
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+
+  function append(parent, ...children) {
+    for (const child of children) {
+      if (child) parent.append(child);
+    }
+    return parent;
+  }
+
+  function api(path, options = {}) {
+    const opts = { credentials: "same-origin", ...options };
+    if (opts.body !== undefined && !(opts.body instanceof FormData)) {
+      opts.headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+      if (typeof opts.body !== "string") opts.body = JSON.stringify(opts.body);
+    }
+    return fetch(path, opts)
+      .then(async (response) => {
+        let payload = null;
+        try {
+          payload = await response.json();
+        } catch (error) {
+          payload = null;
+        }
+        if (response.status === 401) {
+          window.location.replace("/portal/login");
+          throw new Error("登录已过期，请重新登录");
+        }
+        if (!response.ok || !payload || payload.ok !== true) {
+          const message =
+            (payload && payload.error && payload.error.message) ||
+            `请求失败（HTTP ${response.status}）`;
+          throw new Error(message);
+        }
+        return payload.data;
+      });
+  }
+
+  let toastTimer = null;
+  function toast(message, type = "") {
+    const box = $("portal-toast");
+    box.textContent = message;
+    box.className = `portal-toast ${type}`.trim();
+    box.hidden = false;
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      box.hidden = true;
+    }, 4200);
+  }
+
+  function fmtMoney(value, maxDigits = 4) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return String(value || "0");
+    return number.toLocaleString("zh-CN", {
+      maximumFractionDigits: maxDigits,
+      minimumFractionDigits: 0,
+    });
+  }
+
+  function fmtInt(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return String(value || "0");
+    return number.toLocaleString("zh-CN", { maximumFractionDigits: 0 });
+  }
+
+  function fmtTime(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return date.toLocaleString("zh-CN", { hour12: false });
+  }
+
+  function fmtDateShort(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${String(
+      date.getHours()
+    ).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  }
+
+  function safeUrl(value) {
+    return /^(https?:\/\/|tg:\/\/)/i.test(String(value || "").trim())
+      ? String(value).trim()
+      : "";
+  }
+
+  function statusClass(status) {
+    return STATUS_CLASS[status] || "status-completed";
+  }
+
+  function setBusyButton(button, busy, text) {
+    if (!button) return;
+    if (busy) {
+      if (!button.dataset.label) button.dataset.label = button.textContent;
+      button.disabled = true;
+      if (text) button.textContent = text;
+    } else {
+      button.disabled = false;
+      if (button.dataset.label) {
+        button.textContent = button.dataset.label;
+        delete button.dataset.label;
+      }
+    }
+  }
+
+  function showResult(node, message, isError = false) {
+    if (!node) return;
+    node.textContent = message;
+    node.className = `portal-result ${isError ? "error" : "success"}`;
+    node.hidden = false;
+  }
+
+  function hideResult(node) {
+    if (node) node.hidden = true;
+  }
+
+  function setBalance(value) {
+    state.balance = String(value || "0");
+    const text = `${fmtMoney(state.balance)} TON`;
+    $("header-balance").textContent = text;
+    $("dashboard-balance").textContent = fmtMoney(state.balance);
+    $("transactions-balance").textContent = text;
+    $("cost-balance").textContent = text;
+    updateCost();
+  }
+
+  function renderUser(user) {
+    state.user = user;
+    $("portal-user-name").textContent = user.display_name || "Telegram 用户";
+    $("portal-user-handle").textContent = user.username
+      ? `@${user.username}`
+      : `ID ${user.tg_user_id}`;
+    $("welcome-name").textContent = user.first_name || user.display_name || "投放伙伴";
+    setBalance(user.balance_ton || "0");
+
+    const avatar = $("portal-avatar");
+    avatar.replaceChildren();
+    const fallback = document.createElement("span");
+    fallback.textContent = (user.first_name || user.username || "TG").slice(0, 1).toUpperCase();
+    avatar.append(fallback);
+    const photo = /^https:\/\/(?:t\.me|telegram\.me)\//i.test(
+      user.photo_url || ""
+    )
+      ? user.photo_url
+      : "";
+    if (photo) {
+      const image = new Image();
+      image.alt = "";
+      image.referrerPolicy = "no-referrer";
+      image.onload = () => avatar.replaceChildren(image);
+      image.src = photo;
+    }
+  }
+
+  async function loadDashboard(showError = true) {
+    try {
+      const data = await api("/portal/api/dashboard");
+      state.dashboard = data;
+      state.config = data.config || state.config;
+      renderUser(data.user);
+      renderDashboard(data);
+      updateCreateConfig();
+      return data;
+    } catch (error) {
+      if (showError) toast(error.message, "error");
+      return null;
+    }
+  }
+
+  function renderDashboard(data) {
+    const stats = data.stats || {};
+    $("dashboard-spent").textContent = `${fmtMoney(stats.spent_total_ton)} TON`;
+    $("dashboard-budget").textContent = `${fmtMoney(stats.budget_total_ton)} TON`;
+    $("dashboard-views").textContent = fmtInt(stats.views);
+    $("stat-active").textContent = fmtInt(stats.active_count);
+    $("stat-orders").textContent = fmtInt(stats.order_count);
+    $("stat-views").textContent = fmtInt(stats.views);
+    $("stat-clicks").textContent = fmtInt(stats.clicks);
+
+    const ordersBox = $("dashboard-orders");
+    ordersBox.replaceChildren();
+    if (!data.recent_orders || !data.recent_orders.length) {
+      ordersBox.append(el("p", "portal-empty", "还没有投流订单，创建第一笔投放吧。"));
+    } else {
+      for (const order of data.recent_orders) {
+        const row = el("button", "dash-order");
+        row.type = "button";
+        row.addEventListener("click", () => void openOrderDialog(order.id));
+        const main = el("div", "dash-order-main");
+        main.append(el("strong", null, order.title || "未命名投流"));
+        main.append(el("span", null, `${order.link_title || "推广链接"} · ${fmtMoney(order.budget_input)} TON`));
+        const side = el("div", "dash-order-side");
+        side.append(el("span", `order-status ${statusClass(order.status)}`, order.status_label));
+        side.append(el("em", null, fmtDateShort(order.created_at)));
+        append(row, main, side);
+        ordersBox.append(row);
+      }
+    }
+
+    const txBox = $("dashboard-transactions");
+    txBox.replaceChildren();
+    if (!data.recent_transactions || !data.recent_transactions.length) {
+      txBox.append(el("p", "portal-empty", "还没有资金变动记录。"));
+    } else {
+      for (const tx of data.recent_transactions) {
+        txBox.append(renderDashboardTx(tx));
+      }
+    }
+  }
+
+  function renderDashboardTx(tx) {
+    const amount = Number(tx.amount_ton);
+    const kind = TX_KINDS[tx.kind] || { label: tx.kind, icon: "·" };
+    const row = el("div", "dash-tx");
+    const icon = el("span", "dash-tx-icon", kind.icon);
+    const main = el("div", "dash-tx-main");
+    main.append(el("strong", null, tx.description || kind.label));
+    main.append(el("span", null, fmtTime(tx.created_at)));
+    const amountNode = el(
+      "span",
+      `dash-tx-amount ${amount >= 0 ? "amount-plus" : "amount-minus"}`,
+      `${amount >= 0 ? "+" : ""}${fmtMoney(tx.amount_ton)} TON`
+    );
+    append(row, icon, main, amountNode);
+    return row;
+  }
+
+  async function loadLinks(force = false) {
+    if (state.linksLoaded && !force) {
+      renderLinks();
+      return;
+    }
+    try {
+      const data = await api("/portal/api/links");
+      state.links = data.links || [];
+      state.linksLoaded = true;
+      if (!state.links.some((link) => link.id === state.selectedLinkId)) {
+        state.selectedLinkId = state.links.length ? state.links[0].id : null;
+      }
+      renderLinks();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  function renderLinks() {
+    const box = $("create-links");
+    box.replaceChildren();
+    $("create-links-empty").hidden = state.links.length > 0;
+    if (!state.links.length) {
+      $("create-link-detail").hidden = true;
+      updateCost();
+      return;
+    }
+    for (const link of state.links) {
+      const card = el("label", "create-link");
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "portal-link";
+      input.value = String(link.id);
+      input.checked = link.id === state.selectedLinkId;
+      input.addEventListener("change", () => selectLink(link.id));
+      const icon = el("span", "link-kind");
+      icon.append(linkIcon(link.kind));
+      const body = el("div", "create-link-body");
+      body.append(el("strong", null, link.title || "推广链接"));
+      body.append(el("span", null, kindLabel(link.kind)));
+      body.append(el("small", null, link.target_channels && link.target_channels.length
+        ? `投放 ${link.target_channels.length} 个目标频道`
+        : "平台已审核链接"));
+      const check = el("span", "create-link-check");
+      append(card, input, icon, body, check);
+      card.classList.toggle("selected", link.id === state.selectedLinkId);
+      box.append(card);
+    }
+    renderLinkDetail();
+    updatePreview();
+  }
+
+  function linkIcon(kind) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    if (kind === "bot") path.setAttribute("d", "M9 4h6M12 4v4m-6 4h12a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Zm3 4h.01M15 12h.01");
+    else if (kind === "website") path.setAttribute("d", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Zm-9 9h18M12 3c2.4 2.4 3.6 5.4 3.6 9s-1.2 6.6-3.6 9c-2.4-2.4-3.6-5.4-3.6-9S9.6 5.4 12 3Z");
+    else path.setAttribute("d", "M4 6h16M4 12h10M4 18h7");
+    svg.append(path);
+    return svg;
+  }
+
+  function kindLabel(kind) {
+    if (kind === "bot") return "Telegram 机器人";
+    if (kind === "website") return "网站链接";
+    return "Telegram 频道";
+  }
+
+  function selectLink(linkId) {
+    state.selectedLinkId = linkId;
+    for (const card of $("create-links").querySelectorAll(".create-link")) {
+      const input = card.querySelector("input");
+      const selected = Number(input.value) === Number(linkId);
+      input.checked = selected;
+      card.classList.toggle("selected", selected);
+    }
+    renderLinkDetail();
+    updatePreview();
+    updateCost();
+  }
+
+  function selectedLink() {
+    return state.links.find((link) => Number(link.id) === Number(state.selectedLinkId)) || null;
+  }
+
+  function renderLinkDetail() {
+    const box = $("create-link-detail");
+    const link = selectedLink();
+    box.replaceChildren();
+    if (!link) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.append(el("strong", null, "投放目标："));
+    if (link.target_channels && link.target_channels.length) {
+      for (const channel of link.target_channels) {
+        box.append(el("span", "channel-chip", channel));
+      }
+    } else {
+      box.append(el("span", null, "由平台配置投放范围"));
+    }
+    if (link.description) {
+      box.append(el("span", null, ` · ${link.description}`));
+    }
+  }
+
+  function updateCreateConfig() {
+    const config = state.config;
+    if (!config) return;
+    $("ai-price-label").textContent = `AI 生图 ${fmtMoney(config.ai_price_ton, 3)} TON / 张`;
+    $("ai-dialog-price").textContent = `${fmtMoney(config.ai_price_ton, 3)} TON`;
+    $("ai-generate-price").textContent = `${fmtMoney(config.ai_price_ton, 3)} TON`;
+    $("cpm-hint").textContent = `最低 ${fmtMoney(config.min_cpm_gram, 3)} ${config.currency} · 按千次展示计费`;
+    $("budget-hint").textContent = `最低 ${fmtMoney(config.min_budget_gram)} TON · 消耗完自动停止`;
+    $("create-cpm").min = String(config.min_cpm_gram || "0.1");
+    $("create-budget").min = String(config.min_budget_gram || "1");
+    updateCost();
+  }
+
+  function currentBudget() {
+    return Number($("create-budget").value);
+  }
+
+  function updateCost() {
+    const budget = currentBudget();
+    const hasBudget = Number.isFinite(budget) && budget > 0;
+    $("cost-budget").textContent = hasBudget ? `${fmtMoney(budget)} TON` : "— TON";
+    $("cost-image").textContent = state.aiPricePaid > 0
+      ? `${fmtMoney(state.aiPricePaid, 3)} TON（已支付）`
+      : "0 TON";
+    $("cost-total").textContent = hasBudget ? `${fmtMoney(budget)} TON` : "— TON";
+    $("cost-balance").textContent = `${fmtMoney(state.balance)} TON`;
+    const warning = $("cost-warning");
+    const balance = Number(state.balance);
+    if (hasBudget && Number.isFinite(balance) && budget > balance) {
+      warning.textContent = "余额不足，请先联系顾问充值后再提交。";
+      warning.hidden = false;
+    } else {
+      warning.hidden = true;
+    }
+  }
+
+  function updatePreview() {
+    const title = $("create-title").value.trim() || "你的广告标题";
+    const text = $("create-text").value.trim() || "广告文案会显示在这里。写清楚用户点击后能得到什么。";
+    const link = selectedLink();
+    $("tg-preview-title").textContent = title;
+    $("tg-preview-text").textContent = text;
+    $("tg-preview-link").textContent = link
+      ? link.title || "推广链接"
+      : "推广链接";
+    const avatarText = (link && link.title ? link.title : title).slice(0, 2).toUpperCase();
+    $("tg-preview-avatar").textContent = avatarText || "TG";
+    $("create-text-count").textContent = String($("create-text").value.length);
+
+    const imageBox = $("tg-preview-image");
+    if (state.photoUrl) {
+      $("tg-preview-img").src = state.photoUrl;
+      imageBox.hidden = false;
+    } else {
+      imageBox.hidden = true;
+      $("tg-preview-img").removeAttribute("src");
+    }
+  }
+
+  function setPhotoFile(file, previewUrl) {
+    releasePhotoUrl();
+    state.photoFile = file || null;
+    state.photoUrl = previewUrl || "";
+    state.photoIsObjectUrl = Boolean(previewUrl && previewUrl.startsWith("blob:"));
+    $("create-photo-image").src = state.photoUrl;
+    $("create-photo-preview").hidden = !state.photoUrl;
+    $("create-photo-drop").hidden = Boolean(state.photoUrl);
+    updatePreview();
+    updateCost();
+  }
+
+  function releasePhotoUrl() {
+    if (state.photoIsObjectUrl && state.photoUrl) {
+      URL.revokeObjectURL(state.photoUrl);
+    }
+    state.photoIsObjectUrl = false;
+  }
+
+  function clearPhoto() {
+    releasePhotoUrl();
+    state.photoFile = null;
+    state.photoUrl = "";
+    $("create-photo-file").value = "";
+    $("create-photo-image").removeAttribute("src");
+    $("create-photo-preview").hidden = true;
+    $("create-photo-drop").hidden = false;
+    updatePreview();
+    updateCost();
+  }
+
+  function loadImageElement(fileOrUrl) {
+    return new Promise((resolve, reject) => {
+      const url = typeof fileOrUrl === "string"
+        ? fileOrUrl
+        : URL.createObjectURL(fileOrUrl);
+      const image = new Image();
+      image.onload = () => {
+        if (typeof fileOrUrl !== "string") URL.revokeObjectURL(url);
+        resolve(image);
+      };
+      image.onerror = () => {
+        if (typeof fileOrUrl !== "string") URL.revokeObjectURL(url);
+        reject(new Error("无法读取图片"));
+      };
+      image.src = url;
+    });
+  }
+
+  async function cropAdPhoto(file) {
+    const image = await loadImageElement(file);
+    const targetWidth = 640;
+    const targetHeight = 360;
+    const sourceRatio = image.width / image.height;
+    const targetRatio = targetWidth / targetHeight;
+    let sourceWidth = image.width;
+    let sourceHeight = image.height;
+    let sourceX = 0;
+    let sourceY = 0;
+    if (sourceRatio > targetRatio) {
+      sourceWidth = Math.round(image.height * targetRatio);
+      sourceX = Math.round((image.width - sourceWidth) / 2);
+    } else {
+      sourceHeight = Math.round(image.width / targetRatio);
+      sourceY = Math.round((image.height - sourceHeight) / 2);
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#0b1421";
+    context.fillRect(0, 0, targetWidth, targetHeight);
+    context.drawImage(
+      image,
+      sourceX,
+      sourceY,
+      sourceWidth,
+      sourceHeight,
+      0,
+      0,
+      targetWidth,
+      targetHeight
+    );
+    const blob = await new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (result) => (result ? resolve(result) : reject(new Error("图片裁剪失败"))),
+        "image/jpeg",
+        0.92
+      );
+    });
+    return new File([blob], "ad-photo.jpg", { type: "image/jpeg" });
+  }
+
+  async function handlePhotoFile(file) {
+    if (!file) return;
+    if (!/^image\//i.test(file.type)) {
+      toast("请选择 JPG / PNG 图片", "error");
+      $("create-photo-file").value = "";
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast("图片不能超过 10 MB", "error");
+      $("create-photo-file").value = "";
+      return;
+    }
+    const input = $("create-photo-file");
+    input.disabled = true;
+    try {
+      const cropped = await cropAdPhoto(file);
+      const url = URL.createObjectURL(cropped);
+      setPhotoFile(cropped, url);
+      toast("图片已裁剪为 640×360");
+    } catch (error) {
+      toast(error.message, "error");
+      input.value = "";
+    } finally {
+      input.disabled = false;
+    }
+  }
+
+  function dataUrlToFile(dataUrl, name) {
+    const [header, payload] = String(dataUrl || "").split(",", 2);
+    if (!payload) throw new Error("生成的图片数据不完整");
+    const mediaType = (header.match(/data:([^;]+)/) || [])[1] || "image/png";
+    const binary = atob(payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return new File([bytes], name, { type: mediaType });
+  }
+
+  function openAiDialog() {
+    if (!state.config) {
+      toast("配置加载中，请稍后再试", "error");
+      return;
+    }
+    if (!state.config.ai_configured) {
+      toast("AI 生图服务暂不可用，请上传图片或联系管理员", "error");
+      return;
+    }
+    $("ai-result").hidden = true;
+    const link = selectedLink();
+    const extra = $("ai-extra");
+    if (!extra.value && link) {
+      extra.value = `${link.title || "Telegram 广告"}，${link.description || "干净商业广告主视觉"}`;
+    }
+    $("ai-dialog").showModal();
+  }
+
+  function closeAiDialog() {
+    const dialog = $("ai-dialog");
+    if (dialog.open) dialog.close();
+  }
+
+  async function generateAIImage() {
+    const button = $("ai-generate");
+    const style = document.querySelector('input[name="ai-style"]:checked');
+    $("ai-result").hidden = true;
+    setBusyButton(button, true, "生成中…");
+    try {
+      const data = await api("/portal/api/ai/generate", {
+        method: "POST",
+        body: {
+          style: style ? style.value : "tech",
+          extra: $("ai-extra").value.trim(),
+          theme_color: $("ai-theme-color").value,
+          variation: Math.floor(Math.random() * 1000),
+        },
+      });
+      state.generatedAI = data;
+      $("ai-preview-image").src = data.data_url;
+      $("ai-preview-image").hidden = false;
+      $("ai-preview-placeholder").hidden = true;
+      $("ai-use").disabled = false;
+      $("ai-regenerate").disabled = false;
+      state.aiPricePaid += Number(data.price_ton || 0);
+      setBalance(data.balance_ton || state.balance);
+      state.transactionsLoaded = false;
+      updateCost();
+      toast(`图片生成成功，已扣费 ${fmtMoney(data.price_ton, 3)} TON`, "success");
+    } catch (error) {
+      showResult($("ai-result"), error.message, true);
+    } finally {
+      setBusyButton(button, false);
+    }
+  }
+
+  async function useGeneratedImage() {
+    if (!state.generatedAI) return;
+    const button = $("ai-use");
+    setBusyButton(button, true, "应用中…");
+    try {
+      const file = dataUrlToFile(state.generatedAI.data_url, "ai-ad-photo.png");
+      const cropped = await cropAdPhoto(file);
+      setPhotoFile(cropped, URL.createObjectURL(cropped));
+      closeAiDialog();
+      toast("AI 广告图已应用", "success");
+    } catch (error) {
+      showResult($("ai-result"), error.message, true);
+    } finally {
+      setBusyButton(button, false);
+    }
+  }
+
+  async function submitOrder(event) {
+    event.preventDefault();
+    const button = $("create-submit");
+    hideResult($("create-result"));
+    const link = selectedLink();
+    const title = $("create-title").value.trim();
+    const text = $("create-text").value.trim();
+    const cpm = Number($("create-cpm").value);
+    const budget = Number($("create-budget").value);
+    const config = state.config || {};
+    if (!link) {
+      showResult($("create-result"), "请先选择一个推广链接", true);
+      return;
+    }
+    if (!title) {
+      showResult($("create-result"), "请填写广告标题", true);
+      return;
+    }
+    if (!text) {
+      showResult($("create-result"), "请填写广告文案", true);
+      return;
+    }
+    if (!Number.isFinite(cpm) || cpm < Number(config.min_cpm_gram || 0.1)) {
+      showResult(
+        $("create-result"),
+        `CPM 不能低于 ${fmtMoney(config.min_cpm_gram || 0.1, 3)} ${config.currency || "Gram"}`,
+        true
+      );
+      return;
+    }
+    if (!Number.isFinite(budget) || budget < Number(config.min_budget_gram || 1)) {
+      showResult(
+        $("create-result"),
+        `初始预算不能低于 ${fmtMoney(config.min_budget_gram || 1)} TON`,
+        true
+      );
+      return;
+    }
+    if (budget > Number(state.balance)) {
+      showResult($("create-result"), "余额不足，请先联系顾问充值", true);
+      return;
+    }
+
+    const payload = new FormData();
+    payload.append("link_id", String(link.id));
+    payload.append("title", title);
+    payload.append("text", text);
+    payload.append("cpm", String(cpm));
+    payload.append("budget", String(budget));
+    payload.append("show_userpic", $("create-show-userpic").checked ? "true" : "false");
+    const frequency = $("create-frequency").value;
+    if (frequency) payload.append("impression_frequency", frequency);
+    if (state.photoFile) payload.append("photo", state.photoFile);
+
+    setBusyButton(button, true, "提交中…");
+    try {
+      const data = await api("/portal/api/orders", {
+        method: "POST",
+        body: payload,
+      });
+      showResult(
+        $("create-result"),
+        `投流已创建：${data.order.title}。系统已自动分配投放账号并提交 Telegram 审核。`,
+        false
+      );
+      toast("投流创建成功，已提交审核", "success");
+      setBalance(data.balance_ton || state.balance);
+      state.aiPricePaid = 0;
+      state.generatedAI = null;
+      $("create-title").value = "";
+      $("create-text").value = "";
+      $("create-cpm").value = "";
+      $("create-budget").value = "";
+      $("create-frequency").value = "";
+      clearPhoto();
+      updatePreview();
+      updateCost();
+      state.ordersLoaded = false;
+      await loadDashboard(false);
+      window.setTimeout(() => showPortalView("orders"), 900);
+    } catch (error) {
+      showResult($("create-result"), error.message, true);
+      toast(error.message, "error");
+    } finally {
+      setBusyButton(button, false);
+    }
+  }
+
+  async function loadOrders(force = false) {
+    if (state.ordersLoaded && !force) {
+      renderOrders();
+      return;
+    }
+    try {
+      const data = await api("/portal/api/orders");
+      state.orders = data.orders || [];
+      state.ordersLoaded = true;
+      renderOrders();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  function filterOrders() {
+    const filter = state.ordersFilter;
+    return state.orders.filter((order) => {
+      const status = order.status;
+      if (filter === "active") return status === "active" || status === "creating";
+      if (filter === "paused") return status === "paused" || status === "on_hold";
+      if (filter === "review") return REVIEW_STATUSES.has(status);
+      if (filter === "ended") return ENDED_STATUSES.has(status);
+      return true;
+    });
+  }
+
+  function renderOrders() {
+    const list = $("orders-list");
+    list.replaceChildren();
+    const orders = filterOrders();
+    $("orders-empty").hidden = orders.length > 0;
+    if (!orders.length) {
+      const empty = $("orders-empty");
+      empty.querySelector("h2").textContent =
+        state.ordersFilter === "all" ? "还没有投流订单" : "当前筛选下没有订单";
+      return;
+    }
+    for (const order of orders) {
+      list.append(renderOrderCard(order));
+    }
+  }
+
+  function renderOrderCard(order) {
+    const card = el("article", "order-card");
+    const head = el("div", "order-card-head");
+    const titleBox = el("div", "order-card-title");
+    titleBox.append(el("h3", null, order.title || "未命名投流"));
+    titleBox.append(el("p", null, `${order.link_title || "推广链接"} · ${order.promote_url || ""}`));
+    const status = el("span", `order-status ${statusClass(order.status)}`, order.status_label);
+    append(head, titleBox, status);
+    card.append(head);
+
+    const body = el("div", "order-card-body");
+    const metrics = [
+      ["总预算", `${fmtMoney(order.budget_input)} TON`],
+      ["已消耗", `${fmtMoney(order.spent_budget)} TON`],
+      ["剩余预算", `${fmtMoney(order.remaining_budget)} TON`],
+      ["曝光", fmtInt(order.views)],
+      ["点击", fmtInt(order.clicks)],
+    ];
+    for (const [label, value] of metrics) {
+      const metric = el("div", "order-metric");
+      metric.append(el("span", null, label));
+      metric.append(el("strong", null, value));
+      body.append(metric);
+    }
+    card.append(body);
+
+    const budget = Number(order.budget_input);
+    const spent = Number(order.spent_budget);
+    if (budget > 0) {
+      const percent = Math.min(100, Math.max(0, (spent / budget) * 100));
+      const progress = el("div", "order-progress");
+      const progressHead = el("div", "order-progress-head");
+      progressHead.append(el("span", null, "预算消耗进度"));
+      progressHead.append(el("span", null, `${percent.toFixed(1)}%`));
+      const bar = el("div", "order-progress-bar");
+      const fill = document.createElement("span");
+      fill.style.width = `${percent}%`;
+      bar.append(fill);
+      append(progress, progressHead, bar);
+      card.append(progress);
+    }
+
+    if (order.decline_reason && (order.decline_reason.text || order.decline_reason.description)) {
+      card.append(
+        el(
+          "div",
+          "order-decline",
+          `审核意见：${[order.decline_reason.text, order.decline_reason.description]
+            .filter(Boolean)
+            .join(" · ")}`
+        )
+      );
+    }
+    if (order.status === "failed" && order.error) {
+      card.append(el("div", "order-error", `失败原因：${order.error}`));
+    }
+
+    const actions = el("div", "order-actions");
+    const detail = el("button", "portal-btn ghost small", "详情");
+    detail.type = "button";
+    detail.addEventListener("click", () => void openOrderDialog(order.id));
+    actions.append(detail);
+    if (order.status === "active") {
+      const pause = el("button", "portal-btn ghost small", "暂停投放");
+      pause.type = "button";
+      pause.addEventListener("click", () => void runOrderAction(order.id, "pause", pause));
+      actions.append(pause);
+    }
+    if (order.status === "paused") {
+      const resume = el("button", "portal-btn ghost small", "恢复投放");
+      resume.type = "button";
+      resume.addEventListener("click", () => void runOrderAction(order.id, "resume", resume));
+      actions.append(resume);
+    }
+    if (order.status === "ready_for_review") {
+      const submit = el("button", "portal-btn primary small", "提交审核");
+      submit.type = "button";
+      submit.addEventListener("click", () => void runOrderAction(order.id, "submit_review", submit));
+      actions.append(submit);
+    }
+    if (EDITABLE_STATUSES.has(order.status)) {
+      const edit = el("button", "portal-btn ghost small", "编辑");
+      edit.type = "button";
+      edit.addEventListener("click", () => void openOrderDialog(order.id, true));
+      actions.append(edit);
+    }
+    if (order.can_delete) {
+      const remove = el("button", "portal-btn danger small", "删除");
+      remove.type = "button";
+      remove.addEventListener("click", () => void runOrderAction(order.id, "delete", remove));
+      actions.append(remove);
+    }
+    card.append(actions);
+    return card;
+  }
+
+  async function runOrderAction(orderId, action, button) {
+    if (state.pendingAction) return;
+    if (action === "delete") {
+      const ok = window.confirm(
+        "确认删除该投流？\n\n删除后未消耗预算会按比例退回余额。若广告仍在投放，请先暂停并等待至少 10 分钟。"
+      );
+      if (!ok) return;
+    }
+    state.pendingAction = true;
+    setBusyButton(button, true, "处理中…");
+    try {
+      const data = await api(`/portal/api/orders/${orderId}/${action}`, {
+        method: "POST",
+      });
+      if (action === "delete") {
+        const refund = Number(data.refund_ton || 0);
+        toast(
+          refund > 0
+            ? `投流已删除，退款 ${fmtMoney(data.refund_ton, 4)} TON 已到账`
+            : "投流已删除",
+          "success"
+        );
+        setBalance(data.balance_ton || state.balance);
+        state.transactionsLoaded = false;
+        closeOrderDialog();
+      } else {
+        toast(
+          action === "pause"
+            ? "已暂停投放"
+            : action === "resume"
+              ? "已恢复投放"
+              : action === "submit_review"
+                ? "已提交审核"
+                : "已刷新"
+        );
+      }
+      state.ordersLoaded = false;
+      await loadOrders(true);
+      await loadDashboard(false);
+      if (action !== "delete" && action !== "refresh" && $("order-dialog").open) {
+        await openOrderDialog(orderId);
+      }
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      state.pendingAction = false;
+      setBusyButton(button, false);
+    }
+  }
+
+  function detailItem(label, value) {
+    const item = el("div", "detail-item");
+    item.append(el("span", null, label));
+    item.append(el("strong", null, value));
+    return item;
+  }
+
+  async function openOrderDialog(orderId, editMode = false) {
+    try {
+      const order = await api(`/portal/api/orders/${orderId}`);
+      state.currentOrder = order;
+      renderOrderDialog(order, editMode);
+      const dialog = $("order-dialog");
+      if (!dialog.open) dialog.showModal();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  function closeOrderDialog() {
+    const dialog = $("order-dialog");
+    if (dialog.open) dialog.close();
+  }
+
+  function renderOrderDialog(order, editMode = false) {
+    $("order-dialog-title").textContent = order.title || "投流详情";
+    $("order-dialog-subtitle").textContent = `${order.link_title || "推广链接"} · 订单 #${order.id}`;
+    const body = $("order-dialog-body");
+    body.replaceChildren();
+
+    const banner = el("div", "detail-banner");
+    const bannerTitle = el("strong", null, order.status_label);
+    banner.append(bannerTitle);
+    if (order.status === "active") {
+      banner.append(el("p", null, "广告正在 Telegram 广告位投放，数据会定期同步。"));
+    } else if (order.status === "paused") {
+      banner.append(el("p", null, "广告已暂停。恢复后将重新进入投放；删除前请保持暂停至少 10 分钟。"));
+    } else if (order.status === "in_review" || order.status === "ready_for_review") {
+      banner.append(el("p", null, "广告正在等待 Telegram 审核，审核通过后自动开始投放。"));
+    } else if (order.status === "declined") {
+      banner.append(el("p", null, "广告未通过审核，请根据审核意见修改后重新提交。"));
+    } else if (order.status === "failed") {
+      banner.append(el("p", null, "订单创建失败，已自动退回预算。你可以重新创建投流。"));
+    } else {
+      banner.append(el("p", null, "该订单已结束。"));
+    }
+    body.append(banner);
+
+    if (order.photo_url) {
+      const photo = document.createElement("img");
+      photo.className = "detail-photo";
+      photo.alt = "广告图片";
+      photo.src = order.photo_url;
+      body.append(photo);
+    }
+
+    const grid = el("div", "detail-grid");
+    grid.append(detailItem("总预算", `${fmtMoney(order.budget_input)} TON`));
+    grid.append(detailItem("CPM", `${fmtMoney(order.cpm_input, 3)} ${order.currency || "Gram"}`));
+    grid.append(detailItem("已消耗", `${fmtMoney(order.spent_budget)} TON`));
+    grid.append(detailItem("剩余预算", `${fmtMoney(order.remaining_budget)} TON`));
+    grid.append(detailItem("曝光", fmtInt(order.views)));
+    grid.append(detailItem("点击", fmtInt(order.clicks)));
+    grid.append(detailItem("创建时间", fmtTime(order.created_at)));
+    grid.append(detailItem("最近同步", fmtTime(order.last_synced_at)));
+    body.append(grid);
+
+    if (order.promote_url) {
+      const section = el("div", "detail-section");
+      section.append(el("h3", null, "推广链接"));
+      const url = safeUrl(order.promote_url);
+      if (url) {
+        const link = el("a", "detail-text", order.promote_url);
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noreferrer";
+        section.append(link);
+      } else {
+        section.append(el("div", "detail-text", order.promote_url));
+      }
+      body.append(section);
+    }
+
+    if (order.text) {
+      const section = el("div", "detail-section");
+      section.append(el("h3", null, "广告文案"));
+      section.append(el("div", "detail-text", order.text));
+      body.append(section);
+    }
+
+    if (order.decline_reason && (order.decline_reason.text || order.decline_reason.description)) {
+      body.append(
+        el(
+          "div",
+          "order-decline",
+          `审核意见：${[order.decline_reason.text, order.decline_reason.description]
+            .filter(Boolean)
+            .join(" · ")}`
+        )
+      );
+    }
+    if (order.error) {
+      body.append(el("div", "order-error", `错误信息：${order.error}`));
+    }
+
+    const actions = el("div", "detail-actions");
+    if (order.status === "active") {
+      const pause = el("button", "portal-btn ghost small", "暂停投放");
+      pause.type = "button";
+      pause.addEventListener("click", () => void runOrderAction(order.id, "pause", pause));
+      actions.append(pause);
+    }
+    if (order.status === "paused") {
+      const resume = el("button", "portal-btn ghost small", "恢复投放");
+      resume.type = "button";
+      resume.addEventListener("click", () => void runOrderAction(order.id, "resume", resume));
+      actions.append(resume);
+    }
+    if (order.status === "ready_for_review") {
+      const submit = el("button", "portal-btn primary small", "提交审核");
+      submit.type = "button";
+      submit.addEventListener("click", () => void runOrderAction(order.id, "submit_review", submit));
+      actions.append(submit);
+    }
+    if (EDITABLE_STATUSES.has(order.status)) {
+      const edit = el("button", "portal-btn ghost small", "编辑标题 / 文案 / CPM");
+      edit.type = "button";
+      edit.addEventListener("click", () => renderOrderDialog(order, true));
+      actions.append(edit);
+    }
+    const refresh = el("button", "portal-btn ghost small", "刷新数据");
+    refresh.type = "button";
+    refresh.addEventListener("click", () => void runOrderAction(order.id, "refresh", refresh));
+    actions.append(refresh);
+    if (order.can_delete) {
+      const remove = el("button", "portal-btn danger small", "删除投流");
+      remove.type = "button";
+      remove.addEventListener("click", () => void runOrderAction(order.id, "delete", remove));
+      actions.append(remove);
+    }
+    body.append(actions);
+
+    if (editMode && EDITABLE_STATUSES.has(order.status)) {
+      const form = el("form", "edit-form");
+      const gridBox = el("div", "edit-grid");
+      gridBox.append(
+        portalField("广告标题", inputEl("text", order.title || "", 128)),
+        portalField("广告文案", textareaEl(order.text || "", 160)),
+        portalField("CPM (Gram)", inputEl("number", order.cpm_input || "", null, "0.001"))
+      );
+      const titleInput = gridBox.querySelector('input[type="text"]');
+      const textInput = gridBox.querySelector("textarea");
+      const cpmInput = gridBox.querySelector('input[type="number"]');
+      const submit = el("button", "portal-btn primary small", "保存修改");
+      submit.type = "submit";
+      form.append(gridBox, submit);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        setBusyButton(submit, true, "保存中…");
+        try {
+          await api(`/portal/api/orders/${order.id}/edit`, {
+            method: "POST",
+            body: {
+              title: titleInput.value.trim(),
+              text: textInput.value.trim(),
+              cpm: cpmInput.value.trim(),
+            },
+          });
+          toast("修改已保存并同步到 Telegram", "success");
+          state.ordersLoaded = false;
+          await loadOrders(true);
+          await openOrderDialog(order.id);
+        } catch (error) {
+          toast(error.message, "error");
+        } finally {
+          setBusyButton(submit, false);
+        }
+      });
+      body.append(form);
+    }
+  }
+
+  function portalField(label, control) {
+    const wrapper = el("label", "portal-field");
+    wrapper.append(el("span", "portal-label", label));
+    wrapper.append(control);
+    return wrapper;
+  }
+
+  function inputEl(type, value, maxLength, step) {
+    const input = document.createElement("input");
+    input.type = type;
+    input.value = value;
+    if (maxLength) input.maxLength = maxLength;
+    if (step) input.step = step;
+    if (type === "number") input.min = "0.1";
+    return input;
+  }
+
+  function textareaEl(value, maxLength) {
+    const textarea = document.createElement("textarea");
+    textarea.rows = 3;
+    textarea.value = value;
+    textarea.maxLength = maxLength;
+    return textarea;
+  }
+
+  async function loadTransactions(force = false) {
+    if (state.transactionsLoaded && !force) return;
+    try {
+      const data = await api("/portal/api/transactions");
+      state.transactionsLoaded = true;
+      const list = $("transactions-list");
+      list.replaceChildren();
+      if (!data.transactions || !data.transactions.length) {
+        list.append(el("p", "portal-empty", "还没有资金变动记录。"));
+        return;
+      }
+      for (const tx of data.transactions) {
+        list.append(renderTransactionRow(tx));
+      }
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  function renderTransactionRow(tx) {
+    const amount = Number(tx.amount_ton);
+    const kind = TX_KINDS[tx.kind] || { label: tx.kind, icon: "·" };
+    const row = el("div", "tx-row");
+    const icon = el("span", `tx-icon ${amount >= 0 ? "plus" : "minus"}`, kind.icon);
+    const main = el("div", "tx-main");
+    main.append(el("strong", null, tx.description || kind.label));
+    main.append(el("span", null, `${kind.label} · ${fmtTime(tx.created_at)}${tx.order_id ? ` · 订单 #${tx.order_id}` : ""}`));
+    const side = el("div", "tx-side");
+    side.append(
+      el(
+        "strong",
+        amount >= 0 ? "amount-plus" : "amount-minus",
+        `${amount >= 0 ? "+" : ""}${fmtMoney(tx.amount_ton, 4)} TON`
+      )
+    );
+    side.append(el("span", null, `余额 ${fmtMoney(tx.balance_after_ton)} TON`));
+    append(row, icon, main, side);
+    return row;
+  }
+
+  async function showPortalView(name) {
+    if (name === "create" && !state.config) {
+      await loadDashboard(false);
+    }
+    for (const view of document.querySelectorAll(".portal-view")) {
+      view.hidden = view.id !== `pv-${name}`;
+    }
+    for (const tab of document.querySelectorAll(".portal-tab")) {
+      tab.classList.toggle("active", tab.dataset.portalView === name);
+    }
+    if (name === "dashboard") {
+      await loadDashboard(false);
+    } else if (name === "create") {
+      await loadLinks();
+      updateCreateConfig();
+      updatePreview();
+      updateCost();
+    } else if (name === "orders") {
+      await loadOrders();
+    } else if (name === "transactions") {
+      await loadTransactions();
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function showTooltip(dot) {
+    const tooltip = $("portal-tooltip");
+    tooltip.textContent = dot.dataset.tip || "";
+    tooltip.hidden = false;
+    const rect = dot.getBoundingClientRect();
+    const margin = 10;
+    const width = tooltip.offsetWidth;
+    const height = tooltip.offsetHeight;
+    let left = rect.left + rect.width / 2 - width / 2;
+    left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
+    let top = rect.bottom + 8;
+    if (top + height > window.innerHeight - margin) {
+      top = Math.max(margin, rect.top - height - 8);
+    }
+    tooltip.style.left = `${Math.round(left)}px`;
+    tooltip.style.top = `${Math.round(top)}px`;
+  }
+
+  function hideTooltip() {
+    $("portal-tooltip").hidden = true;
+  }
+
+  function bindEvents() {
+    document.addEventListener("click", (event) => {
+      const nav = event.target.closest("[data-portal-view]");
+      if (nav) {
+        event.preventDefault();
+        void showPortalView(nav.dataset.portalView);
+        return;
+      }
+      const info = event.target.closest(".info-dot");
+      if (info) {
+        event.preventDefault();
+        showTooltip(info);
+        return;
+      }
+      if (!event.target.closest("#portal-tooltip")) {
+        hideTooltip();
+      }
+    });
+
+    $("portal-logout").addEventListener("click", async () => {
+      try {
+        await api("/portal/api/auth/logout", { method: "POST" });
+      } catch (error) {
+        /* The cookie is cleared locally either way. */
+      }
+      window.location.replace("/portal/login");
+    });
+
+    $("portal-user-chip").addEventListener("click", () => {
+      if (state.user) {
+        toast(
+          `${state.user.display_name} · Telegram ID ${state.user.tg_user_id}`,
+          ""
+        );
+      }
+    });
+
+    $("create-title").addEventListener("input", updatePreview);
+    $("create-text").addEventListener("input", () => {
+      $("create-text-count").textContent = String($("create-text").value.length);
+      updatePreview();
+    });
+    $("create-cpm").addEventListener("input", updateCost);
+    $("create-budget").addEventListener("input", updateCost);
+    $("create-photo-file").addEventListener("change", (event) => {
+      const file = event.target.files && event.target.files[0];
+      if (file) void handlePhotoFile(file);
+    });
+    $("create-photo-clear").addEventListener("click", clearPhoto);
+    $("create-ai-open").addEventListener("click", openAiDialog);
+    $("create-form").addEventListener("submit", submitOrder);
+
+    $("ai-dialog-close").addEventListener("click", closeAiDialog);
+    $("ai-generate").addEventListener("click", () => void generateAIImage());
+    $("ai-regenerate").addEventListener("click", () => void generateAIImage());
+    $("ai-use").addEventListener("click", () => void useGeneratedImage());
+
+    $("order-dialog-close").addEventListener("click", closeOrderDialog);
+    $("orders-refresh").addEventListener("click", (event) => {
+      const button = event.currentTarget;
+      setBusyButton(button, true, "刷新中…");
+      state.ordersLoaded = false;
+      loadOrders(true).finally(() => setBusyButton(button, false));
+      void loadDashboard(false);
+    });
+    for (const button of document.querySelectorAll("[data-order-filter]")) {
+      button.addEventListener("click", () => {
+        state.ordersFilter = button.dataset.orderFilter;
+        for (const item of document.querySelectorAll("[data-order-filter]")) {
+          item.classList.toggle("active", item === button);
+        }
+        renderOrders();
+      });
+    }
+    $("transactions-refresh").addEventListener("click", (event) => {
+      const button = event.currentTarget;
+      setBusyButton(button, true, "刷新中…");
+      state.transactionsLoaded = false;
+      loadTransactions(true).finally(() => setBusyButton(button, false));
+      void loadDashboard(false);
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") hideTooltip();
+    });
+    window.addEventListener("scroll", hideTooltip, { passive: true });
+    window.addEventListener("resize", hideTooltip);
+  }
+
+  async function init() {
+    bindEvents();
+    const data = await loadDashboard();
+    if (data) {
+      await loadLinks();
+    }
+  }
+
+  window.addEventListener("beforeunload", () => {
+    if (state.photoIsObjectUrl && state.photoUrl) {
+      URL.revokeObjectURL(state.photoUrl);
+    }
+  });
+
+  void init();
+})();

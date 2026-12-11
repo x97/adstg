@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#070d18">
+  <title>Telegram 登录 · TG流量引擎</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/portal.css">
+</head>
+<body class="portal-auth-body">
+  <div class="portal-auth-bg" aria-hidden="true">
+    <span class="p-glow p-glow-a"></span>
+    <span class="p-glow p-glow-b"></span>
+  </div>
+
+  <main class="portal-auth-card">
+    <a class="portal-brand" href="/">
+      <span class="portal-brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M21.9 3.2 2.7 10.6c-1 .4-1 1.8 0 2.2l4.7 1.6 1.8 5.7c.3.9 1.4 1.1 2 .4l2.7-3.3 4.7 3.4c.7.5 1.7.1 1.9-.8l3-15c.2-.9-.7-1.6-1.6-1.6ZM17.8 7 10.4 14l-.3 3-1.3-4.2L17.8 7Z"/></svg>
+      </span>
+      <span><strong>TG流量引擎</strong><small>Telegram Ads 增长平台</small></span>
+    </a>
+
+    <div class="portal-auth-orb" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M21.9 3.2 2.7 10.6c-1 .4-1 1.8 0 2.2l4.7 1.6 1.8 5.7c.3.9 1.4 1.1 2 .4l2.7-3.3 4.7 3.4c.7.5 1.7.1 1.9-.8l3-15c.2-.9-.7-1.6-1.6-1.6ZM17.8 7 10.4 14l-.3 3-1.3-4.2L17.8 7Z"/></svg>
+    </div>
+
+    <span class="portal-auth-badge">Telegram 官方合作伙伴</span>
+    <h1>登录用户中心</h1>
+    <p class="portal-muted">使用 Telegram 授权登录，自动创建账户，查看余额、创建投流并管理订单。</p>
+
+    <a class="portal-tg-btn" href="/portal/api/auth/telegram/start">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M21.94 3.2 2.6 10.66c-1.05.4-1.02 1.87.04 2.23l4.85 1.64 1.87 5.82c.28.87 1.4 1.08 1.97.37l2.67-3.34 4.78 3.5c.75.55 1.82.14 2-.77l3.1-15.4c.18-.9-.7-1.67-1.94-1.5Zm-4.2 4.02-7.36 7.02-.3 3.1-1.37-4.27 9.03-5.85Z"/>
+      </svg>
+      使用 Telegram 登录
+    </a>
+
+    <p id="portal-auth-error" class="portal-error" hidden></p>
+    <p id="portal-auth-config" class="portal-muted small" hidden></p>
+
+    <div class="portal-auth-trust">
+      <span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 10 4 4 8-9"/></svg> 授权即登录</span>
+      <span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 10 4 4 8-9"/></svg> 不读取聊天记录</span>
+      <span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 10 4 4 8-9"/></svg> 余额实时可查</span>
+    </div>
+
+    <a class="portal-back-home" href="/">← 返回官网首页</a>
+  </main>
+
+  <script src="/portal-login.js"></script>
+</body>
+</html>

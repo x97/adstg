@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr
@@ -93,6 +94,25 @@ class Settings(BaseSettings):
     # account-management-only runs or tests.
     admin_enable_scheduler: bool = True
     support_username: str = ""
+
+    # ---- user portal (TG流量引擎) -------------------------------------
+    portal_enabled: bool = True
+    # Amount shown in the ad form is charged to the user; the downstream
+    # Telegram Ads order is created with this factor applied (0.8 = 80%).
+    portal_order_factor: Decimal = Field(default=Decimal("0.8"), gt=0, le=1)
+    portal_ai_image_price_ton: Decimal = Field(
+        default=Decimal("0.08"), ge=0, le=1000
+    )
+    portal_min_cpm_gram: Decimal = Field(default=Decimal("0.1"), gt=0)
+    portal_min_ordered_cpm_gram: Decimal = Field(
+        default=Decimal("0.1"), gt=0
+    )
+    portal_min_budget_gram: Decimal = Field(default=Decimal("1"), gt=0)
+    portal_max_cpm_gram: Decimal = Field(default=Decimal("10000"), gt=0)
+    portal_max_budget_gram: Decimal = Field(default=Decimal("1000000"), gt=0)
+    portal_currency_label: str = "Gram"
+    portal_session_ttl_days: int = Field(default=30, ge=1, le=365)
+    portal_sync_interval_seconds: int = Field(default=120, ge=0, le=3600)
 
     @property
     def webhook_url(self) -> str:

@@ -1,7 +1,7 @@
 (() => {
   const fail = (code) => {
     location.replace(
-      "/login?telegram_error=" +
+      "/admin/login?telegram_error=" +
         encodeURIComponent(code || "TELEGRAM_LOGIN_INVALID")
     );
   };
@@ -49,7 +49,7 @@
         fail(body?.error?.code);
         return;
       }
-      location.replace("/");
+      location.replace("/admin");
     } catch (error) {
       fail("TELEGRAM_LOGIN_INVALID");
     }

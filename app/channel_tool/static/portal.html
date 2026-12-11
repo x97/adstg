@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#070d18">
+  <title>用户中心 · TG流量引擎</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/portal.css">
+</head>
+<body class="portal-body">
+  <div class="portal-bg" aria-hidden="true">
+    <span class="p-glow p-glow-a"></span>
+    <span class="p-glow p-glow-b"></span>
+  </div>
+
+  <header class="portal-header">
+    <a class="portal-brand" href="/">
+      <span class="portal-brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M21.9 3.2 2.7 10.6c-1 .4-1 1.8 0 2.2l4.7 1.6 1.8 5.7c.3.9 1.4 1.1 2 .4l2.7-3.3 4.7 3.4c.7.5 1.7.1 1.9-.8l3-15c.2-.9-.7-1.6-1.6-1.6ZM17.8 7 10.4 14l-.3 3-1.3-4.2L17.8 7Z"/></svg>
+      </span>
+      <span class="portal-brand-text"><strong>TG流量引擎</strong><small>用户中心</small></span>
+    </a>
+
+    <nav class="portal-tabs" aria-label="用户中心导航">
+      <button type="button" class="portal-tab active" data-portal-view="dashboard">总览</button>
+      <button type="button" class="portal-tab" data-portal-view="create">创建投流</button>
+      <button type="button" class="portal-tab" data-portal-view="orders">我的投流</button>
+      <button type="button" class="portal-tab" data-portal-view="transactions">资金明细</button>
+    </nav>
+
+    <div class="portal-header-right">
+      <div class="portal-balance-pill" title="当前可用 TON 余额">
+        <span>余额</span>
+        <strong id="header-balance">— TON</strong>
+      </div>
+      <button type="button" id="portal-user-chip" class="portal-user-chip" aria-label="账户信息">
+        <span id="portal-avatar" class="portal-avatar">TG</span>
+        <span class="portal-user-meta">
+          <strong id="portal-user-name">Telegram 用户</strong>
+          <small id="portal-user-handle">@—</small>
+        </span>
+      </button>
+      <button type="button" id="portal-logout" class="portal-icon-btn" aria-label="退出登录" title="退出登录">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 8l-4 4 4 4M6 12h9"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="portal-main">
+    <!-- 总览 -->
+    <section id="pv-dashboard" class="portal-view">
+      <div class="portal-welcome">
+        <div>
+          <span class="portal-kicker">DASHBOARD</span>
+          <h1>你好，<span id="welcome-name">投放伙伴</span></h1>
+          <p>这里是你的 Telegram Ads 投放概览。余额、订单和数据都会实时同步。</p>
+        </div>
+        <button type="button" class="portal-btn primary" data-portal-view="create">+ 创建投流</button>
+      </div>
+
+      <div class="portal-balance-card">
+        <div class="balance-card-main">
+          <span class="balance-label">可用余额</span>
+          <strong class="balance-value"><span id="dashboard-balance">—</span><small> TON</small></strong>
+          <span class="balance-hint">Gram 与 TON 1:1 计价 · 充值请联系专属顾问</span>
+        </div>
+        <div class="balance-card-side">
+          <div><span>累计消耗</span><strong id="dashboard-spent">—</strong></div>
+          <div><span>累计预算</span><strong id="dashboard-budget">—</strong></div>
+          <div><span>广告曝光</span><strong id="dashboard-views">—</strong></div>
+        </div>
+        <div class="balance-orbs" aria-hidden="true"><span></span><span></span><span></span></div>
+      </div>
+
+      <div class="portal-stat-grid">
+        <article class="portal-stat-card">
+          <span class="stat-icon mint">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V9m5 10V5m5 14v-7m5 7V3"/></svg>
+          </span>
+          <div><strong id="stat-active">0</strong><span>进行中投流</span></div>
+        </article>
+        <article class="portal-stat-card">
+          <span class="stat-icon blue">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+          </span>
+          <div><strong id="stat-orders">0</strong><span>累计订单</span></div>
+        </article>
+        <article class="portal-stat-card">
+          <span class="stat-icon violet">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </span>
+          <div><strong id="stat-views">0</strong><span>累计曝光</span></div>
+        </article>
+        <article class="portal-stat-card">
+          <span class="stat-icon amber">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M5 8h14M5 16h14"/><circle cx="12" cy="12" r="9"/></svg>
+          </span>
+          <div><strong id="stat-clicks">0</strong><span>累计点击</span></div>
+        </article>
+      </div>
+
+      <div class="portal-dashboard-grid">
+        <section class="portal-panel">
+          <div class="panel-head">
+            <div><h2>最近投流</h2><p>最新创建的广告订单</p></div>
+            <button type="button" class="portal-link-btn" data-portal-view="orders">查看全部 →</button>
+          </div>
+          <div id="dashboard-orders" class="dashboard-orders"></div>
+        </section>
+        <section class="portal-panel">
+          <div class="panel-head">
+            <div><h2>资金明细</h2><p>最近 6 笔余额变动</p></div>
+            <button type="button" class="portal-link-btn" data-portal-view="transactions">查看全部 →</button>
+          </div>
+          <div id="dashboard-transactions" class="dashboard-transactions"></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- 创建投流 -->
+    <section id="pv-create" class="portal-view" hidden>
+      <div class="portal-welcome compact">
+        <div>
+          <span class="portal-kicker">CREATE CAMPAIGN</span>
+          <h1>创建投流</h1>
+          <p>选择推广链接，填写广告内容与预算。系统会自动分配最优投放账号并提交 Telegram 审核。</p>
+        </div>
+        <span class="portal-secure-badge">官方广告渠道 · 自动分配账号</span>
+      </div>
+
+      <div class="create-layout">
+        <form id="create-form" class="create-form" novalidate>
+          <section class="portal-form-card">
+            <div class="form-card-head">
+              <span class="form-step">01</span>
+              <div><h2>推广链接</h2><p>由平台审核并分配，只能选择，不能自行输入</p></div>
+              <button type="button" class="info-dot" data-tip="推广链接由平台提前审核配置，避免填写错误或违规链接。你只能选择管理员分配给自己的链接。">?</button>
+            </div>
+            <div id="create-links" class="create-links"></div>
+            <div id="create-link-detail" class="create-link-detail" hidden></div>
+            <p id="create-links-empty" class="portal-empty" hidden>
+              暂无可用的推广链接。请联系专属顾问为你分配投放链接。
+            </p>
+          </section>
+
+          <section class="portal-form-card">
+            <div class="form-card-head">
+              <span class="form-step">02</span>
+              <div><h2>广告内容</h2><p>标题与文案会展示在 Telegram 广告卡片中</p></div>
+            </div>
+            <label class="portal-field">
+              <span class="portal-label">广告标题
+                <button type="button" class="info-dot" data-tip="广告卡片上显示的标题，建议突出频道/机器人/网站的核心价值。最多 128 字节（约 42 个汉字）。">?</button>
+              </span>
+              <input id="create-title" type="text" maxlength="128" placeholder="例如：发现城市里的好生意" required>
+            </label>
+            <label class="portal-field">
+              <span class="portal-label">广告文案
+                <button type="button" class="info-dot" data-tip="广告卡片正文，最多 160 个字符。写清楚用户点进来能得到什么，转化率更高。">?</button>
+              </span>
+              <textarea id="create-text" rows="3" maxlength="160" placeholder="用一句话说明你的频道/机器人/网站能为用户带来什么" required></textarea>
+              <span class="field-counter"><span id="create-text-count">0</span> / 160</span>
+            </label>
+
+            <div class="portal-photo-box">
+              <div class="photo-head">
+                <span class="portal-label">广告图片
+                  <button type="button" class="info-dot" data-tip="可选。建议尺寸 640×360（16:9）。上传图片不收费；使用 AI 生图每张扣费 0.08 TON。不上传图片时会展示推广对象头像。">?</button>
+                </span>
+                <span id="ai-price-label" class="photo-price">AI 生图 0.08 TON / 张</span>
+              </div>
+              <div id="create-photo-preview" class="photo-preview" hidden>
+                <img id="create-photo-image" alt="广告图片预览">
+                <div class="photo-preview-actions">
+                  <button type="button" id="create-photo-clear" class="portal-btn small ghost">移除图片</button>
+                </div>
+              </div>
+              <div id="create-photo-drop" class="photo-drop">
+                <label class="photo-upload">
+                  <input id="create-photo-file" type="file" accept="image/jpeg,image/png,image/webp">
+                  <span class="photo-upload-icon">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0 4 4m-4-4L8 8M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+                  </span>
+                  <strong>上传图片</strong>
+                  <small>JPG / PNG · 自动裁剪为 640×360</small>
+                </label>
+                <button type="button" id="create-ai-open" class="photo-ai">
+                  <span class="photo-ai-icon">✦</span>
+                  <strong>AI 生成图片</strong>
+                  <small>输入主题，一键生成广告图</small>
+                </button>
+              </div>
+              <label class="portal-check">
+                <input id="create-show-userpic" type="checkbox" checked>
+                没有图片时显示推广对象头像
+              </label>
+            </div>
+          </section>
+
+          <section class="portal-form-card">
+            <div class="form-card-head">
+              <span class="form-step">03</span>
+              <div><h2>出价与预算</h2><p>金额以 Gram 计价，1 Gram = 1 TON</p></div>
+            </div>
+            <div class="create-price-grid">
+              <label class="portal-field">
+                <span class="portal-label">CPM <em>in Gram</em>
+                  <button type="button" class="info-dot" data-tip="CPM 是每 1000 次广告展示的价格，相当于你的出价。数值越高，越容易获得展示机会。最低 0.1 Gram。">?</button>
+                </span>
+                <div class="input-unit">
+                  <input id="create-cpm" type="number" min="0.1" step="0.001" inputmode="decimal" placeholder="0.100" required>
+                  <span>Gram</span>
+                </div>
+                <span id="cpm-hint" class="field-hint">最低 0.1 Gram · 按千次展示计费</span>
+              </label>
+              <label class="portal-field">
+                <span class="portal-label">Initial budget <em>in Gram</em>
+                  <button type="button" class="info-dot" data-tip="本次投流的总预算，从账户余额中一次性预扣。广告消耗达到预算后自动停止；删除订单后未消耗部分会退回余额。">?</button>
+                </span>
+                <div class="input-unit">
+                  <input id="create-budget" type="number" min="1" step="0.01" inputmode="decimal" placeholder="100.00" required>
+                  <span>Gram</span>
+                </div>
+                <span id="budget-hint" class="field-hint">预算消耗完自动停止</span>
+              </label>
+            </div>
+            <label class="portal-field">
+              <span class="portal-label">每日展示次数 / 用户
+                <button type="button" class="info-dot" data-tip="同一用户每天最多看到几次你的广告。留空表示不限制；次数越少，投放越克制。">?</button>
+              </span>
+              <select id="create-frequency">
+                <option value="">不限制</option>
+                <option value="1">1 次 / 天</option>
+                <option value="2">2 次 / 天</option>
+                <option value="3">3 次 / 天</option>
+                <option value="4">4 次 / 天</option>
+              </select>
+            </label>
+
+            <div class="cost-box">
+              <div class="cost-row"><span>初始预算</span><strong id="cost-budget">— TON</strong></div>
+              <div class="cost-row"><span>AI 图片费</span><strong id="cost-image">0 TON</strong></div>
+              <div class="cost-row total"><span>本次需要余额</span><strong id="cost-total">— TON</strong></div>
+              <div class="cost-row balance"><span>当前余额</span><strong id="cost-balance">— TON</strong></div>
+              <p id="cost-warning" class="cost-warning" hidden></p>
+            </div>
+
+            <button type="submit" id="create-submit" class="portal-btn primary block">
+              提交投流
+            </button>
+            <p class="submit-note">提交后将自动进入 Telegram 审核。审核通过后开始投放。</p>
+            <div id="create-result" class="portal-result" hidden></div>
+          </section>
+        </form>
+
+        <aside class="create-aside">
+          <div class="preview-sticky">
+            <div class="preview-head">
+              <h2>广告预览</h2>
+              <span>Telegram 信息流效果</span>
+            </div>
+            <div class="tg-preview">
+              <div class="tg-preview-wallpaper" aria-hidden="true"></div>
+              <div class="tg-preview-card">
+                <div id="tg-preview-image" class="tg-preview-image" hidden>
+                  <img id="tg-preview-img" alt="广告预览图">
+                  <span class="tg-preview-ad">Ad</span>
+                </div>
+                <div class="tg-preview-body">
+                  <div class="tg-preview-head">
+                    <span id="tg-preview-avatar" class="tg-preview-avatar">TG</span>
+                    <div>
+                      <strong id="tg-preview-title">你的广告标题</strong>
+                      <small id="tg-preview-link">推广链接</small>
+                    </div>
+                  </div>
+                  <p id="tg-preview-text">广告文案会显示在这里。写清楚用户点击后能得到什么。</p>
+                  <span class="tg-preview-cta">查看详情</span>
+                </div>
+              </div>
+              <span class="tg-preview-note">Sponsored</span>
+            </div>
+            <div class="preview-tips">
+              <h3>投放小贴士</h3>
+              <ul>
+                <li>标题控制在 20 字以内，手机端展示更完整。</li>
+                <li>文案突出利益点，避免夸张承诺。</li>
+                <li>CPM 出价越高，获得展示的机会越大。</li>
+                <li>首次投放建议先用小预算测试素材。</li>
+              </ul>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 我的投流 -->
+    <section id="pv-orders" class="portal-view" hidden>
+      <div class="portal-welcome compact">
+        <div>
+          <span class="portal-kicker">MY CAMPAIGNS</span>
+          <h1>我的投流</h1>
+          <p>查看投放状态、消耗与曝光数据。可暂停、恢复、编辑或删除订单。</p>
+        </div>
+        <div class="orders-head-actions">
+          <button type="button" id="orders-refresh" class="portal-btn ghost">刷新数据</button>
+          <button type="button" class="portal-btn primary" data-portal-view="create">+ 创建投流</button>
+        </div>
+      </div>
+      <div class="orders-filter" role="tablist" aria-label="订单筛选">
+        <button type="button" class="orders-filter-btn active" data-order-filter="all">全部</button>
+        <button type="button" class="orders-filter-btn" data-order-filter="active">投放中</button>
+        <button type="button" class="orders-filter-btn" data-order-filter="paused">已暂停</button>
+        <button type="button" class="orders-filter-btn" data-order-filter="review">审核中</button>
+        <button type="button" class="orders-filter-btn" data-order-filter="ended">已结束</button>
+      </div>
+      <div id="orders-list" class="orders-list"></div>
+      <div id="orders-empty" class="portal-empty-card" hidden>
+        <span class="empty-icon">✦</span>
+        <h2>还没有投流订单</h2>
+        <p>选择推广链接，创建你的第一个 Telegram 广告。</p>
+        <button type="button" class="portal-btn primary" data-portal-view="create">创建投流</button>
+      </div>
+    </section>
+
+    <!-- 资金明细 -->
+    <section id="pv-transactions" class="portal-view" hidden>
+      <div class="portal-welcome compact">
+        <div>
+          <span class="portal-kicker">BALANCE</span>
+          <h1>资金明细</h1>
+          <p>查看每一笔充值、消费与退款记录。余额单位为 TON。</p>
+        </div>
+        <div class="transactions-balance">
+          <span>可用余额</span>
+          <strong id="transactions-balance">— TON</strong>
+        </div>
+      </div>
+      <section class="portal-panel">
+        <div class="panel-head">
+          <div><h2>全部记录</h2><p>最近 200 笔余额变动</p></div>
+          <button type="button" id="transactions-refresh" class="portal-btn ghost small">刷新</button>
+        </div>
+        <div id="transactions-list" class="transactions-list"></div>
+      </section>
+    </section>
+  </main>
+
+  <footer class="portal-footer">
+    <p>© 2026 TG流量引擎 · 广告最终审核与投放由 Telegram 官方完成</p>
+    <div><a href="/">官网首页</a><a href="/portal">用户中心</a></div>
+  </footer>
+
+  <dialog id="ai-dialog" class="portal-dialog ai-dialog">
+    <div class="dialog-head">
+      <div><h2>AI 生成广告图</h2><p>每生成一张扣费 <strong id="ai-dialog-price">0.08 TON</strong>，生成成功后立即计费。</p></div>
+      <button type="button" id="ai-dialog-close" class="dialog-close" aria-label="关闭">×</button>
+    </div>
+    <div class="ai-dialog-layout">
+      <div class="ai-dialog-form">
+        <label class="portal-field">
+          <span class="portal-label">画面主题 / 元素
+            <button type="button" class="info-dot" data-tip="描述希望画面出现的内容，例如：城市夜景、霓虹光效、人物剪影、产品特写、留出左侧文字空间。">?</button>
+          </span>
+          <textarea id="ai-extra" rows="3" maxlength="200" placeholder="例如：夜晚城市天际线，霓虹灯光，科技感，画面右侧留白"></textarea>
+        </label>
+        <fieldset class="ai-style-field">
+          <legend>图片风格</legend>
+          <div class="ai-style-chips">
+            <label><input type="radio" name="ai-style" value="tech" checked><span>科技感</span></label>
+            <label><input type="radio" name="ai-style" value="minimal"><span>极简</span></label>
+            <label><input type="radio" name="ai-style" value="photo"><span>写实摄影</span></label>
+            <label><input type="radio" name="ai-style" value="illustration"><span>插画</span></label>
+            <label><input type="radio" name="ai-style" value="luxury"><span>黑金轻奢</span></label>
+            <label><input type="radio" name="ai-style" value="gradient"><span>渐变流体</span></label>
+          </div>
+        </fieldset>
+        <label class="portal-field">
+          <span class="portal-label">主题色</span>
+          <select id="ai-theme-color">
+            <option value="auto">自动搭配</option>
+            <option value="#2f80ed">科技蓝</option>
+            <option value="#00a8a8">青绿色</option>
+            <option value="#27ae60">翡翠绿</option>
+            <option value="#8e44ad">紫罗兰</option>
+            <option value="#f2994a">暖橙色</option>
+            <option value="#1f1f1f">黑金色</option>
+          </select>
+        </label>
+        <button type="button" id="ai-generate" class="portal-btn primary block">
+          生成图片 · <span id="ai-generate-price">0.08 TON</span>
+        </button>
+        <div id="ai-result" class="portal-result" hidden></div>
+      </div>
+      <div class="ai-dialog-preview">
+        <div id="ai-preview-frame" class="ai-preview-frame">
+          <div id="ai-preview-placeholder" class="ai-preview-placeholder">
+            <span>✦</span>
+            <p>生成的图片会显示在这里</p>
+          </div>
+          <img id="ai-preview-image" alt="AI 生成的广告图" hidden>
+        </div>
+        <div class="ai-preview-actions">
+          <button type="button" id="ai-regenerate" class="portal-btn ghost" disabled>再生成一张</button>
+          <button type="button" id="ai-use" class="portal-btn primary" disabled>使用这张图</button>
+        </div>
+        <p class="portal-muted small">生成结果会自动裁剪为 640×360，可直接用于 Telegram Ads。</p>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="order-dialog" class="portal-dialog order-dialog">
+    <div class="dialog-head">
+      <div><h2 id="order-dialog-title">投流详情</h2><p id="order-dialog-subtitle"></p></div>
+      <button type="button" id="order-dialog-close" class="dialog-close" aria-label="关闭">×</button>
+    </div>
+    <div id="order-dialog-body" class="order-dialog-body"></div>
+  </dialog>
+
+  <div id="portal-toast" class="portal-toast" role="status" aria-live="polite" hidden></div>
+  <div id="portal-tooltip" class="portal-tooltip" role="tooltip" hidden></div>
+
+  <script src="/portal.js" defer></script>
+</body>
+</html>

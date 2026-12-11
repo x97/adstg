@@ -61,6 +61,14 @@ const state = {
   trafficTab: "records",
   trafficOrderFilter: "once",
   trafficLoaded: false,
+  portalAdmin: null,
+  portalAdminLoaded: false,
+  portalAdminUsers: [],
+  portalAdminLinks: [],
+  portalAdminOrders: [],
+  portalShareAd: null,
+  portalBalanceUser: null,
+  portalLinksUser: null,
   accountType: "telegram",
   accountTypeLoaded: { telegram: true, ads: false, ai: false },
   adsTab: "list",
@@ -157,7 +165,7 @@ async function api(path, options = {}) {
     payload = null;
   }
   if (response.status === 401) {
-    window.location.replace("/login");
+    window.location.replace("/admin/login");
   }
   if (!payload || payload.ok !== true) {
     const error = new Error(
@@ -322,6 +330,7 @@ function viewLoader(name) {
   if (name === "clones") return () => loadClones();
   if (name === "traffic") return () => loadTraffic();
   if (name === "ads") return () => loadAds();
+  if (name === "users") return () => loadPortalAdmin();
   return null;
 }
 
@@ -2648,7 +2657,7 @@ function renderTelegramLoginConfig() {
   badge.classList.toggle("ok", Boolean(data.active));
   badge.classList.toggle("warn", !data.active);
   $("telegram-login-note").textContent = data.active
-    ? "默认登录页只显示 Telegram 授权登录；密码入口保留在 /passwd_login。需要在 BotFather 用 /setdomain 将域名设置为 CHANNEL_TOOL_PUBLIC_URL 的域名。"
+    ? "默认登录页只显示 Telegram 授权登录；密码入口保留在 /admin/passwd_login。需要在 BotFather 用 /setdomain 将域名设置为 CHANNEL_TOOL_PUBLIC_URL 的域名。"
     : data.configured
       ? "请确认已在 BotFather 执行 /setdomain 并设置 CHANNEL_TOOL_PUBLIC_URL；填写允许用户 ID 后启用，密码登录会自动关闭。"
       : "请先在 BotFather 执行 /setdomain 并设置 CHANNEL_TOOL_PUBLIC_URL；启用后密码登录会自动关闭。";
@@ -2733,7 +2742,7 @@ $("logout-web").addEventListener("click", async () => {
   } catch (error) {
     // The cookie is cleared locally even if the server call fails.
   }
-  window.location.replace("/login");
+  window.location.replace("/admin/login");
 });
 
 // ---- mobile menu --------------------------------------------------------
@@ -5260,6 +5269,10 @@ function openAdDetail(ad) {
     );
     actions.append(submit);
   }
+  const share = makeEl("button", "ghost", "共享给用户");
+  share.type = "button";
+  share.addEventListener("click", () => void openPortalShareDialog(ad));
+  actions.append(share);
   const similar = makeEl("button", "ghost", "创建相似广告");
   similar.type = "button";
   similar.addEventListener("click", () =>
@@ -8085,3 +8098,616 @@ function setupDialogInteractions() {
 
 setupDialogInteractions();
 void boot();
+
+// ---- user portal admin --------------------------------------------------
+
+const PORTAL_STATUS_CLASSES = {
+  active: "ok",
+  in_review: "warn",
+  ready_for_review: "warn",
+  paused: "warn",
+  on_hold: "muted",
+  declined: "danger",
+  failed: "danger",
+  stopped: "muted",
+  deleted: "muted",
+  completed: "muted",
+  revoked: "muted",
+  creating: "warn",
+};
+
+function portalStatusBadge(status, label) {
+  return makeEl(
+    "span",
+    `status-badge ${PORTAL_STATUS_CLASSES[status] || "muted"}`,
+    label || status || "未知"
+  );
+}
+
+function portalKindLabel(kind) {
+  if (kind === "bot") return "机器人";
+  if (kind === "website") return "网站";
+  return "频道";
+}
+
+function portalUserLabel(user) {
+  if (!user) return "—";
+  if (user.username) return `@${user.username}`;
+  if (user.display_name) return user.display_name;
+  return `ID ${user.tg_user_id}`;
+}
+
+async function loadPortalAdmin(force = false) {
+  if (state.portalAdminLoaded && !force) {
+    renderPortalAdmin();
+    return;
+  }
+  try {
+    const data = await api("/api/admin/portal/overview");
+    state.portalAdmin = data;
+    state.portalAdminUsers = data.users || [];
+    state.portalAdminLinks = data.links || [];
+    state.portalAdminOrders = data.recent_orders || [];
+    state.portalAdminLoaded = true;
+    renderPortalAdmin();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function renderPortalAdmin() {
+  const data = state.portalAdmin;
+  if (!data) return;
+  const stats = data.stats || {};
+  const statsBox = $("portal-admin-stats");
+  statsBox.replaceChildren();
+  addMetric(statsBox, "用户数", fmtNumber(stats.user_count), "Telegram 授权用户");
+  addMetric(
+    statsBox,
+    "用户余额",
+    `${fmtNumber(Number(stats.balance_total_ton || 0))} TON`,
+    "全部用户可用余额"
+  );
+  addMetric(statsBox, "订单数", fmtNumber(stats.order_count), "用户投流 + 共享投流");
+  addMetric(statsBox, "进行中", fmtNumber(stats.active_order_count), "投放/审核/暂停");
+  addMetric(
+    statsBox,
+    "订单总预算",
+    `${fmtNumber(Number(stats.order_budget_total_ton || 0))} TON`,
+    "按用户输入统计"
+  );
+  addMetric(
+    statsBox,
+    "实际消耗",
+    `${fmtNumber(Number(stats.order_spent_total_ton || 0))} TON`,
+    "Telegram Ads 同步数据"
+  );
+
+  renderPortalAdminLinks();
+  renderPortalAdminUsers();
+  renderPortalAdminOrders();
+}
+
+function renderPortalAdminLinks() {
+  const container = $("portal-link-list");
+  container.replaceChildren();
+  if (!state.portalAdminLinks.length) {
+    container.append(makeEl("p", "muted", "还没有配置推广链接。"));
+    return;
+  }
+  for (const link of state.portalAdminLinks) {
+    const item = makeEl("div", "ads-token-item");
+    const body = makeEl("div", "ads-token-body");
+    const title = makeEl("span", "ads-token-name", link.title);
+    title.append(
+      makeEl("span", "muted small-text", ` · ${portalKindLabel(link.kind)}`)
+    );
+    body.append(title);
+    body.append(
+      makeEl(
+        "span",
+        "ads-token-meta",
+        `${link.url} · ${link.target_channels.length} 个目标频道 · ${link.user_count} 个用户可用`
+      )
+    );
+    if (link.description) {
+      body.append(makeEl("span", "ads-token-meta", link.description));
+    }
+    const actions = makeEl("div", "row end wrap");
+    actions.append(
+      portalStatusBadge(
+        link.is_active ? "active" : "stopped",
+        link.is_active ? "启用中" : "已停用"
+      )
+    );
+    const toggle = makeEl("button", "ghost small", link.is_active ? "停用" : "启用");
+    toggle.type = "button";
+    toggle.addEventListener("click", async () => {
+      try {
+        await api(`/api/admin/portal/links/${link.id}`, {
+          method: "PATCH",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ is_active: !link.is_active }),
+        });
+        await loadPortalAdmin(true);
+        toast(link.is_active ? "链接已停用" : "链接已启用");
+      } catch (error) {
+        toast(error.message, "error");
+      }
+    });
+    const remove = makeEl("button", "ghost small danger-text", "删除");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      if (!window.confirm(`删除推广链接「${link.title}」？用户将无法再选择它。`)) {
+        return;
+      }
+      try {
+        await api(`/api/admin/portal/links/${link.id}`, { method: "DELETE" });
+        await loadPortalAdmin(true);
+        toast("推广链接已删除");
+      } catch (error) {
+        toast(error.message, "error");
+      }
+    });
+    actions.append(toggle, remove);
+    item.append(body, actions);
+    container.append(item);
+  }
+}
+
+function renderPortalAdminUsers() {
+  const container = $("portal-user-list");
+  container.replaceChildren();
+  if (!state.portalAdminUsers.length) {
+    container.append(
+      makeEl("p", "muted", "还没有用户通过 Telegram 登录。把用户中心地址发给客户即可。")
+    );
+    return;
+  }
+  const wrap = makeEl("div", "table-wrap responsive-table");
+  const table = makeEl("table", "data-table");
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const label of ["用户", "Telegram ID", "余额", "订单", "状态", "操作"]) {
+    headRow.append(makeEl("th", null, label));
+  }
+  thead.append(headRow);
+  const tbody = document.createElement("tbody");
+  for (const user of state.portalAdminUsers) {
+    const row = document.createElement("tr");
+    const userCell = document.createElement("td");
+    userCell.dataset.label = "用户";
+    userCell.append(makeEl("div", "cell-title", user.display_name || "Telegram 用户"));
+    userCell.append(
+      makeEl("div", "cell-sub", user.username ? `@${user.username}` : "未设置用户名")
+    );
+    row.append(userCell);
+    row.append(makeEl("td", null, String(user.tg_user_id)));
+    row.append(makeEl("td", null, `${fmtNumber(Number(user.balance_ton || 0))} TON`));
+    row.append(makeEl("td", null, fmtNumber(user.order_count)));
+    const statusCell = document.createElement("td");
+    statusCell.append(
+      portalStatusBadge(user.is_blocked ? "failed" : "active", user.is_blocked ? "已停用" : "正常")
+    );
+    row.append(statusCell);
+    const actionCell = document.createElement("td");
+    actionCell.dataset.label = "操作";
+    const actions = makeEl("div", "row wrap");
+    const balance = makeEl("button", "tg-edit-btn", "调整余额");
+    balance.type = "button";
+    balance.addEventListener("click", () => openPortalBalanceDialog(user));
+    const links = makeEl("button", "tg-edit-btn", "分配链接");
+    links.type = "button";
+    links.addEventListener("click", () => void openPortalLinksDialog(user));
+    const orders = makeEl("button", "tg-edit-btn", "查看订单");
+    orders.type = "button";
+    orders.addEventListener("click", () => void openPortalUserOrders(user));
+    const block = makeEl(
+      "button",
+      user.is_blocked ? "tg-edit-btn" : "tg-edit-btn danger-text",
+      user.is_blocked ? "启用账号" : "停用账号"
+    );
+    block.type = "button";
+    block.addEventListener("click", async () => {
+      const next = !user.is_blocked;
+      if (next && !window.confirm(`停用 ${portalUserLabel(user)}？停用后无法登录用户中心。`)) {
+        return;
+      }
+      try {
+        await api(`/api/admin/portal/users/${user.id}/blocked`, {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ blocked: next }),
+        });
+        await loadPortalAdmin(true);
+        toast(next ? "用户已停用" : "用户已启用");
+      } catch (error) {
+        toast(error.message, "error");
+      }
+    });
+    actions.append(balance, links, orders, block);
+    actionCell.append(actions);
+    row.append(actionCell);
+    tbody.append(row);
+  }
+  table.append(thead, tbody);
+  wrap.append(table);
+  container.append(wrap);
+}
+
+function renderPortalAdminOrders() {
+  const container = $("portal-admin-orders");
+  container.replaceChildren();
+  if (!state.portalAdminOrders.length) {
+    container.append(makeEl("p", "muted", "还没有用户投流订单。"));
+    return;
+  }
+  const table = makeEl("table", "data-table");
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const label of ["用户", "广告", "状态", "预算", "消耗", "投放账号", "来源", "操作"]) {
+    headRow.append(makeEl("th", null, label));
+  }
+  thead.append(headRow);
+  const tbody = document.createElement("tbody");
+  for (const order of state.portalAdminOrders) {
+    const row = document.createElement("tr");
+    const userCell = document.createElement("td");
+    userCell.dataset.label = "用户";
+    userCell.append(makeEl("div", "cell-title", order.owner_username ? `@${order.owner_username}` : `ID ${order.owner_tg_user_id}`));
+    userCell.append(makeEl("div", "cell-sub", `用户 #${order.user_id}`));
+    row.append(userCell);
+    const adCell = document.createElement("td");
+    adCell.dataset.label = "广告";
+    adCell.append(makeEl("div", "cell-title", order.title || "未命名广告"));
+    adCell.append(makeEl("div", "cell-sub", `#${order.ad_id || "—"} · ${order.link_title || "—"}`));
+    row.append(adCell);
+    const statusCell = document.createElement("td");
+    statusCell.append(portalStatusBadge(order.status, order.status_label));
+    row.append(statusCell);
+    row.append(makeEl("td", null, `${fmtNumber(Number(order.budget_input || 0))} TON`));
+    row.append(makeEl("td", null, `${fmtNumber(Number(order.spent_budget || 0))} TON`));
+    const accountCell = document.createElement("td");
+    accountCell.append(makeEl("div", "cell-sub", order.ads_account_title || order.ads_account_id || "—"));
+    accountCell.append(makeEl("div", "cell-sub", order.ads_account_id || ""));
+    row.append(accountCell);
+    row.append(makeEl("td", null, order.source === "admin_share" ? "管理员共享" : "用户创建"));
+    const actionCell = document.createElement("td");
+    actionCell.dataset.label = "操作";
+    const detail = makeEl("button", "tg-edit-btn", "详情");
+    detail.type = "button";
+    detail.addEventListener("click", () => showPortalOrderDetail(order));
+    actionCell.append(detail);
+    if (order.source === "admin_share") {
+      const revoke = makeEl("button", "tg-edit-btn danger-text", "收回");
+      revoke.type = "button";
+      revoke.addEventListener("click", async () => {
+        if (!window.confirm("收回该共享投流？用户将立即失去管理权限。")) return;
+        try {
+          await api(`/api/admin/portal/orders/${order.id}/revoke`, {
+            method: "POST",
+          });
+          await loadPortalAdmin(true);
+          toast("共享投流已收回");
+        } catch (error) {
+          toast(error.message, "error");
+        }
+      });
+      actionCell.append(revoke);
+    }
+    row.append(actionCell);
+    tbody.append(row);
+  }
+  table.append(thead, tbody);
+  container.append(table);
+}
+
+function openPortalBalanceDialog(user) {
+  state.portalBalanceUser = user;
+  $("portal-balance-user").textContent = `${portalUserLabel(user)} · 当前余额 ${fmtNumber(Number(user.balance_ton || 0))} TON`;
+  $("portal-balance-form").reset();
+  $("portal-balance-result").hidden = true;
+  $("portal-balance-dialog").showModal();
+}
+
+async function submitPortalBalance(event) {
+  event.preventDefault();
+  const user = state.portalBalanceUser;
+  if (!user) return;
+  const amount = $("portal-balance-amount").value.trim();
+  const note = $("portal-balance-note").value.trim();
+  const form = $("portal-balance-form");
+  withBusy(form, true);
+  try {
+    const data = await api(`/api/admin/portal/users/${user.id}/balance`, {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ amount, note }),
+    });
+    showResult(
+      $("portal-balance-result"),
+      `调整完成，当前余额 ${fmtNumber(Number(data.user.balance_ton || 0))} TON`,
+      false
+    );
+    await loadPortalAdmin(true);
+  } catch (error) {
+    showResult($("portal-balance-result"), error.message, true);
+  } finally {
+    withBusy(form, false);
+  }
+}
+
+async function openPortalLinksDialog(user) {
+  try {
+    const detail = await api(`/api/admin/portal/users/${user.id}`);
+    state.portalLinksUser = detail.user;
+    $("portal-links-user").textContent = `${portalUserLabel(detail.user)} · 勾选允许使用的推广链接`;
+    const box = $("portal-links-options");
+    box.replaceChildren();
+    const assigned = new Set(detail.assigned_link_ids || []);
+    for (const link of detail.links || []) {
+      const label = makeEl("label", "checkbox");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = String(link.id);
+      input.checked = assigned.has(link.id);
+      label.append(input);
+      label.append(
+        document.createTextNode(
+          ` ${link.title}（${portalKindLabel(link.kind)}）${link.is_active ? "" : " · 已停用"}`
+        )
+      );
+      box.append(label);
+    }
+    if (!(detail.links || []).length) {
+      box.append(makeEl("p", "muted", "还没有推广链接，请先在上方添加。"));
+    }
+    $("portal-links-result").hidden = true;
+    $("portal-links-dialog").showModal();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function submitPortalLinks(event) {
+  event.preventDefault();
+  const user = state.portalLinksUser;
+  if (!user) return;
+  const linkIds = Array.from(
+    $("portal-links-options").querySelectorAll('input[type="checkbox"]:checked')
+  ).map((input) => Number(input.value));
+  const form = $("portal-links-form");
+  withBusy(form, true);
+  try {
+    await api(`/api/admin/portal/users/${user.id}/links`, {
+      method: "PUT",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ link_ids: linkIds }),
+    });
+    showResult($("portal-links-result"), "推广链接权限已保存", false);
+    await loadPortalAdmin(true);
+  } catch (error) {
+    showResult($("portal-links-result"), error.message, true);
+  } finally {
+    withBusy(form, false);
+  }
+}
+
+async function openPortalUserOrders(user) {
+  try {
+    const detail = await api(`/api/admin/portal/users/${user.id}`);
+    $("portal-orders-title").textContent = `${portalUserLabel(detail.user)} 的投流`;
+    const body = $("portal-orders-body");
+    body.replaceChildren();
+    body.append(
+      makeEl(
+        "p",
+        "muted",
+        `余额 ${fmtNumber(Number(detail.user.balance_ton || 0))} TON · ${detail.orders.length} 个订单`
+      )
+    );
+    if (!detail.orders.length) {
+      body.append(makeEl("p", "muted", "该用户还没有投流订单。"));
+    } else {
+      for (const order of detail.orders) {
+        body.append(renderAdminOrderCard(order));
+      }
+    }
+    $("portal-orders-dialog").showModal();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function renderAdminOrderCard(order) {
+  const card = makeEl("div", "ads-token-item");
+  const body = makeEl("div", "ads-token-body");
+  const title = makeEl("span", "ads-token-name", order.title || "未命名广告");
+  title.append(makeEl("span", "muted small-text", ` · #${order.id}`));
+  body.append(title);
+  body.append(
+    makeEl(
+      "span",
+      "ads-token-meta",
+      `预算 ${fmtNumber(Number(order.budget_input || 0))} TON · CPM ${order.cpm_input} · 消耗 ${fmtNumber(Number(order.spent_budget || 0))} TON · 曝光 ${fmtNumber(order.views)}`
+    )
+  );
+  body.append(
+    makeEl(
+      "span",
+      "ads-token-meta",
+      `投放账号：${order.ads_account_title || "—"}（${order.ads_account_id || "—"}）· ${order.source === "admin_share" ? "管理员共享" : "用户创建"}`
+    )
+  );
+  const actions = makeEl("div", "row end wrap");
+  actions.append(portalStatusBadge(order.status, order.status_label));
+  const detail = makeEl("button", "tg-edit-btn", "详情");
+  detail.type = "button";
+  detail.addEventListener("click", () => showPortalOrderDetail(order));
+  actions.append(detail);
+  if (order.source === "admin_share") {
+    const revoke = makeEl("button", "tg-edit-btn danger-text", "收回");
+    revoke.type = "button";
+    revoke.addEventListener("click", async () => {
+      if (!window.confirm("收回该共享投流？")) return;
+      try {
+        await api(`/api/admin/portal/orders/${order.id}/revoke`, { method: "POST" });
+        await loadPortalAdmin(true);
+        $("portal-orders-dialog").close();
+        toast("共享投流已收回");
+      } catch (error) {
+        toast(error.message, "error");
+      }
+    });
+    actions.append(revoke);
+  }
+  card.append(body, actions);
+  return card;
+}
+
+function showPortalOrderDetail(order) {
+  $("portal-orders-title").textContent = `投流详情 · #${order.id}`;
+  const body = $("portal-orders-body");
+  body.replaceChildren();
+  const grid = makeEl("div", "metric-grid");
+  addMetric(grid, "用户", order.owner_username ? `@${order.owner_username}` : `ID ${order.owner_tg_user_id}`);
+  addMetric(grid, "状态", order.status_label);
+  addMetric(grid, "广告 ID", order.ad_id || "—");
+  addMetric(grid, "投放账号", order.ads_account_title || "—", order.ads_account_id || "");
+  addMetric(grid, "用户输入预算", `${fmtNumber(Number(order.budget_input || 0))} TON`);
+  addMetric(grid, "下单预算", `${fmtNumber(Number(order.budget_ordered || 0))} TON`);
+  addMetric(grid, "用户输入 CPM", order.cpm_input);
+  addMetric(grid, "下单 CPM", order.cpm_ordered);
+  addMetric(grid, "已消耗", `${fmtNumber(Number(order.spent_budget || 0))} TON`);
+  addMetric(grid, "剩余预算", `${fmtNumber(Number(order.remaining_budget || 0))} TON`);
+  addMetric(grid, "曝光", fmtNumber(order.views));
+  addMetric(grid, "点击", fmtNumber(order.clicks));
+  body.append(grid);
+  if (order.promote_url) {
+    const link = makeEl("a", null, order.promote_url);
+    link.href = order.promote_url;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    body.append(link);
+  }
+  if (order.text) body.append(makeEl("p", null, order.text));
+  if (order.decline_reason) {
+    body.append(
+      makeEl(
+        "p",
+        "muted",
+        `审核意见：${[order.decline_reason.text, order.decline_reason.description].filter(Boolean).join(" · ")}`
+      )
+    );
+  }
+  if (order.error) body.append(makeEl("p", "danger-text", `错误：${order.error}`));
+  if (order.shared_note) body.append(makeEl("p", "muted", `共享备注：${order.shared_note}`));
+  $("portal-orders-dialog").showModal();
+}
+
+async function openPortalShareDialog(ad) {
+  if (!state.portalAdminLoaded) await loadPortalAdmin();
+  const select = $("portal-share-user");
+  select.replaceChildren();
+  for (const user of state.portalAdminUsers) {
+    if (user.is_blocked) continue;
+    select.append(
+      new Option(`${portalUserLabel(user)} · ${fmtNumber(Number(user.balance_ton || 0))} TON`, String(user.id))
+    );
+  }
+  if (!select.options.length) {
+    toast("还没有可用的 Telegram 用户，请让用户先登录用户中心", "error");
+    return;
+  }
+  state.portalShareAd = ad;
+  $("portal-share-ad").textContent = `${ad.title || "未命名广告"} · #${ad.ad_id} · ${ad.status_label || ad.status}`;
+  $("portal-share-form").reset();
+  $("portal-share-result").hidden = true;
+  $("portal-share-dialog").showModal();
+}
+
+async function submitPortalShare(event) {
+  event.preventDefault();
+  const ad = state.portalShareAd;
+  if (!ad) return;
+  const form = $("portal-share-form");
+  withBusy(form, true);
+  try {
+    await api("/api/admin/portal/orders/share", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        account_id: ad.account_id,
+        ad_id: ad.ad_id,
+        user_id: Number($("portal-share-user").value),
+        note: $("portal-share-note").value.trim(),
+      }),
+    });
+    showResult($("portal-share-result"), "共享成功，用户已可在用户中心管理该投流", false);
+    await loadPortalAdmin(true);
+    toast("投流已共享给用户");
+  } catch (error) {
+    showResult($("portal-share-result"), error.message, true);
+  } finally {
+    withBusy(form, false);
+  }
+}
+
+$("portal-admin-refresh").addEventListener("click", () => {
+  state.portalAdminLoaded = false;
+  void loadPortalAdmin(true);
+});
+$("portal-link-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  withBusy(form, true);
+  try {
+    await api("/api/admin/portal/links", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        title: $("portal-link-title").value.trim(),
+        url: $("portal-link-url").value.trim(),
+        kind: $("portal-link-kind").value,
+        target_channels: $("portal-link-targets").value.trim(),
+        description: $("portal-link-description").value.trim(),
+        is_active: true,
+      }),
+    });
+    form.reset();
+    showResult($("portal-link-result"), "推广链接已添加", false);
+    await loadPortalAdmin(true);
+  } catch (error) {
+    showResult($("portal-link-result"), error.message, true);
+  } finally {
+    withBusy(form, false);
+  }
+});
+$("portal-orders-sync").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  setBusyButton(button, true, "同步中…");
+  try {
+    const data = await api("/api/admin/portal/sync", { method: "POST" });
+    await loadPortalAdmin(true);
+    toast(`已同步 ${data.synced} 个投流订单`);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setBusyButton(button, false);
+  }
+});
+
+for (const [closeId, dialogId] of [
+  ["portal-balance-close", "portal-balance-dialog"],
+  ["portal-balance-cancel", "portal-balance-dialog"],
+  ["portal-links-close", "portal-links-dialog"],
+  ["portal-links-cancel", "portal-links-dialog"],
+  ["portal-orders-close", "portal-orders-dialog"],
+  ["portal-share-close", "portal-share-dialog"],
+  ["portal-share-cancel", "portal-share-dialog"],
+]) {
+  $(closeId).addEventListener("click", () => $(dialogId).close());
+}
+$("portal-balance-form").addEventListener("submit", submitPortalBalance);
+$("portal-links-form").addEventListener("submit", submitPortalLinks);
+$("portal-share-form").addEventListener("submit", submitPortalShare);
