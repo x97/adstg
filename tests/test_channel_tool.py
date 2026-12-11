@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import stat
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -380,6 +381,183 @@ async def test_store_created_channel_and_transfer(tmp_path: Any) -> None:
         channel = await store.get_channel(200)
         assert channel["owner"] is None
         assert channel["creator"]["session_name"] == "acc1"
+
+
+async def test_store_sync_persists_about_and_avatar(tmp_path: Any) -> None:
+    async with _open_store(tmp_path) as store:
+        await store.apply_sync(
+            [
+                {
+                    "session_name": "acc1",
+                    "account": _account(1, "one"),
+                    "channels": [
+                        {
+                            **_channel(100, "C100"),
+                            "about": "频道简介",
+                            "about_fetched": True,
+                            "avatar": b"\xff\xd8\xff\xe0avatar",
+                            "avatar_media_type": "image/jpeg",
+                            "avatar_fetched": True,
+                        }
+                    ],
+                }
+            ]
+        )
+        channel = await store.get_channel(100)
+        assert channel["about"] == "频道简介"
+        assert channel["about_updated_at"]
+        assert channel["avatar_available"] is True
+        photo = await store.get_entity_photo("channel", 100, "avatar")
+        assert photo is not None
+        assert photo["data"] == b"\xff\xd8\xff\xe0avatar"
+        assert photo["media_type"] == "image/jpeg"
+
+        # A failed avatar fetch keeps the old bytes; empty about is persisted.
+        await store.apply_sync(
+            [
+                {
+                    "session_name": "acc1",
+                    "account": _account(1, "one"),
+                    "channels": [
+                        {
+                            **_channel(100, "C100"),
+                            "about": "",
+                            "about_fetched": True,
+                            "avatar_fetched": False,
+                        }
+                    ],
+                }
+            ]
+        )
+        channel = await store.get_channel(100)
+        assert channel["about"] == ""
+        assert channel["avatar_available"] is True
+        photo = await store.get_entity_photo("channel", 100, "avatar")
+        assert photo is not None
+        assert photo["data"] == b"\xff\xd8\xff\xe0avatar"
+
+        # A confirmed missing avatar is recorded as unavailable.
+        await store.apply_sync(
+            [
+                {
+                    "session_name": "acc1",
+                    "account": _account(1, "one"),
+                    "channels": [
+                        {
+                            **_channel(100, "C100"),
+                            "avatar": None,
+                            "avatar_fetched": True,
+                        }
+                    ],
+                }
+            ]
+        )
+        channel = await store.get_channel(100)
+        assert channel["avatar_available"] is False
+        photo = await store.get_entity_photo("channel", 100, "avatar")
+        assert photo is not None
+        assert photo["data"] is None
+
+
+async def test_store_migrates_legacy_channel_columns(tmp_path: Any) -> None:
+    db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE channels (
+            channel_id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL,
+            username TEXT,
+            kind TEXT NOT NULL,
+            creator_session TEXT,
+            creator_source TEXT,
+            transferred_to_username TEXT,
+            transferred_to_user_id INTEGER,
+            transferred_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        INSERT INTO channels (
+            channel_id, title, username, kind, created_at, updated_at
+        ) VALUES (100, 'Legacy', NULL, 'channel', '2026-01-01', '2026-01-01');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = ChannelStore(str(db))
+    await store.init()
+    try:
+        columns = {
+            row["name"]
+            for row in store._conn.execute("PRAGMA table_info(channels)")
+        }
+        assert {"about", "about_updated_at"} <= columns
+        tables = {
+            row["name"]
+            for row in store._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert "entity_photos" in tables
+        channel = await store.get_channel(100)
+        assert channel["title"] == "Legacy"
+        assert channel["about"] is None
+        assert channel["avatar_available"] is None
+    finally:
+        await store.close()
+
+    # Re-opening the migrated database must stay idempotent.
+    store = ChannelStore(str(db))
+    await store.init()
+    try:
+        assert (await store.get_channel(100))["title"] == "Legacy"
+    finally:
+        await store.close()
+
+
+async def test_store_created_channel_persists_about_and_absent_avatar(
+    tmp_path: Any,
+) -> None:
+    async with _open_store(tmp_path) as store:
+        await store.record_created_channel(
+            "acc1",
+            _account(1, "one"),
+            _channel(200, "C200"),
+            about="新频道简介",
+            avatar_absent=True,
+        )
+        channel = await store.get_channel(200)
+        assert channel["about"] == "新频道简介"
+        assert channel["about_updated_at"]
+        assert channel["avatar_available"] is False
+        photo = await store.get_entity_photo("channel", 200, "avatar")
+        assert photo is not None
+        assert photo["data"] is None
+
+
+async def test_store_update_channel_meta_persists_about_and_avatar(
+    tmp_path: Any,
+) -> None:
+    async with _open_store(tmp_path) as store:
+        await store.record_created_channel(
+            "acc1", _account(1, "one"), _channel(200, "C200")
+        )
+        await store.update_channel_meta(
+            200,
+            title="新标题",
+            about="改后简介",
+            avatar=b"\x89PNG\r\n\x1a\navatar",
+            avatar_media_type="image/png",
+        )
+        channel = await store.get_channel(200)
+        assert channel["title"] == "新标题"
+        assert channel["about"] == "改后简介"
+        assert channel["avatar_available"] is True
+        photo = await store.get_entity_photo("channel", 200, "avatar")
+        assert photo is not None
+        assert photo["data"] == b"\x89PNG\r\n\x1a\navatar"
+        assert photo["media_type"] == "image/png"
 
 
 async def test_store_file_permissions(tmp_path: Any) -> None:
@@ -923,6 +1101,145 @@ async def test_manager_sync_aggregates_and_dedupes(tmp_path: Any) -> None:
         assert acc1.list_calls == 1
 
 
+class FakeChannelReadService:
+    def __init__(self) -> None:
+        self.about_calls = 0
+        self.photo_calls = 0
+        self.snapshot_calls = 0
+
+    async def channel_about(self, channel_ref: str) -> str:
+        self.about_calls += 1
+        return "频道简介"
+
+    async def channel_photo(self, channel_ref: str) -> bytes:
+        self.photo_calls += 1
+        return b"\xff\xd8\xff\xe0photo"
+
+    async def channel_snapshot(self, channel_ref: str) -> dict[str, Any]:
+        self.snapshot_calls += 1
+        return {
+            "id": 100,
+            "title": "New Title",
+            "username": "new_name",
+            "kind": "channel",
+            "is_owner": True,
+            "about": "新简介",
+            "about_fetched": True,
+            "avatar": b"\x89PNG\r\n\x1a\navatar",
+            "avatar_media_type": "image/png",
+            "avatar_fetched": True,
+            "warnings": [],
+        }
+
+
+async def test_manager_channel_reads_are_db_first(tmp_path: Any) -> None:
+    async with _open_manager(tmp_path) as manager:
+        await manager._store.upsert_account(
+            "acc1", _account(1, "one")
+        )
+        await manager._store.apply_sync(
+            [
+                {
+                    "session_name": "acc1",
+                    "account": _account(1, "one"),
+                    "channels": [_channel(100, "C100")],
+                }
+            ]
+        )
+        fake = FakeChannelReadService()
+
+        async def ensure_authorized(session_name: str) -> Any:
+            return fake
+
+        manager.ensure_authorized = ensure_authorized  # type: ignore[method-assign]
+
+        assert await manager.channel_about(100) == {"about": "频道简介"}
+        assert await manager.channel_about(100) == {"about": "频道简介"}
+        assert fake.about_calls == 1
+
+        first = await manager.channel_photo(100)
+        second = await manager.channel_photo(100)
+        assert first == second == b"\xff\xd8\xff\xe0photo"
+        assert fake.photo_calls == 1
+
+
+async def test_manager_refresh_channel_updates_store(tmp_path: Any) -> None:
+    async with _open_manager(tmp_path) as manager:
+        await manager._store.upsert_account(
+            "acc1", _account(1, "one")
+        )
+        await manager._store.apply_sync(
+            [
+                {
+                    "session_name": "acc1",
+                    "account": _account(1, "one"),
+                    "channels": [_channel(100, "C100")],
+                }
+            ]
+        )
+        fake = FakeChannelReadService()
+
+        async def ensure_authorized(session_name: str) -> Any:
+            return fake
+
+        manager.ensure_authorized = ensure_authorized  # type: ignore[method-assign]
+
+        result = await manager.refresh_channel(100)
+        assert fake.snapshot_calls == 1
+        channel = result["channel"]
+        assert channel["title"] == "New Title"
+        assert channel["username"] == "new_name"
+        assert channel["about"] == "新简介"
+        assert channel["avatar_available"] is True
+        photo = await manager._store.get_entity_photo(
+            "channel", 100, "avatar"
+        )
+        assert photo is not None
+        assert photo["data"] == b"\x89PNG\r\n\x1a\navatar"
+
+
+async def test_manager_edit_channel_persists_about_and_photo(
+    tmp_path: Any,
+) -> None:
+    async with _open_manager(tmp_path) as manager:
+        acc = FakeAccountService("acc1", _account(1, "one"))
+
+        async def edit_channel(channel_ref: str, **kwargs: Any) -> dict[str, Any]:
+            return {
+                "channel": {
+                    "id": 100,
+                    "title": "C100",
+                    "username": None,
+                    "kind": "channel",
+                    "is_owner": True,
+                },
+                "changed": ["about", "photo"],
+                "message": "修改成功",
+            }
+
+        acc.edit_channel = edit_channel  # type: ignore[attr-defined]
+        manager._services["acc1"] = acc  # type: ignore[assignment]
+        await manager._store.upsert_account("acc1", _account(1, "one"))
+        await manager._store.record_created_channel(
+            "acc1", _account(1, "one"), _channel(100, "C100")
+        )
+
+        result = await manager.edit_channel(
+            100,
+            about="改后简介",
+            photo_data=b"\xff\xd8\xff\xe0new",
+        )
+        assert result["persisted"] is True
+        channel = await manager._store.get_channel(100)
+        assert channel["about"] == "改后简介"
+        assert channel["avatar_available"] is True
+        photo = await manager._store.get_entity_photo(
+            "channel", 100, "avatar"
+        )
+        assert photo is not None
+        assert photo["data"] == b"\xff\xd8\xff\xe0new"
+
+
 async def test_manager_create_transfer_and_remove(tmp_path: Any) -> None:
     async with _open_manager(tmp_path) as manager:
         acc1 = FakeAccountService("acc1", _account(1, "one"))
@@ -1213,6 +1530,13 @@ class FakeManager:
         self.calls.append(("channel_photo", channel_id))
         return b"\xff\xd8\xff\xe0demo"
 
+    async def refresh_channel(self, channel_id: int) -> dict[str, Any]:
+        self.calls.append(("refresh_channel", channel_id))
+        return {
+            "channel": await self.channel_detail(channel_id),
+            "warnings": [],
+        }
+
     async def channel_posts(
         self, channel_id: int, *, limit: int = 10
     ) -> dict[str, Any]:
@@ -1315,6 +1639,10 @@ class FakeManager:
     async def bot_detail(self, bot_row_id: int) -> dict[str, Any]:
         self.calls.append(("bot_detail", bot_row_id))
         return self._bot()
+
+    async def refresh_bot(self, bot_row_id: int) -> dict[str, Any]:
+        self.calls.append(("refresh_bot", bot_row_id))
+        return {"bot": self._bot(), "warnings": []}
 
     async def update_bot(
         self,
@@ -1673,10 +2001,22 @@ class _FakeSendClient:
     async def get_input_entity(self, entity: Any) -> Any:
         return entity
 
+    async def get_entity(self, entity: Any) -> Any:
+        return User(id=555, first_name="Demo Bot")
+
     async def __call__(self, request: Any) -> Any:
         self.calls.append(("request", type(request).__name__))
         if type(request).__name__ == "GetFullChannelRequest":
             return SimpleNamespace(full_chat=SimpleNamespace(about="频道简介"))
+        if type(request).__name__ == "GetFullUserRequest":
+            return SimpleNamespace(
+                full_user=SimpleNamespace(
+                    bot_info=SimpleNamespace(
+                        description_photo=None,
+                        description_document=None,
+                    )
+                )
+            )
         return True
 
     async def download_profile_photo(
@@ -1706,7 +2046,9 @@ def _send_service(
     service._step = "authorized"
 
     async def resolve(_: Any, ref: str) -> Any:
-        return SimpleNamespace(id=int(ref), title="Test", username="")
+        return SimpleNamespace(
+            id=int(ref), title="Test", username="", megagroup=False
+        )
 
     monkeypatch.setattr(service, "_resolve_channel", resolve)
     return service
@@ -1943,6 +2285,34 @@ def test_web_channel_about_photo_and_username_check(tmp_path: Any) -> None:
         assert check.json()["data"]["available"] is True
 
 
+def test_web_refresh_routes(tmp_path: Any) -> None:
+    manager = FakeManager()
+    app = create_app(
+        _settings(tmp_path),
+        manager=manager,
+        access_password="test-password",
+        enable_automation=False,
+    )
+    with TestClient(app) as client:
+        assert client.post("/api/channels/100/refresh").status_code == 401
+        client.post("/api/auth/login", json={"password": "test-password"})
+
+        channel = client.post("/api/channels/100/refresh")
+        assert channel.status_code == 200
+        channel_data = channel.json()["data"]
+        assert channel_data["channel"]["id"] == 100
+        assert channel_data["warnings"] == []
+
+        bot = client.post("/api/bots/7/refresh")
+        assert bot.status_code == 200
+        bot_data = bot.json()["data"]
+        assert bot_data["bot"]["id"] == 7
+        assert bot_data["warnings"] == []
+
+        assert ("refresh_channel", 100) in manager.calls
+        assert ("refresh_bot", 7) in manager.calls
+
+
 def test_web_channel_posts_and_thumbnail(tmp_path: Any) -> None:
     manager = FakeManager()
     app = create_app(
@@ -1983,6 +2353,26 @@ async def test_channel_metadata_helpers(tmp_path: Any, monkeypatch: Any) -> None
     assert await service.channel_about(1001) == "频道简介"
     photo = await service.channel_photo(1001)
     assert photo.startswith(b"\xff\xd8\xff")
+
+
+async def test_channel_snapshot_and_bot_photos(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    client = _FakeSendClient()
+    service = _send_service(tmp_path, monkeypatch, client)
+
+    snapshot = await service.channel_snapshot(1001)
+    assert snapshot["about"] == "频道简介"
+    assert snapshot["about_fetched"] is True
+    assert snapshot["avatar_fetched"] is True
+    assert snapshot["avatar"] is None
+
+    photos = await service.bot_photos("demo")
+    assert photos["avatar_fetched"] is True
+    assert photos["avatar"] is None
+    assert photos["description_picture_fetched"] is True
+    assert photos["description_picture"] is None
+    assert photos["description_picture_animated"] is False
 
 
 # ---- recent posts -------------------------------------------------------

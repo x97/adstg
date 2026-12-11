@@ -53,12 +53,15 @@ from telethon.tl.types import (
     ChannelParticipantBanned,
     ChannelParticipantLeft,
     ChatAdminRights,
+    ChatPhotoEmpty,
     InputChatUploadedPhoto,
     InputCheckPasswordEmpty,
     PeerChannel,
     PeerUser,
+    PhotoEmpty,
     UpdateChannel,
     User,
+    UserProfilePhotoEmpty,
 )
 
 from app.channel_tool import posts
@@ -372,6 +375,23 @@ def _looks_like_image(data: bytes) -> bool:
     return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
 
 
+def _image_media_type(data: bytes) -> str | None:
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _profile_photo_missing(entity: Any) -> bool:
+    photo = getattr(entity, "photo", None)
+    return photo is None or isinstance(
+        photo, (PhotoEmpty, ChatPhotoEmpty, UserProfilePhotoEmpty)
+    )
+
+
 def _validate_photo(data: bytes) -> None:
     if not data:
         raise ToolError("PHOTO_EMPTY", "头像文件为空")
@@ -667,6 +687,91 @@ class ChannelToolService:
                 "username": username,
                 "photo_url": photo_url,
             }
+
+    async def bot_photos(self, username: str) -> dict[str, Any]:
+        """Fetch a bot's avatar and BotFather description picture in one pass."""
+        result: dict[str, Any] = {
+            "avatar": None,
+            "avatar_media_type": None,
+            "avatar_fetched": False,
+            "description_picture": None,
+            "description_picture_media_type": None,
+            "description_picture_fetched": False,
+            "description_picture_animated": False,
+            "warnings": [],
+        }
+        async with self._lock:
+            client = self._require_authorized()
+            entity = await self._with_timeout(client.get_entity(username), 30)
+
+            if _profile_photo_missing(entity):
+                result["avatar_fetched"] = True
+            else:
+                buffer = BytesIO()
+                try:
+                    await self._with_timeout(
+                        client.download_profile_photo(
+                            entity,
+                            file=buffer,
+                            download_big=False,
+                        ),
+                        60,
+                    )
+                except FloodWaitError:
+                    raise
+                except (RPCError, OSError):
+                    result["warnings"].append("无法读取机器人头像")
+                else:
+                    data = buffer.getvalue()
+                    result["avatar"] = data or None
+                    result["avatar_media_type"] = (
+                        _image_media_type(data) if data else None
+                    )
+                    result["avatar_fetched"] = True
+
+            try:
+                full = await self._with_timeout(
+                    client(
+                        functions.users.GetFullUserRequest(
+                            utils.get_input_user(entity)
+                        )
+                    ),
+                    30,
+                )
+            except FloodWaitError:
+                raise
+            except Exception:  # noqa: BLE001 - landing picture is optional
+                result["warnings"].append("无法读取机器人落地页图")
+            else:
+                bot_info = getattr(full.full_user, "bot_info", None)
+                photo = getattr(bot_info, "description_photo", None)
+                if photo is None:
+                    result["description_picture_animated"] = (
+                        getattr(bot_info, "description_document", None)
+                        is not None
+                    )
+                    result["description_picture_fetched"] = True
+                else:
+                    buffer = BytesIO()
+                    try:
+                        await self._with_timeout(
+                            client.download_media(photo, file=buffer),
+                            60,
+                        )
+                    except FloodWaitError:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        result["warnings"].append(
+                            "无法读取机器人落地页图"
+                        )
+                    else:
+                        data = buffer.getvalue()
+                        result["description_picture"] = data or None
+                        result["description_picture_media_type"] = (
+                            _image_media_type(data) if data else None
+                        )
+                        result["description_picture_fetched"] = True
+        return result
 
     async def bot_photo(self, username: str) -> bytes:
         async with self._lock:
@@ -1243,6 +1348,111 @@ class ChannelToolService:
             channels.sort(key=lambda item: item.title.lower())
             return [item.to_dict() for item in channels]
 
+    async def sync_channel_snapshots(
+        self, *, force: bool = False
+    ) -> list[dict[str, Any]]:
+        """Return channel metadata plus about/avatar for a full sync."""
+        async with self._lock:
+            client = self._require_authorized()
+            dialogs = await self._load_dialogs(client, force=force)
+            entities: list[Channel] = []
+            for dialog in dialogs:
+                entity = dialog.entity
+                if not isinstance(entity, Channel):
+                    continue
+                is_admin = getattr(entity, "admin_rights", None) is not None
+                if not (bool(getattr(entity, "creator", False)) or is_admin):
+                    continue
+                entities.append(entity)
+
+        snapshots: list[dict[str, Any]] = []
+        for entity in entities:
+            # Take the lock per channel so a long sync does not block every
+            # other operation on this account.
+            async with self._lock:
+                client = self._require_authorized()
+                try:
+                    snapshots.append(
+                        await self._channel_snapshot_locked(client, entity)
+                    )
+                except FloodWaitError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - one channel must not abort sync
+                    logger.warning(
+                        "channel_tool_snapshot_failed",
+                        channel_id=int(getattr(entity, "id", 0) or 0),
+                        error_type=type(exc).__name__,
+                    )
+                    snapshots.append(self._channel_info(entity).to_dict())
+        snapshots.sort(key=lambda item: str(item.get("title") or "").lower())
+        return snapshots
+
+    async def _channel_snapshot_locked(
+        self,
+        client: TelegramClient,
+        entity: Channel,
+    ) -> dict[str, Any]:
+        snapshot = self._channel_info(entity).to_dict()
+        snapshot.update(
+            {
+                "about": None,
+                "about_fetched": False,
+                "avatar": None,
+                "avatar_media_type": None,
+                "avatar_fetched": False,
+                "warnings": [],
+            }
+        )
+        input_channel = await client.get_input_entity(entity)
+        try:
+            result = await self._with_timeout(
+                client(
+                    functions.channels.GetFullChannelRequest(
+                        channel=input_channel
+                    )
+                ),
+                30,
+            )
+        except FloodWaitError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - metadata degrades gracefully
+            snapshot["warnings"].append(f"无法读取频道简介：{type(exc).__name__}")
+        else:
+            full_chat = getattr(result, "full_chat", None)
+            snapshot["about"] = str(getattr(full_chat, "about", "") or "")
+            snapshot["about_fetched"] = True
+
+        if _profile_photo_missing(entity):
+            snapshot["avatar_fetched"] = True
+        else:
+            buffer = BytesIO()
+            try:
+                await self._with_timeout(
+                    client.download_profile_photo(
+                        entity,
+                        file=buffer,
+                        download_big=False,
+                    ),
+                    60,
+                )
+            except FloodWaitError:
+                raise
+            except (RPCError, OSError):
+                snapshot["warnings"].append("无法读取频道头像")
+            else:
+                data = buffer.getvalue()
+                snapshot["avatar"] = data or None
+                snapshot["avatar_media_type"] = (
+                    _image_media_type(data) if data else None
+                )
+                snapshot["avatar_fetched"] = True
+                if data:
+                    self._photo_cache[int(entity.id)] = (
+                        time.monotonic(),
+                        data,
+                    )
+        return snapshot
+
     async def send_post(self, channel_id: int, post: OutgoingPost) -> list[int]:
         """Post text/photo/album to a channel with the current account.
 
@@ -1480,6 +1690,13 @@ class ChannelToolService:
                 "changed": changed,
                 "message": "修改成功",
             }
+
+    async def channel_snapshot(self, channel_ref: str) -> dict[str, Any]:
+        """Fetch one channel's metadata, about and avatar for a manual refresh."""
+        async with self._lock:
+            client = self._require_authorized()
+            entity = await self._resolve_channel(client, channel_ref)
+            return await self._channel_snapshot_locked(client, entity)
 
     async def channel_about(self, channel_ref: str) -> str:
         async with self._lock:

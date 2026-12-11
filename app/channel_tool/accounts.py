@@ -25,6 +25,7 @@ from app.channel_tool.service import (
     MAX_PHOTO_BYTES,
     ChannelToolService,
     ToolError,
+    _image_media_type,
     delete_session_files,
     list_session_names,
     normalize_channel_username,
@@ -561,7 +562,13 @@ class AccountManager:
             ) -> tuple[str, Any]:
                 async with self._sync_semaphore:
                     try:
-                        channels = await service.list_channels(force=True)
+                        snapshotter = getattr(
+                            service, "sync_channel_snapshots", None
+                        )
+                        if callable(snapshotter):
+                            channels = await snapshotter(force=True)
+                        else:
+                            channels = await service.list_channels(force=True)
                         telegram = service.status()["telegram"]
                         account = telegram.get("account")
                         if not account:
@@ -738,16 +745,101 @@ class AccountManager:
         channel = await self._store.get_channel(channel_id)
         if channel is None:
             raise ToolError("CHANNEL_NOT_FOUND", "频道不存在", status=404)
-        _, service = await self._owner_service(channel)
-        about = await service.channel_about(str(channel_id))
-        return {"about": about}
+        if channel.get("about_updated_at"):
+            return {"about": channel.get("about") or ""}
+        candidates = await self.channel_sender_candidates(channel_id)
+        if not candidates:
+            raise ToolError(
+                "NO_CHANNEL_ACCOUNT",
+                "该频道没有在线的创建者或管理员账号，无法读取简介",
+                status=409,
+            )
+        errors: list[ToolError] = []
+        for name in candidates:
+            try:
+                service = await self.ensure_authorized(name)
+                about = await service.channel_about(str(channel_id))
+                await self._store.update_channel_meta(
+                    channel_id, about=about
+                )
+                return {"about": about}
+            except Exception as exc:
+                errors.append(translate_exception(exc))
+        raise _channel_read_error(errors)
 
     async def channel_photo(self, channel_id: int) -> bytes:
         channel = await self._store.get_channel(channel_id)
         if channel is None:
             raise ToolError("CHANNEL_NOT_FOUND", "频道不存在", status=404)
-        _, service = await self._owner_service(channel)
-        return await service.channel_photo(str(channel_id))
+        cached = await self._store.get_entity_photo(
+            "channel", channel_id, "avatar"
+        )
+        if cached is not None:
+            if cached.get("data") is None:
+                raise ToolError("NO_PHOTO", "该频道没有头像", status=404)
+            return bytes(cached["data"])
+        candidates = await self.channel_sender_candidates(channel_id)
+        if not candidates:
+            raise ToolError(
+                "NO_CHANNEL_ACCOUNT",
+                "该频道没有在线的创建者或管理员账号，无法读取头像",
+                status=409,
+            )
+        errors: list[ToolError] = []
+        for name in candidates:
+            try:
+                service = await self.ensure_authorized(name)
+                data = await service.channel_photo(str(channel_id))
+                await self._store.save_entity_photo(
+                    "channel",
+                    channel_id,
+                    "avatar",
+                    data=data,
+                    media_type=_image_media_type(data),
+                )
+                return data
+            except ToolError as exc:
+                if exc.code == "NO_PHOTO":
+                    await self._store.save_entity_photo(
+                        "channel",
+                        channel_id,
+                        "avatar",
+                        data=None,
+                        media_type=None,
+                    )
+                    raise
+                errors.append(exc)
+            except Exception as exc:
+                errors.append(translate_exception(exc))
+        raise _channel_read_error(errors)
+
+    async def refresh_channel(self, channel_id: int) -> dict[str, Any]:
+        channel = await self._store.get_channel(channel_id)
+        if channel is None:
+            raise ToolError("CHANNEL_NOT_FOUND", "频道不存在", status=404)
+        candidates = await self.channel_sender_candidates(channel_id)
+        if not candidates:
+            raise ToolError(
+                "NO_CHANNEL_ACCOUNT",
+                "该频道没有在线的创建者或管理员账号，无法刷新资料",
+                status=409,
+            )
+        errors: list[ToolError] = []
+        for name in candidates:
+            try:
+                service = await self.ensure_authorized(name)
+                async with self._sync_semaphore:
+                    snapshot = await service.channel_snapshot(
+                        str(channel_id)
+                    )
+                await self._store.apply_channel_refresh(snapshot)
+                return {
+                    "channel": await self.channel_detail(channel_id),
+                    "warnings": snapshot.get("warnings", []),
+                }
+            except Exception as exc:
+                errors.append(translate_exception(exc))
+        raise _channel_read_error(errors)
 
     async def channel_posts(
         self, channel_id: int, *, limit: int = 10
@@ -878,6 +970,29 @@ class AccountManager:
             raise ToolError("BOT_NOT_FOUND", "机器人记录不存在", status=404)
         return bot
 
+    async def _persist_bot_photos(
+        self, bot_row_id: int, photos: dict[str, Any]
+    ) -> None:
+        if photos.get("avatar_fetched"):
+            await self._store.save_entity_photo(
+                "bot",
+                bot_row_id,
+                "avatar",
+                data=photos.get("avatar"),
+                media_type=photos.get("avatar_media_type"),
+            )
+        if photos.get("description_picture_fetched"):
+            media_type = photos.get("description_picture_media_type")
+            if photos.get("description_picture_animated"):
+                media_type = "animated"
+            await self._store.save_entity_photo(
+                "bot",
+                bot_row_id,
+                "description_picture",
+                data=photos.get("description_picture"),
+                media_type=media_type,
+            )
+
     def _bot_owner_view(self, bot: dict[str, Any]) -> ChannelToolService:
         owner = str(bot["owner_session"])
         service = self._services.get(owner)
@@ -951,8 +1066,18 @@ class AccountManager:
                         }
                     )
                     continue
+                profile_getter = getattr(self._bot_api, "get_profile", None)
                 try:
-                    info = await self._bot_api.get_me(token)
+                    if callable(profile_getter):
+                        profile = await profile_getter(token)
+                        info = {
+                            "id": profile["id"],
+                            "username": profile["username"],
+                            "name": profile["name"],
+                        }
+                    else:
+                        profile = {}
+                        info = await self._bot_api.get_me(token)
                 except ToolError as exc:
                     skipped += 1
                     errors.append(
@@ -977,18 +1102,39 @@ class AccountManager:
                     continue
                 seen_usernames.add(key)
                 current = existing.get(key)
-                await self._store.save_managed_bot(
+                description = (
+                    str(profile.get("description") or "")
+                    if profile.get("description_fetched")
+                    else str((current or {}).get("description") or "")
+                )
+                short_description = (
+                    str(profile.get("short_description") or "")
+                    if profile.get("short_description_fetched")
+                    else str((current or {}).get("short_description") or "")
+                )
+                bot = await self._store.save_managed_bot(
                     bot_id=int(info["id"]),
                     username=username,
                     name=str(info.get("name") or label or username),
                     token=token,
                     owner_session=session_name,
-                    description=str((current or {}).get("description") or ""),
-                    short_description=str(
-                        (current or {}).get("short_description") or ""
-                    ),
+                    description=description,
+                    short_description=short_description,
                 )
                 synced += 1
+                photo_getter = getattr(service, "bot_photos", None)
+                if callable(photo_getter):
+                    try:
+                        photos = await photo_getter(username)
+                        await self._persist_bot_photos(
+                            int(bot["id"]), photos
+                        )
+                    except Exception as exc:  # noqa: BLE001 - sync continues
+                        logger.warning(
+                            "channel_tool_bot_photos_failed",
+                            bot_username=username,
+                            error_type=type(exc).__name__,
+                        )
         return {
             "bots": await self.list_bots(),
             "synced": synced,
@@ -1007,8 +1153,18 @@ class AccountManager:
         token = result["token"]
         warning: str | None = None
         info: dict[str, Any] | None = None
+        profile: dict[str, Any] = {}
         try:
-            info = await self._bot_api.get_me(token)
+            profile_getter = getattr(self._bot_api, "get_profile", None)
+            if callable(profile_getter):
+                profile = await profile_getter(token)
+                info = {
+                    "id": profile["id"],
+                    "username": profile["username"],
+                    "name": profile["name"],
+                }
+            else:
+                info = await self._bot_api.get_me(token)
         except ToolError as exc:
             warning = f"机器人已创建，但暂时无法读取 Bot API 资料：{exc.message}"
             logger.warning(
@@ -1021,7 +1177,28 @@ class AccountManager:
             name=(info or {}).get("name") or name.strip(),
             token=token,
             owner_session=owner_session,
+            description=(
+                str(profile.get("description") or "")
+                if profile.get("description_fetched")
+                else ""
+            ),
+            short_description=(
+                str(profile.get("short_description") or "")
+                if profile.get("short_description_fetched")
+                else ""
+            ),
         )
+        photo_getter = getattr(service, "bot_photos", None)
+        if callable(photo_getter) and bot.get("username"):
+            try:
+                photos = await photo_getter(str(bot["username"]))
+                await self._persist_bot_photos(int(bot["id"]), photos)
+            except Exception as exc:  # noqa: BLE001 - creation succeeded
+                logger.warning(
+                    "channel_tool_bot_photos_failed",
+                    bot_username=bot.get("username"),
+                    error_type=type(exc).__name__,
+                )
         data = self._bot_public(bot, service)
         data["token"] = token
         if warning:
@@ -1085,6 +1262,20 @@ class AccountManager:
             changed.append("short_description")
         if photo_data is not None:
             await self._bot_api.set_photo(token, photo_data)
+            try:
+                await self._store.save_entity_photo(
+                    "bot",
+                    bot_row_id,
+                    "avatar",
+                    data=photo_data,
+                    media_type="image/jpeg",
+                )
+            except Exception as exc:  # noqa: BLE001 - Telegram already changed
+                logger.warning(
+                    "channel_tool_bot_photo_persist_failed",
+                    bot_id=bot_row_id,
+                    error_type=type(exc).__name__,
+                )
             changed.append("photo")
         if not changed:
             raise ToolError("NO_CHANGES", "没有需要修改的内容")
@@ -1174,8 +1365,147 @@ class AccountManager:
                 "该机器人已经转让，不再读取头像",
                 status=409,
             )
+        cached = await self._store.get_entity_photo(
+            "bot", bot_row_id, "avatar"
+        )
+        if cached is not None:
+            if cached.get("data") is None:
+                raise ToolError("NO_PHOTO", "该机器人没有头像", status=404)
+            return bytes(cached["data"])
         service = await self.ensure_authorized(str(bot["owner_session"]))
-        return await service.bot_photo(str(bot["username"]))
+        try:
+            data = await service.bot_photo(str(bot["username"]))
+        except ToolError as exc:
+            if exc.code == "NO_PHOTO":
+                await self._store.save_entity_photo(
+                    "bot",
+                    bot_row_id,
+                    "avatar",
+                    data=None,
+                    media_type=None,
+                )
+            raise
+        await self._store.save_entity_photo(
+            "bot",
+            bot_row_id,
+            "avatar",
+            data=data,
+            media_type=_image_media_type(data),
+        )
+        return data
+
+    async def refresh_bot(self, bot_row_id: int) -> dict[str, Any]:
+        bot = await self._managed_bot(bot_row_id)
+        if bot.get("transferred_at"):
+            raise ToolError(
+                "BOT_TRANSFERRED",
+                "该机器人已经转让，不再刷新资料",
+                status=409,
+            )
+        token = str(bot["token"])
+        photo_username = str(bot["username"])
+        warnings: list[str] = []
+        first_error: ToolError | None = None
+        text_ok = False
+        try:
+            profile_getter = getattr(self._bot_api, "get_profile", None)
+            if callable(profile_getter):
+                profile = await profile_getter(token)
+                info = {
+                    "id": profile["id"],
+                    "username": profile["username"],
+                    "name": profile["name"],
+                }
+            else:
+                profile = {}
+                info = await self._bot_api.get_me(token)
+            username = str(info.get("username") or bot["username"])
+            name = str(info.get("name") or bot["name"])
+            photo_username = username
+            if username != bot["username"] or name != bot["name"]:
+                try:
+                    await self._store.update_managed_bot_identity(
+                        bot_row_id, name=name, username=username
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "channel_tool_bot_identity_persist_failed",
+                        bot_id=bot_row_id,
+                        error_type=type(exc).__name__,
+                    )
+                    warnings.append("机器人用户名已变化，但本地记录更新失败")
+                    with suppress(Exception):
+                        await self._store.update_managed_bot_profile(
+                            bot_row_id, name=name
+                        )
+            description = (
+                str(profile.get("description") or "")
+                if profile.get("description_fetched")
+                else None
+            )
+            short_description = (
+                str(profile.get("short_description") or "")
+                if profile.get("short_description_fetched")
+                else None
+            )
+            if description is not None or short_description is not None:
+                await self._store.update_managed_bot_profile(
+                    bot_row_id,
+                    description=description,
+                    short_description=short_description,
+                )
+            warnings.extend(profile.get("warnings", []))
+            text_ok = True
+        except ToolError as exc:
+            first_error = exc
+        except Exception as exc:  # noqa: BLE001
+            first_error = translate_exception(exc)
+
+        photos_ok = False
+        try:
+            service = await self.ensure_authorized(
+                str(bot["owner_session"])
+            )
+            photo_getter = getattr(service, "bot_photos", None)
+            if callable(photo_getter):
+                photos = await photo_getter(photo_username)
+                await self._persist_bot_photos(bot_row_id, photos)
+                warnings.extend(photos.get("warnings", []))
+            else:
+                avatar = await service.bot_photo(photo_username)
+                await self._store.save_entity_photo(
+                    "bot",
+                    bot_row_id,
+                    "avatar",
+                    data=avatar,
+                    media_type=_image_media_type(avatar),
+                )
+                picture = await service.bot_description_picture(
+                    photo_username
+                )
+                await self._store.save_entity_photo(
+                    "bot",
+                    bot_row_id,
+                    "description_picture",
+                    data=picture,
+                    media_type=_image_media_type(picture),
+                )
+            photos_ok = True
+        except Exception as exc:  # noqa: BLE001 - text refresh still counts
+            warnings.append(
+                f"图片未刷新：{translate_exception(exc).message}"
+            )
+
+        if not text_ok and not photos_ok:
+            raise first_error or ToolError(
+                "BOT_REFRESH_FAILED",
+                "机器人资料刷新失败，请检查 token 或所有者账号连接",
+                status=502,
+            )
+        return {
+            "bot": await self.bot_detail(bot_row_id),
+            "warnings": warnings,
+        }
 
     async def set_bot_description_picture(
         self,
@@ -1195,7 +1525,7 @@ class AccountManager:
                 "落地页图不能超过 10 MB",
                 status=400,
             )
-        validate_description_picture(photo_data)
+        _, _, image_type = validate_description_picture(photo_data)
         service = await self.ensure_authorized(str(bot["owner_session"]))
         message = await self._botfather.set_description_picture(
             service,
@@ -1203,6 +1533,23 @@ class AccountManager:
             str(bot["name"]),
             photo_data,
         )
+        try:
+            await self._store.save_entity_photo(
+                "bot",
+                bot_row_id,
+                "description_picture",
+                data=photo_data,
+                media_type=(
+                    "image/png" if image_type == "png" else "image/jpeg"
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 - Telegram already changed
+            logger.warning(
+                "channel_tool_bot_picture_persist_failed",
+                bot_id=bot_row_id,
+                error_type=type(exc).__name__,
+            )
+            message = f"{message}（本地缓存保存失败，请稍后同步）"
         return {
             "bot": await self.bot_detail(bot_row_id),
             "message": message,
@@ -1224,6 +1571,21 @@ class AccountManager:
             str(bot["username"]),
             str(bot["name"]),
         )
+        try:
+            await self._store.save_entity_photo(
+                "bot",
+                bot_row_id,
+                "description_picture",
+                data=None,
+                media_type=None,
+            )
+        except Exception as exc:  # noqa: BLE001 - Telegram already changed
+            logger.warning(
+                "channel_tool_bot_picture_persist_failed",
+                bot_id=bot_row_id,
+                error_type=type(exc).__name__,
+            )
+            message = f"{message}（本地缓存保存失败，请稍后同步）"
         return {
             "bot": await self.bot_detail(bot_row_id),
             "message": message,
@@ -1237,8 +1599,52 @@ class AccountManager:
                 "该机器人已经转让，不再读取落地页图",
                 status=409,
             )
+        cached = await self._store.get_entity_photo(
+            "bot", bot_row_id, "description_picture"
+        )
+        if cached is not None:
+            if cached.get("data") is not None:
+                return bytes(cached["data"])
+            if cached.get("media_type") == "animated":
+                raise ToolError(
+                    "DESCRIPTION_PICTURE_ANIMATED",
+                    "当前机器人落地页图是动图/视频，暂不支持预览",
+                    status=415,
+                )
+            raise ToolError(
+                "NO_DESCRIPTION_PICTURE",
+                "该机器人还没有落地页图",
+                status=404,
+            )
         service = await self.ensure_authorized(str(bot["owner_session"]))
-        return await service.bot_description_picture(str(bot["username"]))
+        try:
+            data = await service.bot_description_picture(str(bot["username"]))
+        except ToolError as exc:
+            if exc.code == "DESCRIPTION_PICTURE_ANIMATED":
+                await self._store.save_entity_photo(
+                    "bot",
+                    bot_row_id,
+                    "description_picture",
+                    data=None,
+                    media_type="animated",
+                )
+            elif exc.code == "NO_DESCRIPTION_PICTURE":
+                await self._store.save_entity_photo(
+                    "bot",
+                    bot_row_id,
+                    "description_picture",
+                    data=None,
+                    media_type=None,
+                )
+            raise
+        await self._store.save_entity_photo(
+            "bot",
+            bot_row_id,
+            "description_picture",
+            data=data,
+            media_type=_image_media_type(data),
+        )
+        return data
 
     async def create_channel(
         self, account: str, title: str, about: str, kind: str
@@ -1260,7 +1666,11 @@ class AccountManager:
             if account_info:
                 try:
                     await self._store.record_created_channel(
-                        name, account_info, result
+                        name,
+                        account_info,
+                        result,
+                        about=(about or "").strip(),
+                        avatar_absent=True,
                     )
                     persisted = True
                 except Exception as exc:
@@ -1309,12 +1719,27 @@ class AccountManager:
                 if username and username.strip()
                 else None
             )
-            if clean_title is not None or clean_username is not None:
+            clean_about = (
+                about.strip() if about and about.strip() else None
+            )
+            if (
+                clean_title is not None
+                or clean_username is not None
+                or clean_about is not None
+                or photo_data is not None
+            ):
                 try:
                     await self._store.update_channel_meta(
                         channel_id,
                         title=clean_title,
                         username=clean_username,
+                        about=clean_about,
+                        avatar=photo_data,
+                        avatar_media_type=(
+                            _image_media_type(photo_data)
+                            if photo_data is not None
+                            else None
+                        ),
                     )
                 except Exception as exc:
                     persisted = False

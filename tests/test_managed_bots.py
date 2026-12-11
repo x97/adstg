@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from aiogram.exceptions import TelegramUnauthorizedError
+from aiogram.exceptions import TelegramBadRequest, TelegramUnauthorizedError
 
 from app.channel_tool.accounts import AccountManager
 from app.channel_tool.bot_api import BotApiService
@@ -114,6 +114,55 @@ async def test_managed_bot_store_roundtrip(tmp_path: Any) -> None:
         assert saved_again["transferred_at"] is None
         assert saved_again["transferred_to_username"] is None
         assert len(await store.list_managed_bots()) == 1
+    finally:
+        await store.close()
+
+
+async def test_managed_bot_photo_metadata(tmp_path: Any) -> None:
+    store = ChannelStore(str(tmp_path / "tool.db"))
+    await store.init()
+    try:
+        bot = await store.save_managed_bot(
+            bot_id=555,
+            username="demo_bot",
+            name="Demo Bot",
+            token=TOKEN_ONE,
+            owner_session="acc",
+        )
+        assert bot["avatar_available"] is None
+        assert bot["description_picture_available"] is None
+
+        await store.save_entity_photo(
+            "bot",
+            bot["id"],
+            "avatar",
+            data=b"\xff\xd8\xff\xe0avatar",
+            media_type="image/jpeg",
+        )
+        await store.save_entity_photo(
+            "bot",
+            bot["id"],
+            "description_picture",
+            data=None,
+            media_type="animated",
+        )
+        detail = await store.get_managed_bot(bot["id"])
+        assert detail is not None
+        assert detail["avatar_available"] is True
+        assert detail["avatar_updated_at"]
+        assert detail["description_picture_available"] is False
+        assert detail["description_picture_updated_at"]
+
+        picture = await store.get_entity_photo(
+            "bot", bot["id"], "description_picture"
+        )
+        assert picture is not None
+        assert picture["data"] is None
+        assert picture["media_type"] == "animated"
+
+        listed = await store.list_managed_bots()
+        assert listed[0]["avatar_available"] is True
+        assert listed[0]["token"] == TOKEN_ONE
     finally:
         await store.close()
 
@@ -409,6 +458,12 @@ class FakeBot:
     async def set_my_profile_photo(self, photo: Any) -> None:
         self.calls.append(("photo", photo))
 
+    async def get_my_description(self) -> Any:
+        return SimpleNamespace(description="Bot description")
+
+    async def get_my_short_description(self) -> Any:
+        return SimpleNamespace(short_description="Bot about")
+
 
 async def test_bot_api_service(monkeypatch: Any, tmp_path: Any) -> None:
     bot = FakeBot()
@@ -436,6 +491,48 @@ async def test_bot_api_service(monkeypatch: Any, tmp_path: Any) -> None:
         "short_description",
         "photo",
     ]
+
+
+async def test_bot_api_get_profile(monkeypatch: Any, tmp_path: Any) -> None:
+    bot = FakeBot()
+
+    @asynccontextmanager
+    async def fake_bot(_self: BotApiService, token: str) -> Any:
+        assert token == TOKEN_ONE
+        yield bot
+
+    monkeypatch.setattr(BotApiService, "_bot", fake_bot)
+    service = BotApiService(_settings(tmp_path))
+
+    profile = await service.get_profile(TOKEN_ONE)
+    assert profile["id"] == 555
+    assert profile["username"] == "demo_bot"
+    assert profile["name"] == "Demo Bot"
+    assert profile["description"] == "Bot description"
+    assert profile["description_fetched"] is True
+    assert profile["short_description"] == "Bot about"
+    assert profile["short_description_fetched"] is True
+
+
+async def test_bot_api_get_profile_degrades_on_description_error(
+    monkeypatch: Any, tmp_path: Any
+) -> None:
+    class BadDescriptionBot(FakeBot):
+        async def get_my_description(self) -> Any:
+            raise TelegramBadRequest(SimpleNamespace(), "Bad Request")
+
+    @asynccontextmanager
+    async def fake_bot(_self: BotApiService, token: str) -> Any:
+        yield BadDescriptionBot()
+
+    monkeypatch.setattr(BotApiService, "_bot", fake_bot)
+    service = BotApiService(_settings(tmp_path))
+
+    profile = await service.get_profile(TOKEN_ONE)
+    assert profile["name"] == "Demo Bot"
+    assert profile["description_fetched"] is False
+    assert profile["description"] is None
+    assert profile["short_description_fetched"] is True
 
 
 async def test_bot_api_service_rejects_non_jpeg(tmp_path: Any) -> None:
@@ -637,6 +734,133 @@ async def test_account_manager_bot_lifecycle(tmp_path: Any) -> None:
         with pytest.raises(ToolError) as error:
             await manager.bot_description_picture(bot_row_id)
         assert error.value.code == "BOT_TRANSFERRED"
+    finally:
+        await manager._store.close()
+
+
+class CountingOwnerService(FakeOwnerService):
+    def __init__(self, has_2fa: bool = True) -> None:
+        super().__init__(has_2fa)
+        self.photo_calls = 0
+        self.picture_calls = 0
+
+    async def bot_photo(self, username: str) -> bytes:
+        self.photo_calls += 1
+        return await super().bot_photo(username)
+
+    async def bot_description_picture(self, username: str) -> bytes:
+        self.picture_calls += 1
+        return await super().bot_description_picture(username)
+
+
+async def test_manager_bot_media_reads_are_db_first(tmp_path: Any) -> None:
+    manager = AccountManager(_settings(tmp_path))
+    await manager._store.init()
+    owner = CountingOwnerService()
+    manager._services["acc"] = owner  # type: ignore[assignment]
+    manager._bot_api = FakeBotApiManager()  # type: ignore[assignment]
+    bot = await manager._store.save_managed_bot(
+        bot_id=555,
+        username="demo_bot",
+        name="Demo Bot",
+        token=TOKEN_ONE,
+        owner_session="acc",
+    )
+
+    async def ensure_authorized(session_name: str) -> Any:
+        return owner
+
+    manager.ensure_authorized = ensure_authorized  # type: ignore[method-assign]
+    try:
+        bot_row_id = int(bot["id"])
+        first = await manager.bot_photo(bot_row_id)
+        second = await manager.bot_photo(bot_row_id)
+        assert first == second == b"\xff\xd8\xff\xe0photo"
+        assert owner.photo_calls == 1
+
+        picture = _jpeg(640, 360)
+        assert (
+            await manager.bot_description_picture(bot_row_id) == picture
+        )
+        assert (
+            await manager.bot_description_picture(bot_row_id) == picture
+        )
+        assert owner.picture_calls == 1
+
+        detail = await manager.bot_detail(bot_row_id)
+        assert detail["avatar_available"] is True
+        assert detail["description_picture_available"] is True
+    finally:
+        await manager._store.close()
+
+
+async def test_manager_refresh_bot_updates_text_and_photos(
+    tmp_path: Any,
+) -> None:
+    manager = AccountManager(_settings(tmp_path))
+    await manager._store.init()
+    owner = CountingOwnerService()
+    manager._services["acc"] = owner  # type: ignore[assignment]
+
+    class ChangedApi:
+        async def get_me(self, token: str) -> dict[str, Any]:
+            assert token == TOKEN_ONE
+            return {"id": 555, "username": "demo_bot", "name": "New Bot"}
+
+    manager._bot_api = ChangedApi()  # type: ignore[assignment]
+    bot = await manager._store.save_managed_bot(
+        bot_id=555,
+        username="demo_bot",
+        name="Demo Bot",
+        token=TOKEN_ONE,
+        owner_session="acc",
+    )
+
+    async def ensure_authorized(session_name: str) -> Any:
+        return owner
+
+    manager.ensure_authorized = ensure_authorized  # type: ignore[method-assign]
+    try:
+        result = await manager.refresh_bot(int(bot["id"]))
+        assert result["bot"]["name"] == "New Bot"
+        assert result["bot"]["avatar_available"] is True
+        assert result["bot"]["description_picture_available"] is True
+        assert result["warnings"] == []
+        assert owner.photo_calls == 1
+        assert owner.picture_calls == 1
+    finally:
+        await manager._store.close()
+
+
+async def test_manager_refresh_bot_text_survives_disconnected_owner(
+    tmp_path: Any,
+) -> None:
+    manager = AccountManager(_settings(tmp_path))
+    await manager._store.init()
+
+    class ChangedApi:
+        async def get_me(self, token: str) -> dict[str, Any]:
+            return {"id": 555, "username": "demo_bot", "name": "New Bot"}
+
+    manager._bot_api = ChangedApi()  # type: ignore[assignment]
+    bot = await manager._store.save_managed_bot(
+        bot_id=555,
+        username="demo_bot",
+        name="Demo Bot",
+        token=TOKEN_ONE,
+        owner_session="acc",
+    )
+
+    async def ensure_authorized(session_name: str) -> Any:
+        raise ToolError(
+            "OWNER_NOT_CONNECTED", "所有者账号未连接", status=409
+        )
+
+    manager.ensure_authorized = ensure_authorized  # type: ignore[method-assign]
+    try:
+        result = await manager.refresh_bot(int(bot["id"]))
+        assert result["bot"]["name"] == "New Bot"
+        assert result["warnings"]
     finally:
         await manager._store.close()
 

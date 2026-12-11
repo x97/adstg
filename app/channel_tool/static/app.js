@@ -196,6 +196,29 @@ function setBusyButton(button, busy, busyText) {
   }
 }
 
+function makeIconButton(iconId, label) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "icon-btn";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  icon.setAttribute("class", "ui-icon");
+  icon.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#${iconId}`);
+  icon.append(use);
+  button.append(icon);
+  return button;
+}
+
+function setIconBusy(button, busy) {
+  if (!button) return;
+  button.disabled = busy;
+  button.classList.toggle("is-busy", busy);
+  button.setAttribute("aria-busy", busy ? "true" : "false");
+}
+
 function showView(name, load = true) {
   for (const view of document.querySelectorAll(".view")) {
     view.hidden = view.id !== `view-${name}`;
@@ -585,6 +608,34 @@ async function loadChannels(silent = false) {
   }
 }
 
+async function refreshChannelItem(channel, button) {
+  setIconBusy(button, true);
+  try {
+    const data = await api(`/api/channels/${channel.id}/refresh`, {
+      method: "POST",
+    });
+    const updated = data.channel;
+    const index = state.channels.findIndex((item) => item.id === updated.id);
+    if (index >= 0) {
+      state.channels[index] = { ...state.channels[index], ...updated };
+    }
+    if (state.currentChannel && state.currentChannel.id === updated.id) {
+      applyChannelDetail(updated);
+    }
+    renderChannels();
+    const warnings = data.warnings || [];
+    toast(
+      warnings.length
+        ? `频道资料已刷新，${warnings.length} 项警告`
+        : "频道资料已刷新"
+    );
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setIconBusy(button, false);
+  }
+}
+
 function renderChannels() {
   const authorized = state.accounts.filter(
     (account) => account.status === "authorized"
@@ -669,6 +720,8 @@ function renderChannels() {
 
     const actionCell = document.createElement("td");
     actionCell.dataset.label = "操作";
+    const actionRow = document.createElement("div");
+    actionRow.className = "row-actions-inline";
     const detail = document.createElement("button");
     detail.type = "button";
     detail.className = "ghost small";
@@ -706,7 +759,12 @@ function renderChannels() {
     content.addEventListener("click", () => {
       openContentForChannel(channel.id);
     });
-    actionCell.append(detail, posts, content);
+    const refresh = makeIconButton("icon-refresh", "刷新该频道资料");
+    refresh.addEventListener("click", () => {
+      void refreshChannelItem(channel, refresh);
+    });
+    actionRow.append(detail, posts, content, refresh);
+    actionCell.append(actionRow);
 
     row.append(
       titleCell,
@@ -1015,12 +1073,21 @@ async function syncChannels(silent = false) {
   }
 }
 
+function applyChannelDetail(channel) {
+  state.currentChannel = channel;
+  if (channel.about_updated_at) {
+    state.detailAboutChannelId = channel.id;
+    state.detailAbout = channel.about || "";
+  } else {
+    state.detailAboutChannelId = null;
+    state.detailAbout = null;
+  }
+}
+
 async function showDetail(channelId) {
   try {
     const channel = await api(`/api/channels/${channelId}`);
-    state.currentChannel = channel;
-    state.detailAboutChannelId = null;
-    state.detailAbout = null;
+    applyChannelDetail(channel);
     state.detailPhotoUrl = null;
     const avatar = $("detail-avatar");
     avatar.hidden = true;
@@ -1140,16 +1207,27 @@ function renderDetail(resetForms = false) {
 
 async function loadDetailExtras(channel) {
   if (!channel) return;
-  if (!channel.owner_connected) {
+  const aboutReady =
+    state.detailAboutChannelId === channel.id && state.detailAbout !== null;
+  if (!aboutReady) {
+    if (channel.owner_connected) {
+      void loadDetailAbout(channel.id);
+    } else {
+      const aboutEl = $("detail-about-value");
+      aboutEl.textContent = "所有者账号未连接，连接后可读取";
+      aboutEl.className = "tg-setting-value muted";
+    }
+  }
+  const avatarKnown = channel.avatar_available === true;
+  if (avatarKnown || (channel.avatar_available == null && channel.owner_connected)) {
+    loadDetailAvatar(channel.id);
+  } else {
     const image = $("detail-avatar");
     image.hidden = true;
     image.removeAttribute("src");
     $("detail-avatar-placeholder").hidden = false;
     state.detailPhotoUrl = null;
-    return;
   }
-  void loadDetailAbout(channel.id);
-  loadDetailAvatar(channel.id);
 }
 
 async function loadDetailAbout(channelId) {
@@ -1705,7 +1783,7 @@ async function refreshCurrentDetail() {
   if (!state.currentChannel) return;
   try {
     const channel = await api(`/api/channels/${state.currentChannel.id}`);
-    state.currentChannel = channel;
+    applyChannelDetail(channel);
     renderDetail();
   } catch (error) {
     // The channel may have become unavailable after transfer; keep the list.
@@ -3349,19 +3427,9 @@ async function saveAvatar() {
       toast("机器人头像已更新");
       closeAvatarDialog();
       renderBotDetail();
-      if (data.bot.owner_connected) {
-        loadBotPhoto(data.bot);
-      } else {
-        // Without the owner account we cannot re-download the photo; keep the
-        // just-uploaded local preview so the operator sees the new image.
-        releaseBotObjectUrl();
-        const localUrl = URL.createObjectURL(file);
-        state.botPhotoUrl = localUrl;
-        const image = $("bot-detail-avatar");
-        image.src = localUrl;
-        image.hidden = false;
-        $("bot-detail-avatar-placeholder").hidden = true;
-      }
+      // The uploaded bytes were persisted locally, so the avatar can be
+      // reloaded even when the owner account is offline.
+      loadBotPhoto(data.bot);
       await loadBots(true);
     } else {
       await api(`/api/channels/${owner.id}/edit`, {
@@ -3549,6 +3617,37 @@ async function loadBots(silent = false) {
   }
 }
 
+async function refreshBotItem(bot, button) {
+  setIconBusy(button, true);
+  try {
+    const data = await api(`/api/bots/${bot.id}/refresh`, {
+      method: "POST",
+    });
+    const updated = data.bot;
+    const index = state.bots.findIndex((item) => item.id === updated.id);
+    if (index >= 0) {
+      state.bots[index] = { ...state.bots[index], ...updated };
+    }
+    if (state.currentBot && state.currentBot.id === updated.id) {
+      state.currentBot = { ...state.currentBot, ...updated };
+      renderBotDetail();
+      loadBotPhoto(state.currentBot);
+      loadBotDescriptionPicture(state.currentBot);
+    }
+    renderBots();
+    const warnings = data.warnings || [];
+    toast(
+      warnings.length
+        ? `机器人资料已刷新，${warnings.length} 项警告`
+        : "机器人资料已刷新"
+    );
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    setIconBusy(button, false);
+  }
+}
+
 function renderBotAccountFilter() {
   const select = $("bot-account-filter");
   const previous = state.botAccountFilter || select.value;
@@ -3609,7 +3708,11 @@ function renderBotCard(bot) {
   placeholder.className = "bot-card-avatar bot-card-avatar-placeholder";
   placeholder.innerHTML =
     '<svg class="ui-icon" aria-hidden="true"><use href="#icon-bots"></use></svg>';
-  if (bot.owner_connected && !bot.transferred) {
+  const showAvatar =
+    !bot.transferred &&
+    (bot.avatar_available === true ||
+      (bot.avatar_available == null && bot.owner_connected));
+  if (showAvatar) {
     const image = document.createElement("img");
     image.className = "bot-card-avatar";
     image.alt = `${bot.name} 头像`;
@@ -3660,6 +3763,15 @@ function renderBotCard(bot) {
     cloneButton.addEventListener("click", () => void openCloneFromBot(bot));
   }
   actions.append(cloneButton);
+
+  const refreshButton = makeIconButton("icon-refresh", "刷新该机器人资料");
+  refreshButton.disabled = Boolean(bot.transferred);
+  if (!bot.transferred) {
+    refreshButton.addEventListener("click", () => {
+      void refreshBotItem(bot, refreshButton);
+    });
+  }
+  actions.append(refreshButton);
   card.append(body, actions);
   return card;
 }
@@ -3843,7 +3955,12 @@ function loadBotPhoto(bot) {
     placeholder.hidden = false;
     state.botPhotoUrl = null;
   };
-  if (!bot || bot.transferred || !bot.owner_connected) {
+  const unavailable =
+    !bot ||
+    bot.transferred ||
+    bot.avatar_available === false ||
+    (bot.avatar_available == null && !bot.owner_connected);
+  if (unavailable) {
     image.removeAttribute("src");
     image.hidden = true;
     placeholder.hidden = false;
@@ -3870,7 +3987,12 @@ function loadBotDescriptionPicture(bot) {
     placeholder.hidden = false;
     state.botDescriptionPhotoUrl = null;
   };
-  if (!bot || bot.transferred || !bot.owner_connected) {
+  const unavailable =
+    !bot ||
+    bot.transferred ||
+    bot.description_picture_available === false ||
+    (bot.description_picture_available == null && !bot.owner_connected);
+  if (unavailable) {
     image.removeAttribute("src");
     image.hidden = true;
     placeholder.hidden = false;
@@ -4125,18 +4247,11 @@ async function saveBotPicture() {
       method: "POST",
       body: payload,
     });
-    const savedFile = file;
     state.currentBot = data.bot;
     toast("落地页图已更新");
     closeBotPictureDialog();
     renderBotDetail();
-    releaseBotDescriptionObjectUrl();
-    const localUrl = URL.createObjectURL(savedFile);
-    state.botDescriptionPhotoUrl = localUrl;
-    const image = $("bot-description-image");
-    image.src = localUrl;
-    image.hidden = false;
-    $("bot-description-placeholder").hidden = true;
+    loadBotDescriptionPicture(data.bot);
     await loadBots(true);
   } catch (error) {
     showResult($("bot-picture-result"), error.message, true);

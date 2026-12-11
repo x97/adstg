@@ -286,6 +286,54 @@ button:disabled {
   background: color-mix(in srgb, var(--panel) 82%, var(--bg));
 }
 
+.row-actions-inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.row-actions-inline button + button {
+  margin-left: 0;
+}
+
+.icon-btn {
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.icon-btn:hover:not(:disabled) {
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
+  background: transparent;
+}
+
+.icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.icon-btn.is-busy .ui-icon {
+  animation: refresh-spin 0.9s linear infinite;
+}
+
+@keyframes refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .danger-text {
   color: var(--danger);
 }
@@ -3816,6 +3864,23 @@ tbody tr:hover {
 
   #view-channels td:nth-child(7) button + button {
     margin-left: 3px;
+  }
+
+  #view-channels td:nth-child(7) .row-actions-inline {
+    gap: 3px;
+    justify-content: flex-end;
+  }
+
+  #view-channels td:nth-child(7) .row-actions-inline button + button {
+    margin-left: 0;
+  }
+
+  #view-channels td:nth-child(7) .icon-btn {
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    min-height: 28px;
+    padding: 0;
   }
 
   .desktop-label {

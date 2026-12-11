@@ -1168,6 +1168,15 @@ def create_app(
             media_type = "image/jpeg"
         return Response(content=data, media_type=media_type)
 
+    @app.post("/api/channels/{channel_id}/refresh")
+    async def refresh_channel(
+        request: Request, channel_id: int
+    ) -> dict[str, Any]:
+        data = await _call(
+            request.app.state.manager.refresh_channel(channel_id)
+        )
+        return {"ok": True, "data": data}
+
     @app.get("/api/channels/{channel_id}/posts")
     async def channel_posts(
         request: Request,
@@ -1292,6 +1301,13 @@ def create_app(
     @app.get("/api/bots/{bot_id}")
     async def bot_detail(request: Request, bot_id: int) -> dict[str, Any]:
         data = await _call(request.app.state.manager.bot_detail(bot_id))
+        return {"ok": True, "data": data}
+
+    @app.post("/api/bots/{bot_id}/refresh")
+    async def refresh_bot(request: Request, bot_id: int) -> dict[str, Any]:
+        data = await _call(
+            request.app.state.manager.refresh_bot(bot_id)
+        )
         return {"ok": True, "data": data}
 
     @app.post("/api/bots/{bot_id}/edit")

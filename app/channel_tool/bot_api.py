@@ -90,6 +90,48 @@ class BotApiService:
         except Exception as exc:
             raise self._translate(exc) from None
 
+    async def get_profile(self, token: str) -> dict[str, Any]:
+        """Read the bot identity plus its descriptions in one session."""
+        result: dict[str, Any] = {
+            "id": 0,
+            "username": None,
+            "name": "",
+            "description": None,
+            "description_fetched": False,
+            "short_description": None,
+            "short_description_fetched": False,
+            "warnings": [],
+        }
+        try:
+            async with self._bot(token) as bot:
+                user = await bot.get_me()
+                result.update(
+                    {
+                        "id": int(user.id),
+                        "username": user.username,
+                        "name": user.first_name,
+                    }
+                )
+                try:
+                    description = await bot.get_my_description()
+                except TelegramAPIError:
+                    result["warnings"].append("无法读取机器人简介")
+                else:
+                    result["description"] = description.description
+                    result["description_fetched"] = True
+                try:
+                    short = await bot.get_my_short_description()
+                except TelegramAPIError:
+                    result["warnings"].append("无法读取机器人关于信息")
+                else:
+                    result["short_description"] = short.short_description
+                    result["short_description_fetched"] = True
+                return result
+        except ToolError:
+            raise
+        except Exception as exc:
+            raise self._translate(exc) from None
+
     async def set_name(self, token: str, name: str) -> None:
         try:
             async with self._bot(token) as bot:

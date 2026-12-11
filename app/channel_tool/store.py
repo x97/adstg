@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS channels (
     title TEXT NOT NULL,
     username TEXT,
     kind TEXT NOT NULL,
+    about TEXT,
+    about_updated_at TEXT,
     creator_session TEXT,
     creator_source TEXT,
     transferred_to_username TEXT,
@@ -66,6 +68,16 @@ CREATE INDEX IF NOT EXISTS idx_channel_accounts_session
     ON channel_accounts (session_name);
 CREATE INDEX IF NOT EXISTS idx_channel_accounts_channel
     ON channel_accounts (channel_id);
+
+CREATE TABLE IF NOT EXISTS entity_photos (
+    entity_kind TEXT NOT NULL,
+    entity_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    data BLOB,
+    media_type TEXT,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (entity_kind, entity_id, role)
+);
 
 CREATE TABLE IF NOT EXISTS telegram_sessions (
     session_name TEXT PRIMARY KEY,
@@ -265,6 +277,85 @@ def _display_name(
     return name
 
 
+def _ensure_columns(
+    conn: sqlite3.Connection,
+    table: str,
+    columns: tuple[tuple[str, str], ...],
+) -> None:
+    """Add missing columns to an existing table (idempotent migration)."""
+    existing = {
+        str(row["name"]) for row in conn.execute(f"PRAGMA table_info({table})")
+    }
+    for column, declaration in columns:
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+
+
+def _upsert_entity_photo_tx(
+    conn: sqlite3.Connection,
+    entity_kind: str,
+    entity_id: int,
+    role: str,
+    *,
+    data: bytes | None,
+    media_type: str | None,
+    fetched_at: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO entity_photos (
+            entity_kind, entity_id, role, data, media_type, fetched_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(entity_kind, entity_id, role) DO UPDATE SET
+            data = excluded.data,
+            media_type = excluded.media_type,
+            fetched_at = excluded.fetched_at
+        """,
+        (entity_kind, entity_id, role, data, media_type, fetched_at),
+    )
+
+
+_BOT_SELECT = """
+SELECT m.*,
+       avatar.fetched_at AS avatar_fetched_at,
+       CASE
+           WHEN avatar.fetched_at IS NULL THEN NULL
+           WHEN avatar.data IS NOT NULL THEN 1
+           ELSE 0
+       END AS avatar_has_data,
+       picture.fetched_at AS description_picture_fetched_at,
+       CASE
+           WHEN picture.fetched_at IS NULL THEN NULL
+           WHEN picture.data IS NOT NULL THEN 1
+           ELSE 0
+       END AS description_picture_has_data
+FROM managed_bots m
+LEFT JOIN entity_photos avatar
+    ON avatar.entity_kind = 'bot'
+   AND avatar.entity_id = m.id
+   AND avatar.role = 'avatar'
+LEFT JOIN entity_photos picture
+    ON picture.entity_kind = 'bot'
+   AND picture.entity_id = m.id
+   AND picture.role = 'description_picture'
+"""
+
+_CHANNEL_SELECT = """
+SELECT c.*,
+       avatar.fetched_at AS avatar_fetched_at,
+       CASE
+           WHEN avatar.fetched_at IS NULL THEN NULL
+           WHEN avatar.data IS NOT NULL THEN 1
+           ELSE 0
+       END AS avatar_has_data
+FROM channels c
+LEFT JOIN entity_photos avatar
+    ON avatar.entity_kind = 'channel'
+   AND avatar.entity_id = c.channel_id
+   AND avatar.role = 'avatar'
+"""
+
+
 class ChannelStore:
     """SQLite-backed account/channel metadata store."""
 
@@ -332,16 +423,23 @@ class ChannelStore:
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA busy_timeout=5000")
         conn.executescript(_SCHEMA)
-        existing_columns = {
-            str(row["name"]) for row in conn.execute("PRAGMA table_info(accounts)")
-        }
-        for column, declaration in (
-            ("phone_number", "TEXT"),
-            ("api_id", "INTEGER"),
-            ("api_hash", "TEXT"),
-        ):
-            if column not in existing_columns:
-                conn.execute(f"ALTER TABLE accounts ADD COLUMN {column} {declaration}")
+        _ensure_columns(
+            conn,
+            "accounts",
+            (
+                ("phone_number", "TEXT"),
+                ("api_id", "INTEGER"),
+                ("api_hash", "TEXT"),
+            ),
+        )
+        _ensure_columns(
+            conn,
+            "channels",
+            (
+                ("about", "TEXT"),
+                ("about_updated_at", "TEXT"),
+            ),
+        )
         self._encrypt_legacy_values(conn)
         conn.commit()
         self._chmod_files()
@@ -795,6 +893,25 @@ class ChannelStore:
                     """,
                     (session_name, channel_id),
                 )
+            if channel.get("about_fetched"):
+                self._conn.execute(
+                    """
+                    UPDATE channels
+                    SET about = ?, about_updated_at = ?
+                    WHERE channel_id = ?
+                    """,
+                    (channel.get("about") or "", now, channel_id),
+                )
+            if channel.get("avatar_fetched"):
+                _upsert_entity_photo_tx(
+                    self._conn,
+                    "channel",
+                    channel_id,
+                    "avatar",
+                    data=channel.get("avatar"),
+                    media_type=channel.get("avatar_media_type"),
+                    fetched_at=now,
+                )
 
         if seen:
             placeholders = ",".join("?" for _ in seen)
@@ -834,6 +951,9 @@ class ChannelStore:
         session_name: str,
         account: dict[str, Any],
         channel: dict[str, Any],
+        *,
+        about: str | None = None,
+        avatar_absent: bool = False,
     ) -> None:
         now = _now()
         channel_id = int(channel["id"])
@@ -850,13 +970,18 @@ class ChannelStore:
                 self._conn.execute(
                     """
                     INSERT INTO channels (
-                        channel_id, title, username, kind, creator_session,
-                        creator_source, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, 'tool', ?, ?)
+                        channel_id, title, username, kind, about,
+                        about_updated_at, creator_session, creator_source,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'tool', ?, ?)
                     ON CONFLICT(channel_id) DO UPDATE SET
                         title = excluded.title,
                         username = excluded.username,
                         kind = excluded.kind,
+                        about = COALESCE(excluded.about, channels.about),
+                        about_updated_at = COALESCE(
+                            excluded.about_updated_at, channels.about_updated_at
+                        ),
                         updated_at = excluded.updated_at,
                         creator_session = COALESCE(
                             channels.creator_session, excluded.creator_session
@@ -873,6 +998,8 @@ class ChannelStore:
                         channel.get("title") or "",
                         channel.get("username"),
                         channel.get("kind") or "channel",
+                        about,
+                        now if about is not None else None,
                         session_name,
                         now,
                         now,
@@ -882,6 +1009,16 @@ class ChannelStore:
                     _UPSERT_MEMBERSHIP_SQL,
                     (channel_id, session_name, 1, 1, now),
                 )
+                if avatar_absent:
+                    _upsert_entity_photo_tx(
+                        self._conn,
+                        "channel",
+                        channel_id,
+                        "avatar",
+                        data=None,
+                        media_type=None,
+                        fetched_at=now,
+                    )
 
         await self._call(do)
 
@@ -932,7 +1069,11 @@ class ChannelStore:
         *,
         title: str | None = None,
         username: str | None = None,
+        about: str | None = None,
+        avatar: bytes | None = None,
+        avatar_media_type: str | None = None,
     ) -> None:
+        now = _now()
         assignments: list[str] = []
         params: list[Any] = []
         if title is not None:
@@ -941,20 +1082,126 @@ class ChannelStore:
         if username is not None:
             assignments.append("username = ?")
             params.append(username)
-        if not assignments:
+        if about is not None:
+            assignments.append("about = ?")
+            params.append(about)
+            assignments.append("about_updated_at = ?")
+            params.append(now)
+        if not assignments and avatar is None:
             return
         assignments.append("updated_at = ?")
-        params.extend([_now(), channel_id])
+        params.append(now)
 
         def do() -> None:
             assert self._conn is not None
             with self._conn:
+                if assignments:
+                    self._conn.execute(
+                        f"UPDATE channels SET {', '.join(assignments)} "
+                        "WHERE channel_id = ?",
+                        (*params, channel_id),
+                    )
+                if avatar is not None:
+                    _upsert_entity_photo_tx(
+                        self._conn,
+                        "channel",
+                        channel_id,
+                        "avatar",
+                        data=avatar,
+                        media_type=avatar_media_type,
+                        fetched_at=now,
+                    )
+
+        await self._call(do)
+
+    async def apply_channel_refresh(self, snapshot: dict[str, Any]) -> None:
+        """Apply a live channel snapshot fetched outside sync."""
+        now = _now()
+        channel_id = int(snapshot["id"])
+
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                assignments = [
+                    "title = ?",
+                    "username = ?",
+                    "kind = ?",
+                    "updated_at = ?",
+                ]
+                params: list[Any] = [
+                    snapshot.get("title") or "",
+                    snapshot.get("username"),
+                    snapshot.get("kind") or "channel",
+                    now,
+                ]
+                if snapshot.get("about_fetched"):
+                    assignments.extend(["about = ?", "about_updated_at = ?"])
+                    params.extend([snapshot.get("about") or "", now])
                 self._conn.execute(
-                    f"UPDATE channels SET {', '.join(assignments)} WHERE channel_id = ?",
-                    tuple(params),
+                    f"UPDATE channels SET {', '.join(assignments)} "
+                    "WHERE channel_id = ?",
+                    (*params, channel_id),
+                )
+                if snapshot.get("avatar_fetched"):
+                    _upsert_entity_photo_tx(
+                        self._conn,
+                        "channel",
+                        channel_id,
+                        "avatar",
+                        data=snapshot.get("avatar"),
+                        media_type=snapshot.get("avatar_media_type"),
+                        fetched_at=now,
+                    )
+
+        await self._call(do)
+
+    # ---- entity photos ---------------------------------------------------
+
+    async def save_entity_photo(
+        self,
+        entity_kind: str,
+        entity_id: int,
+        role: str,
+        *,
+        data: bytes | None,
+        media_type: str | None = None,
+    ) -> None:
+        now = _now()
+
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                _upsert_entity_photo_tx(
+                    self._conn,
+                    entity_kind,
+                    entity_id,
+                    role,
+                    data=data,
+                    media_type=media_type,
+                    fetched_at=now,
                 )
 
         await self._call(do)
+
+    async def get_entity_photo(
+        self,
+        entity_kind: str,
+        entity_id: int,
+        role: str,
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                """
+                SELECT entity_kind, entity_id, role, data, media_type, fetched_at
+                FROM entity_photos
+                WHERE entity_kind = ? AND entity_id = ? AND role = ?
+                """,
+                (entity_kind, entity_id, role),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
 
     def _hydrate_channel(self, row: sqlite3.Row) -> dict[str, Any]:
         assert self._conn is not None
@@ -1024,11 +1271,24 @@ class ChannelStore:
                     "is_active": False,
                 }
 
+        avatar_fetched_at = (
+            row["avatar_fetched_at"]
+            if "avatar_fetched_at" in row.keys()
+            else None
+        )
+        avatar_available: bool | None = None
+        if avatar_fetched_at is not None:
+            avatar_available = bool(row["avatar_has_data"])
+
         return {
             "id": int(row["channel_id"]),
             "title": row["title"],
             "username": row["username"],
             "kind": row["kind"],
+            "about": row["about"],
+            "about_updated_at": row["about_updated_at"],
+            "avatar_available": avatar_available,
+            "avatar_updated_at": avatar_fetched_at,
             "creator": creator,
             "creator_source": row["creator_source"],
             "owner": owner,
@@ -1043,8 +1303,8 @@ class ChannelStore:
         def do() -> list[dict[str, Any]]:
             assert self._conn is not None
             rows = self._conn.execute(
-                """
-                SELECT c.* FROM channels c
+                _CHANNEL_SELECT
+                + """
                 WHERE EXISTS (
                     SELECT 1
                     FROM channel_accounts ca
@@ -1066,7 +1326,7 @@ class ChannelStore:
         def do() -> dict[str, Any] | None:
             assert self._conn is not None
             row = self._conn.execute(
-                "SELECT * FROM channels WHERE channel_id = ?",
+                _CHANNEL_SELECT + " WHERE c.channel_id = ?",
                 (channel_id,),
             ).fetchone()
             return self._hydrate_channel(row) if row else None
@@ -1123,21 +1383,41 @@ class ChannelStore:
                     ),
                 )
                 row = self._conn.execute(
-                    "SELECT * FROM managed_bots WHERE username = ?",
+                    _BOT_SELECT + " WHERE m.username = ?",
                     (username,),
                 ).fetchone()
             assert row is not None
-            return self._decrypt_item(dict(row))
+            return self._hydrate_bot_row(row)
 
         return await self._call(do)
+
+    def _hydrate_bot_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        avatar_fetched_at = item.pop("avatar_fetched_at", None)
+        avatar_has_data = item.pop("avatar_has_data", None)
+        picture_fetched_at = item.pop(
+            "description_picture_fetched_at", None
+        )
+        picture_has_data = item.pop(
+            "description_picture_has_data", None
+        )
+        item["avatar_available"] = (
+            None if avatar_fetched_at is None else bool(avatar_has_data)
+        )
+        item["avatar_updated_at"] = avatar_fetched_at
+        item["description_picture_available"] = (
+            None if picture_fetched_at is None else bool(picture_has_data)
+        )
+        item["description_picture_updated_at"] = picture_fetched_at
+        return self._decrypt_item(item)
 
     async def list_managed_bots(self) -> list[dict[str, Any]]:
         def do() -> list[dict[str, Any]]:
             assert self._conn is not None
             rows = self._conn.execute(
-                "SELECT * FROM managed_bots ORDER BY created_at DESC, id DESC"
+                _BOT_SELECT + " ORDER BY m.created_at DESC, m.id DESC"
             ).fetchall()
-            return self._decrypt_items([dict(row) for row in rows])
+            return [self._hydrate_bot_row(row) for row in rows]
 
         return await self._call(do)
 
@@ -1145,10 +1425,10 @@ class ChannelStore:
         def do() -> dict[str, Any] | None:
             assert self._conn is not None
             row = self._conn.execute(
-                "SELECT * FROM managed_bots WHERE id = ?",
+                _BOT_SELECT + " WHERE m.id = ?",
                 (bot_row_id,),
             ).fetchone()
-            return self._decrypt_item(dict(row)) if row else None
+            return self._hydrate_bot_row(row) if row else None
 
         return await self._call(do)
 
