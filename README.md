@@ -25,7 +25,8 @@ python -m app.channel_tool
 - AI 生图：智谱 CogView-4 / Seedream 5.5，生成头像、落地页图和推广图
 - 可选 Telegram 授权登录：用 BotFather 机器人和 `/setdomain` 校验
 - 用户中心（TG流量引擎）：Telegram 授权登录、TON 余额与消费明细、推广链接选择、
-  AI 广告图（按张扣费）、CPM/预算下单、智能分配投流账号、订单暂停/恢复/删除同步
+  AI 广告图（按张扣费）、CPM/预算下单、智能分配投流账号（优先复用该频道已投放的账号，
+  再按负载和余额分配）、订单暂停/恢复/删除同步
 - 管理员用户管理：用户列表、余额调整、推广链接分配、把管理员投流共享给指定用户
 - 落地页：`/`；管理员后台：`/tgadmin`、`/tgadmin/login`、`/tgadmin/passwd_login`
 - 左侧菜单 + 按 Tab 懒加载，桌面和手机自适应

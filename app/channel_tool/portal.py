@@ -757,7 +757,7 @@ class PortalService:
     # ---- order creation --------------------------------------------------
 
     async def _choose_account(
-        self, ordered_budget: Decimal
+        self, ordered_budget: Decimal, channels: list[str]
     ) -> Any:
         if self._ads is None:
             raise ToolError(
@@ -778,6 +778,9 @@ class PortalService:
                 status=409,
             )
         loads = await self._store.portal_account_loads()
+        # Channels that already have an ad under an account stay with that
+        # account; only then does the least-loaded rule decide.
+        affinity = await self._store.portal_account_affinity(channels)
         affordable = [
             account
             for account in accounts
@@ -787,6 +790,7 @@ class PortalService:
         pool = affordable or accounts
         pool.sort(
             key=lambda account: (
+                -affinity.get(str(account.account_id), 0),
                 loads.get(str(account.account_id), 0),
                 -float(getattr(account, "remaining_budget", 0) or 0),
                 str(getattr(account, "title", "")).lower(),
@@ -928,7 +932,7 @@ class PortalService:
                 )
                 asset_id = int(asset["id"])
 
-            account = await self._choose_account(ordered_budget)
+            account = await self._choose_account(ordered_budget, targets)
             account_id = str(account.account_id)
             order, _ = await self._store.create_portal_order(
                 user_id=user_id,

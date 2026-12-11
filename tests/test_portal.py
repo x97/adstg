@@ -423,6 +423,60 @@ async def _create_portal_order(
     )
 
 
+async def test_portal_prefers_account_that_already_advertises_channel(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        first = await service.create_order(
+            int(user["id"]),
+            link_id=int(link["id"]),
+            title="首单",
+            text="这是一条测试广告文案",
+            cpm="2",
+            budget="10",
+            target_channels="@target_one\n@target_two",
+            show_userpic=False,
+        )
+        first_row = await store.get_portal_order(int(first["order"]["id"]))
+        assert first_row is not None
+        assert first_row["ads_account_id"] == "acc-a"
+
+        # @target_two already has an ad under acc-a, so reuse that account
+        # instead of the idle acc-b.
+        second = await service.create_order(
+            int(user["id"]),
+            link_id=int(link["id"]),
+            title="复用账号",
+            text="这是一条测试广告文案",
+            cpm="2",
+            budget="10",
+            target_channels="@target_two",
+            show_userpic=False,
+        )
+        second_row = await store.get_portal_order(int(second["order"]["id"]))
+        assert second_row is not None
+        assert second_row["ads_account_id"] == "acc-a"
+
+        # @target_one_extra is a different channel, so the least-loaded
+        # account still wins.
+        third = await service.create_order(
+            int(user["id"]),
+            link_id=int(link["id"]),
+            title="新频道",
+            text="这是一条测试广告文案",
+            cpm="2",
+            budget="10",
+            target_channels="@target_one_extra",
+            show_userpic=False,
+        )
+        third_row = await store.get_portal_order(int(third["order"]["id"]))
+        assert third_row is not None
+        assert third_row["ads_account_id"] == "acc-b"
+    finally:
+        await store.close()
+
+
 def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
     settings = _settings(tmp_path)
     store = ChannelStore(settings.channel_tool_db_path)
@@ -694,8 +748,8 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             assert resumed.status_code == 200
             assert resumed.json()["data"]["order"]["status"] == "active"
 
-            # A second order goes to the least-loaded account (A already has
-            # one active order, B has none).
+            # A second order for @target_one reuses acc-a even though it is
+            # the more loaded account: that channel already has an ad there.
             second = client.post(
                 "/portal/api/orders",
                 data={
@@ -713,7 +767,7 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             create_calls = [
                 call for call in ads.calls if call[0] == "create_ad"
             ]
-            assert create_calls[1][1] == "acc-b"
+            assert create_calls[1][1] == "acc-a"
 
             # Deleting the second order refunds the 5 TON the user paid.
             deleted2 = client.post(

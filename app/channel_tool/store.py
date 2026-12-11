@@ -3330,6 +3330,59 @@ class ChannelStore:
 
         return await self._call(do)
 
+    async def portal_account_affinity(
+        self, channels: list[str]
+    ) -> dict[str, int]:
+        """Count how many of *channels* each ads account already advertises.
+
+        Only orders with a real upstream ad (``ad_id > 0``) count, so a
+        failed creation never pins a channel to an account.  Matching is
+        case-insensitive and exact per channel token, so ``@news`` does not
+        match ``@news_extra``.
+        """
+        wanted = {
+            channel.strip().lower() for channel in channels if channel.strip()
+        }
+        if not wanted:
+            return {}
+
+        def do() -> dict[str, int]:
+            assert self._conn is not None
+            patterns = [f"%{channel}%" for channel in sorted(wanted)]
+            clauses = " OR ".join(
+                "lower(target_channels) LIKE ?" for _ in patterns
+            )
+            rows = self._conn.execute(
+                "SELECT ads_account_id, target_channels FROM portal_orders "
+                "WHERE ads_account_id <> '' AND ad_id > 0 "
+                f"AND ({clauses})",
+                tuple(patterns),
+            ).fetchall()
+            matches: dict[str, set[str]] = {}
+            for row in rows:
+                account_id = str(row["ads_account_id"] or "")
+                if not account_id:
+                    continue
+                found = matches.setdefault(account_id, set())
+                tokens = (
+                    str(row["target_channels"] or "")
+                    .replace(",", " ")
+                    .replace("，", " ")
+                    .replace(";", " ")
+                    .replace("；", " ")
+                    .split()
+                )
+                for token in tokens:
+                    key = token.strip().lower()
+                    if key in wanted:
+                        found.add(key)
+            return {
+                account_id: len(found)
+                for account_id, found in matches.items()
+            }
+
+        return await self._call(do)
+
     async def find_shared_portal_order(
         self, account_id: str, ad_id: int
     ) -> dict[str, Any] | None:
