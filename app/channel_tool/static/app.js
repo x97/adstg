@@ -13,6 +13,9 @@ const state = {
   pendingPhones: {},
   telegramAppAttemptId: null,
   telegramAppPhone: "",
+  telegramAppProgressPoll: null,
+  telegramAppProgressPhase: "",
+  telegramAppProgressRetryable: false,
   connectPoll: null,
   bootSynced: false,
   contentChannelId: null,
@@ -1354,6 +1357,97 @@ async function cancelTelegramApp() {
   }
 }
 
+const TELEGRAM_APP_PROGRESS_PHASES = [
+  "code_sent",
+  "logging_in",
+  "loading_apps",
+  "creating_app",
+  "saving",
+];
+
+function telegramAppProgressIndex(phase) {
+  if (phase === "done") return TELEGRAM_APP_PROGRESS_PHASES.length;
+  if (phase === "reading_app" || phase === "waiting_telegram") return 3;
+  const index = TELEGRAM_APP_PROGRESS_PHASES.indexOf(phase);
+  return index >= 0 ? index : 0;
+}
+
+function updateTelegramAppProgress(phase) {
+  state.telegramAppProgressPhase = phase;
+  const steps = document.querySelectorAll("#telegram-app-progress-steps li");
+  const active = telegramAppProgressIndex(phase);
+  steps.forEach((step, index) => {
+    step.classList.toggle("done", phase === "done" || index < active);
+    step.classList.toggle("active", phase !== "done" && index === active);
+    step.classList.remove("error");
+  });
+  const note = $("telegram-app-progress-note");
+  note.classList.remove("danger-text");
+  if (phase === "done") note.textContent = "完成";
+  else if (phase === "expired") note.textContent = "验证已过期，请重新获取验证码。";
+  else note.textContent = "";
+}
+
+function showTelegramAppProgress(phase, note = "") {
+  $("telegram-app-progress").hidden = false;
+  $("telegram-app-progress-title").textContent = "正在注册 Telegram API 应用";
+  $("telegram-app-progress-close").hidden = true;
+  updateTelegramAppProgress(phase);
+  if (note) $("telegram-app-progress-note").textContent = note;
+}
+
+function showTelegramAppProgressError(message) {
+  stopTelegramAppProgressPolling();
+  $("telegram-app-progress").hidden = false;
+  $("telegram-app-progress-title").textContent = "注册未完成";
+  const steps = document.querySelectorAll("#telegram-app-progress-steps li");
+  const active = telegramAppProgressIndex(state.telegramAppProgressPhase);
+  steps.forEach((step, index) => {
+    step.classList.toggle("done", index < active);
+    step.classList.remove("active");
+    step.classList.toggle("error", index === active);
+  });
+  const note = $("telegram-app-progress-note");
+  note.textContent = message;
+  note.classList.add("danger-text");
+  $("telegram-app-progress-close").hidden = false;
+}
+
+function hideTelegramAppProgress() {
+  stopTelegramAppProgressPolling();
+  $("telegram-app-progress").hidden = true;
+  $("telegram-app-progress-close").hidden = true;
+  const note = $("telegram-app-progress-note");
+  note.textContent = "";
+  note.classList.remove("danger-text");
+}
+
+async function pollTelegramAppProgress(attemptId) {
+  try {
+    const data = await api(
+      `/api/telegram-apps/status?attempt_id=${encodeURIComponent(attemptId)}`
+    );
+    if (data && data.phase) updateTelegramAppProgress(data.phase);
+  } catch (error) {
+    // The verify request reports the real error; polling is best-effort.
+  }
+}
+
+function startTelegramAppProgressPolling(attemptId) {
+  stopTelegramAppProgressPolling();
+  void pollTelegramAppProgress(attemptId);
+  state.telegramAppProgressPoll = window.setInterval(() => {
+    void pollTelegramAppProgress(attemptId);
+  }, 900);
+}
+
+function stopTelegramAppProgressPolling() {
+  if (state.telegramAppProgressPoll) {
+    window.clearInterval(state.telegramAppProgressPoll);
+    state.telegramAppProgressPoll = null;
+  }
+}
+
 async function startTelegramApp(event) {
   event.preventDefault();
   const form = event.currentTarget;
@@ -1364,6 +1458,10 @@ async function startTelegramApp(event) {
   }
   state.telegramAppPhone = phone;
   $("telegram-app-result").hidden = true;
+  showTelegramAppProgress(
+    "code_sent",
+    "正在启动浏览器并发送 Telegram 验证码，请勿关闭当前页面…"
+  );
   withBusy(form, true);
   try {
     const data = await api("/api/telegram-apps/start", {
@@ -1371,6 +1469,7 @@ async function startTelegramApp(event) {
       headers: JSON_HEADERS,
       body: JSON.stringify({ phone }),
     });
+    hideTelegramAppProgress();
     if (data.status === "existing") {
       resetTelegramAppCodeForm();
       renderTelegramAppResult(data);
@@ -1387,6 +1486,7 @@ async function startTelegramApp(event) {
     $("telegram-app-code").focus();
     toast("验证码已发送到 Telegram");
   } catch (error) {
+    hideTelegramAppProgress();
     toast(error.message, "error");
   } finally {
     withBusy(form, false);
@@ -1407,6 +1507,9 @@ async function verifyTelegramApp(event) {
     toast("请输入 Telegram 验证码", "error");
     return;
   }
+  state.telegramAppProgressRetryable = false;
+  showTelegramAppProgress("logging_in");
+  startTelegramAppProgressPolling(attemptId);
   withBusy(form, true);
   try {
     const data = await api("/api/telegram-apps/verify", {
@@ -1414,18 +1517,19 @@ async function verifyTelegramApp(event) {
       headers: JSON_HEADERS,
       body: JSON.stringify({ attempt_id: attemptId, code }),
     });
+    stopTelegramAppProgressPolling();
+    updateTelegramAppProgress("done");
+    window.setTimeout(() => hideTelegramAppProgress(), 500);
     resetTelegramAppCodeForm();
     renderTelegramAppResult(data);
     toast(data.reused ? "已读取已有的 API 凭据" : "API 应用已创建");
   } catch (error) {
-    $("telegram-app-code").value = "";
     const retryable =
       error.code === "TELEGRAM_APP_CODE_INVALID" ||
       error.code === "TELEGRAM_APP_NETWORK";
-    if (!retryable) {
-      resetTelegramAppCodeForm();
-    }
-    toast(error.message, "error");
+    state.telegramAppProgressRetryable = retryable;
+    $("telegram-app-code").value = "";
+    showTelegramAppProgressError(error.message);
   } finally {
     withBusy(form, false);
   }
@@ -2719,6 +2823,16 @@ $("telegram-app-code-form").addEventListener("submit", (event) => {
 });
 $("telegram-app-code-cancel").addEventListener("click", () => {
   void cancelTelegramApp();
+});
+$("telegram-app-progress-close").addEventListener("click", () => {
+  const retryable = state.telegramAppProgressRetryable;
+  hideTelegramAppProgress();
+  if (retryable) {
+    $("telegram-app-code").value = "";
+    $("telegram-app-code").focus();
+  } else {
+    resetTelegramAppCodeForm();
+  }
 });
 
 $("add-account-form").addEventListener("submit", async (event) => {

@@ -81,6 +81,7 @@ class _PendingLogin:
     phone: str
     random_hash: str
     created_at: float
+    phase: str = "code_sent"
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -315,6 +316,15 @@ class TelegramAppService:
                 await pending.client.aclose()
         return True
 
+    async def status(self, attempt_id: str) -> dict[str, Any] | None:
+        pending = self._pending.get(attempt_id)
+        if pending is None:
+            return None
+        return {
+            "phase": pending.phase,
+            "phone_masked": mask_phone(pending.phone),
+        }
+
     def _proxy(self) -> str | None:
         if self._transport is not None:
             return None
@@ -465,6 +475,7 @@ class TelegramAppService:
                     "验证已过期，请重新获取验证码",
                     status=409,
                 )
+            pending.phase = "logging_in"
             try:
                 api_id, api_hash, reused, app_info = await self._login_and_create(
                     pending, code.strip()
@@ -476,6 +487,7 @@ class TelegramAppService:
                         await pending.client.aclose()
                 raise
 
+            pending.phase = "saving"
             saved = True
             try:
                 if self._store is None:
@@ -494,6 +506,7 @@ class TelegramAppService:
                     error_type=type(exc).__name__,
                 )
 
+            pending.phase = "done"
             self._pending.pop(attempt_id, None)
             with suppress(Exception):
                 await pending.client.aclose()

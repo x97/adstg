@@ -25,6 +25,25 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
+  <div id="telegram-app-progress" class="app-progress" hidden>
+    <div class="app-progress-card" role="dialog" aria-modal="true"
+         aria-labelledby="telegram-app-progress-title">
+      <h3 id="telegram-app-progress-title">正在注册 Telegram API 应用</h3>
+      <p class="muted small-text">请勿关闭或刷新当前页面，直到流程完成。</p>
+      <ol id="telegram-app-progress-steps" class="app-progress-steps" aria-live="polite">
+        <li data-phase="code_sent">验证码已发送</li>
+        <li data-phase="logging_in">登录 my.telegram.org</li>
+        <li data-phase="loading_apps">读取 Telegram API 页面</li>
+        <li data-phase="creating_app">创建 / 复用 API 应用</li>
+        <li data-phase="saving">保存 API 凭据</li>
+      </ol>
+      <p id="telegram-app-progress-note" class="muted small-text" aria-live="polite"></p>
+      <div class="row wrap">
+        <button type="button" id="telegram-app-progress-close" class="ghost" hidden>关闭</button>
+      </div>
+    </div>
+  </div>
+
   <main class="shell">
     <section id="app" class="app-shell">
       <aside id="sidebar" class="sidebar card">

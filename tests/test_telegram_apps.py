@@ -354,6 +354,12 @@ def test_web_telegram_app_endpoints(tmp_path: Any) -> None:
         assert started.status_code == 200
         payload = started.json()["data"]
         assert payload["status"] == "code_sent"
+        status = client.get(
+            "/api/telegram-apps/status",
+            params={"attempt_id": payload["attempt_id"]},
+        )
+        assert status.status_code == 200
+        assert status.json()["data"]["phase"] == "code_sent"
 
         verified = client.post(
             "/api/telegram-apps/verify",
@@ -363,6 +369,12 @@ def test_web_telegram_app_endpoints(tmp_path: Any) -> None:
         credentials = verified.json()["data"]
         assert credentials["api_id"] == 987654
         assert credentials["api_hash"] == "fedcba9876543210fedcba9876543210"
+        status = client.get(
+            "/api/telegram-apps/status",
+            params={"attempt_id": payload["attempt_id"]},
+        )
+        assert status.status_code == 200
+        assert status.json()["data"]["phase"] == "expired"
 
         again = client.post(
             "/api/telegram-apps/start", json={"phone": "+8613800138000"}

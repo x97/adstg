@@ -71,6 +71,7 @@ class _PendingBrowser:
     context: Any
     page: Any
     created_at: float
+    phase: str = "code_sent"
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -189,6 +190,15 @@ class BrowserTelegramAppService:
         async with pending.lock:
             await self._close_browser(pending)
         return True
+
+    async def status(self, attempt_id: str) -> dict[str, Any] | None:
+        pending = self._pending.get(attempt_id)
+        if pending is None:
+            return None
+        return {
+            "phase": pending.phase,
+            "phone_masked": mask_phone(pending.phone),
+        }
 
     async def _lookup(self, phone: str) -> dict[str, Any] | None:
         if self._store is None:
@@ -486,6 +496,7 @@ class BrowserTelegramAppService:
                         "浏览器验证已关闭，请重新获取验证码",
                         status=409,
                     )
+                pending.phase = "logging_in"
                 await pending.page.fill("#my_password", code.strip())
                 await pending.page.click(
                     "#my_login_form button[type=submit]"
@@ -503,6 +514,7 @@ class BrowserTelegramAppService:
                         message, context="login", fallback="登录未完成"
                     ) from None
 
+                pending.phase = "loading_apps"
                 await pending.page.goto(
                     f"{self._base_url}/apps",
                     wait_until="domcontentloaded",
@@ -514,8 +526,9 @@ class BrowserTelegramAppService:
                         status=409,
                     )
                 api_id, api_hash, reused, app_info = (
-                    await self._read_or_create_app(pending.page)
+                    await self._read_or_create_app(pending)
                 )
+                pending.phase = "saving"
             except ToolError as exc:
                 if exc.code not in _RETRYABLE_ERRORS:
                     self._pending.pop(attempt_id, None)
@@ -539,6 +552,7 @@ class BrowserTelegramAppService:
                 ) from None
 
             saved = await self._save(pending.phone, api_id, api_hash, app_info)
+            pending.phase = "done"
             self._pending.pop(attempt_id, None)
             await self._close_browser(pending)
             logger.info(
@@ -749,8 +763,10 @@ class BrowserTelegramAppService:
             )
 
     async def _read_or_create_app(
-        self, page: Any
+        self, pending: _PendingBrowser
     ) -> tuple[int, str, bool, dict[str, str]]:
+        page = pending.page
+        pending.phase = "reading_app"
         for _ in range(6):
             credentials = await self._read_credentials(page)
             if credentials is not None:
@@ -796,6 +812,7 @@ class BrowserTelegramAppService:
                 status=502,
             ) from None
 
+        pending.phase = "creating_app"
         app_info = generate_app_info(
             str(getattr(self._settings, "channel_tool_public_url", "") or "")
         )
@@ -813,10 +830,6 @@ class BrowserTelegramAppService:
                 timeout=10_000,
             )
             await self._click_button(page, "#app_create_btn")
-            await page.wait_for_function(
-                "() => location.pathname === '/apps'",
-                timeout=30_000,
-            )
         except Exception:
             message = await self._alert_text(page, "#app_form_alert")
             if message:
@@ -829,15 +842,25 @@ class BrowserTelegramAppService:
                 status=502,
             ) from None
 
-        await page.wait_for_timeout(800)
-        for _ in range(20):
+        # The create form lives at /apps, so the old page already matches
+        # location.pathname === '/apps'.  Wait for the actual result instead:
+        # either an inline error such as "Too many attempts" or credentials.
+        pending.phase = "waiting_telegram"
+        await page.wait_for_timeout(400)
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            message = await self._alert_text(page, "#app_form_alert")
+            if message:
+                raise _map_page_error(message, context="create") from None
             credentials = await self._read_credentials(page)
             if credentials is not None:
                 return credentials[0], credentials[1], False, app_info
-            await page.wait_for_timeout(500)
-        await self._log_page_diagnostics(page, "credentials_missing_after_create")
+            await page.wait_for_timeout(400)
+        await self._log_page_diagnostics(page, "create_timeout")
         raise ToolError(
             "TELEGRAM_APP_CREDENTIALS_MISSING",
-            "应用注册已提交，但浏览器未能读取 API 凭据；请稍后重新尝试",
+            "应用注册请求已提交，但 40 秒内没有返回 API 凭据。"
+            "请查看页面是否提示 Too many attempts；若已创建应用，"
+            "可手动打开 my.telegram.org/apps 复制凭据。",
             status=502,
         )

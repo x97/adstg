@@ -1110,6 +1110,20 @@ def create_app(
             cancelled = bool(await cancel(body.attempt_id))
         return {"ok": True, "data": {"cancelled": cancelled}}
 
+    @app.get("/api/telegram-apps/status")
+    async def telegram_app_status(
+        request: Request,
+        attempt_id: str = Query(min_length=1, max_length=128),
+    ) -> dict[str, Any]:
+        status_fn = getattr(request.app.state.telegram_apps, "status", None)
+        data = None
+        if callable(status_fn):
+            data = await status_fn(attempt_id)
+        return {
+            "ok": True,
+            "data": data or {"phase": "expired"},
+        }
+
     # ---- channels ---------------------------------------------------------
 
     @app.get("/api/channels")

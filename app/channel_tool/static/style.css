@@ -392,6 +392,103 @@ code {
   background: var(--danger);
 }
 
+.app-progress {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: color-mix(in srgb, #000 58%, transparent);
+}
+
+.app-progress[hidden] {
+  display: none;
+}
+
+.app-progress-card {
+  width: min(460px, 100%);
+  max-height: min(80vh, 640px);
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.app-progress-card h3 {
+  margin: 0 0 6px;
+}
+
+.app-progress-card > .muted {
+  margin: 0;
+}
+
+.app-progress-steps {
+  display: grid;
+  gap: 10px;
+  margin: 18px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.app-progress-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.app-progress-steps li::before {
+  content: "○";
+  width: 18px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.app-progress-steps li.done {
+  color: var(--text);
+}
+
+.app-progress-steps li.done::before {
+  content: "✓";
+  color: var(--ok);
+}
+
+.app-progress-steps li.active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.app-progress-steps li.active::before {
+  content: "●";
+  color: var(--primary);
+  animation: app-progress-pulse 1s ease-in-out infinite;
+}
+
+.app-progress-steps li.error {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.app-progress-steps li.error::before {
+  content: "!";
+  color: var(--danger);
+}
+
+@keyframes app-progress-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
 @media (max-width: 680px) {
   .shell {
     padding: 24px 14px 48px;
