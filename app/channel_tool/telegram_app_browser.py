@@ -19,6 +19,7 @@ import secrets
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -142,6 +143,18 @@ class BrowserTelegramAppService:
         self._base_url = base_url.rstrip("/")
         self._headless = headless
         self._pending: dict[str, _PendingBrowser] = {}
+        session_dir = Path(
+            str(
+                getattr(
+                    settings,
+                    "channel_tool_session_dir",
+                    "data/channel_tool",
+                )
+            )
+        ).expanduser()
+        self._diagnostics_dir = session_dir.parent / "diagnostics"
+        with suppress(OSError):
+            self._diagnostics_dir.mkdir(parents=True, exist_ok=True)
 
     async def close(self) -> None:
         pending = list(self._pending.values())
@@ -513,6 +526,9 @@ class BrowserTelegramAppService:
                     "telegram_app_browser_verify_failed",
                     error_type=type(exc).__name__,
                 )
+                await self._log_page_diagnostics(
+                    pending.page, "browser_exception"
+                )
                 self._pending.pop(attempt_id, None)
                 await self._close_browser(pending)
                 raise ToolError(
@@ -540,11 +556,15 @@ class BrowserTelegramAppService:
                 "phone_masked": mask_phone(pending.phone),
             }
 
-    async def _read_credentials(self, page: Any) -> tuple[int, str] | None:
-        content = await page.content()
+    async def _extract_credentials(self, page: Any) -> tuple[int, str] | None:
+        try:
+            content = await page.content()
+        except Exception:
+            content = ""
         credentials = parse_api_credentials(content)
         if credentials is not None:
             return credentials
+
         selectors = (
             ("[for='app_id'] + div span strong", "[for='app_hash'] + div span"),
             ("[for='app_id'] + div span", "[for='app_hash'] + div span"),
@@ -575,7 +595,158 @@ class BrowserTelegramAppService:
                     return int(id_text), hash_text.lower()
             except Exception:
                 continue
+
+        api_id: int | None = None
+        api_hash: str | None = None
+        try:
+            text = await page.inner_text("body", timeout=3000)
+        except Exception:
+            text = ""
+        id_match = re.search(
+            r"(?:app\s+)?api[_ ]?id\s*:?\s*(\d{4,12})", text, re.I
+        )
+        if id_match:
+            api_id = int(id_match.group(1))
+        hash_match = re.search(
+            r"(?:app\s+)?api[_ ]?hash\s*:?\s*([0-9a-fA-F]{32})",
+            text,
+            re.I,
+        )
+        if hash_match:
+            api_hash = hash_match.group(1).lower()
+
+        try:
+            inputs = await page.eval_on_selector_all(
+                "input",
+                "els => els.map(e => ({name: e.name || e.id || '', "
+                "value: e.value || ''}))",
+            )
+        except Exception:
+            inputs = []
+        for item in inputs:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").lower()
+            value = str(item.get("value") or "").strip()
+            if name in {"hash", "csrf", "csrf_token"}:
+                continue
+            if "hash" in name and re.fullmatch(r"[0-9a-fA-F]{32}", value):
+                api_hash = api_hash or value.lower()
+            if (
+                ("api" in name or "app" in name)
+                and name.endswith("id")
+                and re.fullmatch(r"\d{4,12}", value)
+            ):
+                api_id = api_id or int(value)
+
+        try:
+            data_values = await page.eval_on_selector_all(
+                "[data-value]",
+                "els => els.map(e => e.getAttribute('data-value') || '')",
+            )
+        except Exception:
+            data_values = []
+        hashes = {
+            str(value).strip().lower()
+            for value in data_values
+            if re.fullmatch(r"[0-9a-fA-F]{32}", str(value).strip())
+        }
+        ids = {
+            str(value).strip()
+            for value in data_values
+            if re.fullmatch(r"\d{4,12}", str(value).strip())
+        }
+        if api_hash is None and len(hashes) == 1:
+            api_hash = next(iter(hashes))
+        if api_id is None and len(ids) == 1:
+            api_id = int(next(iter(ids)))
+
+        if api_id and api_hash:
+            return api_id, api_hash
+
+        for frame in page.frames:
+            if frame is page.main_frame:
+                continue
+            try:
+                frame_credentials = parse_api_credentials(
+                    await frame.content()
+                )
+            except Exception:
+                continue
+            if frame_credentials is not None:
+                return frame_credentials
         return None
+
+    async def _read_credentials(self, page: Any) -> tuple[int, str] | None:
+        credentials = await self._extract_credentials(page)
+        if credentials is not None:
+            return credentials
+        # Click the api_hash reveal control if the value is still masked.
+        try:
+            buttons = page.locator("[data-reveal]")
+            count = min(await buttons.count(), 20)
+            clicked = 0
+            for index in range(count):
+                button = buttons.nth(index)
+                target = str(
+                    await button.get_attribute("data-reveal") or ""
+                ).lower()
+                if "hash" not in target and "api" not in target:
+                    continue
+                try:
+                    await button.click(force=True, timeout=1000)
+                    clicked += 1
+                except Exception:
+                    try:
+                        await button.evaluate("el => el.click()")
+                        clicked += 1
+                    except Exception:
+                        continue
+            if clicked:
+                await page.wait_for_timeout(400)
+        except Exception:
+            pass
+        return await self._extract_credentials(page)
+
+    async def _log_page_diagnostics(self, page: Any, reason: str) -> None:
+        try:
+            content = await page.content()
+        except Exception:
+            return
+        text = ""
+        try:
+            text = await page.inner_text("body", timeout=2000)
+        except Exception:
+            pass
+        snippet = re.sub(r"[0-9a-fA-F]{16,}", "<hex>", content)
+        snippet = re.sub(r"\d{4,}", "<num>", snippet)
+        snippet = re.sub(r"[\w.+-]+@[\w.-]+", "<email>", snippet)
+        snippet = " ".join(snippet.split())[:5000]
+        lower = content.lower()
+        logger.warning(
+            "telegram_app_page_diagnostics",
+            reason=reason,
+            url=getattr(page, "url", ""),
+            length=len(content),
+            has_api_id="api_id" in lower or "api id" in lower,
+            has_api_hash="api_hash" in lower or "api hash" in lower,
+            data_value_count=lower.count("data-value"),
+            spoiler_count=lower.count("spoiler"),
+            text_length=len(text),
+        )
+        logger.warning("telegram_app_page_snippet", snippet=snippet)
+        try:
+            path = (
+                self._diagnostics_dir
+                / f"telegram-app-{int(time.time())}.png"
+            )
+            await page.screenshot(path=str(path), full_page=True)
+            logger.warning("telegram_app_page_screenshot", path=str(path))
+        except Exception as exc:
+            logger.warning(
+                "telegram_app_page_screenshot_failed",
+                error_type=type(exc).__name__,
+            )
 
     async def _read_or_create_app(
         self, page: Any
@@ -598,6 +769,7 @@ class BrowserTelegramAppService:
                 data_value_count=content.lower().count("data-value"),
                 length=len(content),
             )
+            await self._log_page_diagnostics(page, "app_card_unreadable")
             raise ToolError(
                 "TELEGRAM_APP_READ_FAILED",
                 "该账号在 Telegram 上已有应用，但浏览器未能读取其 API 凭据。"
@@ -617,6 +789,7 @@ class BrowserTelegramAppService:
         try:
             await page.wait_for_selector("#app_create_form", timeout=15_000)
         except Exception:
+            await self._log_page_diagnostics(page, "create_form_missing")
             raise ToolError(
                 "TELEGRAM_APP_FORM_UNAVAILABLE",
                 "无法打开 my.telegram.org 的应用注册表单，请稍后重试",
@@ -648,6 +821,7 @@ class BrowserTelegramAppService:
             message = await self._alert_text(page, "#app_form_alert")
             if message:
                 raise _map_page_error(message, context="create") from None
+            await self._log_page_diagnostics(page, "create_click_failed")
             raise ToolError(
                 "TELEGRAM_APP_CREATE_FAILED",
                 "Telegram 未接受应用创建请求；若页面提示 Too many attempts，"
@@ -660,6 +834,7 @@ class BrowserTelegramAppService:
             if credentials is not None:
                 return credentials[0], credentials[1], False, app_info
             await page.wait_for_timeout(500)
+        await self._log_page_diagnostics(page, "credentials_missing_after_create")
         raise ToolError(
             "TELEGRAM_APP_CREDENTIALS_MISSING",
             "应用注册已提交，但浏览器未能读取 API 凭据；请稍后重新尝试",
