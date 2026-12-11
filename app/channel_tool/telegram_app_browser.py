@@ -412,6 +412,43 @@ class BrowserTelegramAppService:
         except Exception:
             return ""
 
+    async def _select_platform(self, page: Any, value: str) -> None:
+        radio = page.locator(
+            f'input[name="app_platform"][value="{value}"]'
+        )
+        if await radio.count() == 0:
+            radio = page.locator('input[name="app_platform"]')
+        if await radio.count() == 0:
+            return
+        radio = radio.first
+        if await radio.is_checked():
+            return
+        # The visible chip is a label wrapping a hidden radio input plus an
+        # SVG. Click the label as a person does; if the SVG swallows the
+        # pointer event, set the radio and fire change directly.
+        try:
+            label = radio.locator("xpath=ancestor::label[1]")
+            if await label.count():
+                await label.first.click(timeout=3000)
+        except Exception:
+            pass
+        try:
+            if not await radio.is_checked():
+                await radio.check(force=True, timeout=3000)
+        except Exception:
+            pass
+        if not await radio.is_checked():
+            await radio.evaluate(
+                "el => { el.checked = true; "
+                "el.dispatchEvent(new Event('change', { bubbles: true })); }"
+            )
+
+    async def _click_button(self, page: Any, selector: str) -> None:
+        try:
+            await page.click(selector, timeout=5000)
+        except Exception:
+            await page.locator(selector).evaluate("el => el.click()")
+
     async def verify(self, attempt_id: str, code: str) -> dict[str, Any]:
         await self._prune()
         pending = self._pending.get(attempt_id)
@@ -471,6 +508,19 @@ class BrowserTelegramAppService:
                     self._pending.pop(attempt_id, None)
                     await self._close_browser(pending)
                 raise
+            except Exception as exc:
+                logger.warning(
+                    "telegram_app_browser_verify_failed",
+                    error_type=type(exc).__name__,
+                )
+                self._pending.pop(attempt_id, None)
+                await self._close_browser(pending)
+                raise ToolError(
+                    "TELEGRAM_APP_BROWSER_FAILED",
+                    "服务器浏览器操作 my.telegram.org 时出错，"
+                    "请重新获取验证码后重试；如果反复出现请查看日志",
+                    status=502,
+                ) from None
 
             saved = await self._save(pending.phone, api_id, api_hash, app_info)
             self._pending.pop(attempt_id, None)
@@ -580,13 +630,7 @@ class BrowserTelegramAppService:
         await page.fill("#app_shortname", app_info["app_shortname"])
         if app_info["app_url"]:
             await page.fill("#app_url", app_info["app_url"])
-        platform = page.locator(
-            f'input[name="app_platform"][value="{app_info["app_platform"]}"]'
-        )
-        if await platform.count():
-            await platform.first.check()
-        elif await page.locator('input[name="app_platform"]').count():
-            await page.locator('input[name="app_platform"]').first.check()
+        await self._select_platform(page, app_info["app_platform"])
         await page.fill("#app_desc", app_info["app_desc"])
 
         try:
@@ -595,7 +639,7 @@ class BrowserTelegramAppService:
                 "return b && !b.disabled; }",
                 timeout=10_000,
             )
-            await page.click("#app_create_btn")
+            await self._click_button(page, "#app_create_btn")
             await page.wait_for_function(
                 "() => location.pathname === '/apps'",
                 timeout=30_000,
