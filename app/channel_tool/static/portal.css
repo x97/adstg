@@ -208,6 +208,8 @@ button { cursor: pointer; }
 .portal-btn.primary:hover { box-shadow: 0 14px 34px rgba(47, 143, 245, 0.34); }
 .portal-btn.ghost { border-color: var(--p-line); background: transparent; color: var(--p-muted-strong); }
 .portal-btn.ghost:hover { border-color: var(--p-line-strong); color: var(--p-text); background: rgba(47, 128, 237, 0.055); }
+.portal-btn.soft { border-color: rgba(47, 143, 245, 0.34); background: var(--p-mint-soft); color: #1d5fa8; }
+.portal-btn.soft:hover { border-color: rgba(47, 143, 245, 0.55); background: rgba(47, 143, 245, 0.18); box-shadow: 0 8px 20px rgba(47, 143, 245, 0.16); }
 .portal-btn.danger { border-color: rgba(217, 45, 75, 0.32); background: var(--p-danger-soft); color: #c0263f; }
 .portal-btn.small { min-height: 32px; padding: 0 12px; font-size: 11.5px; border-radius: 9px; }
 .portal-btn.block { width: 100%; min-height: 48px; font-size: 14px; }
@@ -299,11 +301,11 @@ button { cursor: pointer; }
 .create-copy-note[hidden] { display: none; }
 .create-form { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .portal-form-card { padding: 24px; border: 1px solid var(--p-line); border-radius: var(--p-radius); background: var(--p-panel); }
-.form-card-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+.form-card-head { display: flex; align-items: flex-start; gap: 13px; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--p-line); }
 .form-card-head > div { flex: 1; }
-.form-card-head h2 { margin: 0 0 4px; font-size: 16.5px; }
-.form-card-head p { margin: 0; color: var(--p-muted); font-size: 11.5px; }
-.form-step { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: var(--p-mint-soft); color: var(--p-mint); font-size: 11px; font-weight: 750; flex-shrink: 0; }
+.form-card-head h2 { margin: 0 0 4px; color: var(--p-text); font-size: 18px; font-weight: 720; letter-spacing: -0.01em; }
+.form-card-head p { margin: 0; color: var(--p-muted); font-size: 12px; line-height: 1.55; }
+.form-step { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(135deg, #4aa3ff, #1f6fd0); box-shadow: 0 6px 16px rgba(47, 143, 245, 0.3); color: #ffffff; font-size: 12px; font-weight: 800; letter-spacing: 0.02em; flex-shrink: 0; }
 
 .info-dot {
   display: inline-grid;
@@ -351,7 +353,9 @@ button { cursor: pointer; }
 .create-link-detail strong { color: var(--p-muted-strong); font-weight: 600; }
 .channel-chip { padding: 3px 8px; border-radius: 6px; background: rgba(47, 128, 237, 0.1); color: #1f6fd0; font-size: 10.5px; }
 
-.target-parse-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 4px; flex-wrap: wrap; }
+.target-parse-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; flex-wrap: wrap; }
+.target-parse-hint { color: var(--p-muted); font-size: 11px; }
+#create-targets-parse { min-height: 44px; padding: 0 22px; border-radius: 12px; font-size: 13.5px; }
 .target-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; min-height: 4px; }
 .target-empty { color: var(--p-muted); font-size: 11px; }
 .target-chip {
@@ -401,6 +405,39 @@ button { cursor: pointer; }
 .portal-field textarea { resize: vertical; min-height: 88px; line-height: 1.6; }
 .portal-field input:focus, .portal-field textarea:focus, .portal-field select:focus, .ai-dialog-form select:focus { border-color: rgba(47, 143, 245, 0.5); box-shadow: 0 0 0 3px rgba(47, 143, 245, 0.08); }
 .portal-field input::placeholder, .portal-field textarea::placeholder { color: #8ba3bf; }
+
+/* Create form: stronger field contrast so inputs read as editable controls. */
+.create-form .portal-label { color: #2c4f79; font-size: 12.5px; font-weight: 650; letter-spacing: 0.01em; }
+.create-form .portal-field input[type="text"],
+.create-form .portal-field input[type="number"],
+.create-form .portal-field select {
+  min-height: 44px;
+  padding: 11px 14px;
+  border: 1.5px solid rgba(37, 99, 163, 0.25);
+  background: #f8fbff;
+  box-shadow: inset 0 1px 2px rgba(31, 80, 140, 0.06);
+  font-size: 13.5px;
+}
+.create-form .portal-field textarea {
+  min-height: 96px;
+  padding: 11px 14px;
+  border: 1.5px solid rgba(37, 99, 163, 0.25);
+  background: #f8fbff;
+  box-shadow: inset 0 1px 2px rgba(31, 80, 140, 0.06);
+  font-size: 13.5px;
+}
+.create-form .portal-field input:hover,
+.create-form .portal-field textarea:hover,
+.create-form .portal-field select:hover { border-color: rgba(37, 99, 163, 0.42); }
+.create-form .portal-field input:focus,
+.create-form .portal-field textarea:focus,
+.create-form .portal-field select:focus {
+  border-color: var(--p-mint);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(47, 143, 245, 0.14);
+}
+.create-form .portal-field input::placeholder,
+.create-form .portal-field textarea::placeholder { color: #7893b2; }
 .field-counter { align-self: flex-end; color: var(--p-muted); font-size: 10.5px; }
 .field-hint { color: var(--p-muted); font-size: 10.5px; }
 .portal-check { display: flex; align-items: center; gap: 8px; color: var(--p-muted); font-size: 11.5px; }
