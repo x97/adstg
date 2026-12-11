@@ -1002,6 +1002,75 @@ class AdsService:
             )
         return self._ad(raw, account)
 
+    async def increase_ad_budget(
+        self,
+        account_id: str,
+        ad_id: int,
+        amount: float,
+        *,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Top up an ad budget; this does not submit the ad for review."""
+        if ad_id <= 0:
+            raise ToolError("ADS_AD_INVALID", "广告 ID 不正确", status=400)
+        try:
+            clean_amount = float(amount)
+        except (TypeError, ValueError):
+            raise ToolError(
+                "ADS_BUDGET_INVALID", "追加预算必须是数字", status=400
+            ) from None
+        if clean_amount <= 0:
+            raise ToolError(
+                "ADS_BUDGET_INVALID", "追加预算必须大于 0", status=400
+            )
+        key = (idempotency_key or "").strip()[:128]
+        if not key:
+            raise ToolError(
+                "ADS_BUDGET_INVALID", "追加预算缺少幂等键", status=400
+            )
+        account = await self._resolve_account(account_id)
+        try:
+            raw = await self._api.increase_ad_budget(
+                account.token,
+                account.account_id,
+                ad_id,
+                clean_amount,
+                idempotency_key=key,
+            )
+        except ToolError as exc:
+            api_code = str((exc.details or {}).get("api_code") or "")
+            if (
+                exc.code == "ADS_NETWORK_ERROR"
+                or api_code == "IDEMPOTENT_REQUEST_IN_PROGRESS"
+            ):
+                await asyncio.sleep(1)
+                raw = await self._api.increase_ad_budget(
+                    account.token,
+                    account.account_id,
+                    ad_id,
+                    clean_amount,
+                    idempotency_key=key,
+                )
+            else:
+                raise
+        if (
+            not raw
+            or _as_int(raw.get("ad_id")) <= 0
+            or "status" not in raw
+            or "remaining_budget" not in raw
+        ):
+            fetched = await self._api.get_ad_by_id(
+                account.token, account.account_id, ad_id
+            )
+            raw = fetched or raw
+        if not raw:
+            raise ToolError(
+                "ADS_BUDGET_FAILED",
+                "Telegram Ads API 没有返回更新后的广告",
+                status=502,
+            )
+        return self._ad(raw, account)
+
     async def get_ad(self, account_id: str, ad_id: int) -> dict[str, Any] | None:
         """Fetch one ad from Telegram Ads, used by the user portal sync."""
         if ad_id <= 0:

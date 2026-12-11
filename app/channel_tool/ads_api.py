@@ -440,6 +440,30 @@ class AdsApiClient:
         )
         return result if isinstance(result, dict) else {}
 
+    async def increase_ad_budget(
+        self,
+        token: str,
+        account_id: str,
+        ad_id: int,
+        amount: float,
+        *,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        result = await self.call(
+            token,
+            "increaseAdBudget",
+            {
+                "account_id": account_id,
+                "ad_id": ad_id,
+                "amount": amount,
+                "idempotency_key": idempotency_key,
+                "return_target": False,
+            },
+        )
+        if isinstance(result, dict) and isinstance(result.get("ad"), dict):
+            return result["ad"]
+        return result if isinstance(result, dict) else {}
+
     async def edit_ad_title(
         self, token: str, account_id: str, ad_id: int, title: str
     ) -> dict[str, Any]:

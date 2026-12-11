@@ -743,6 +743,8 @@ button { cursor: pointer; }
 .detail-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; border-top: 1px solid var(--p-line); }
 .edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .edit-grid .portal-field:first-child, .edit-grid .portal-field:nth-child(2) { grid-column: span 2; }
+.budget-form { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.budget-form .portal-field { flex: 1; min-width: 180px; }
 
 .preview-fab { display: none; }
 .preview-dialog { width: min(560px, calc(100% - 28px)); }

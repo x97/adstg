@@ -68,6 +68,7 @@ class PortalAIGenerateBody(BaseModel):
     style: str = Field(default="tech", max_length=32)
     theme_color: str = Field(default="auto", max_length=16)
     layout: str = Field(default="left", max_length=16)
+    scene: str = Field(default="", max_length=32)
     variation: int = Field(default=0, ge=0, le=1000)
 
 
@@ -85,6 +86,10 @@ class PortalOrderCopyBody(BaseModel):
     budget: str = Field(min_length=1, max_length=32)
     target_channels: str = Field(default="", max_length=20000)
     impression_frequency: int | None = Field(default=None, ge=1, le=4)
+
+
+class PortalOrderBudgetBody(BaseModel):
+    budget: str = Field(min_length=1, max_length=32)
 
 
 class PortalTargetsBody(BaseModel):
@@ -487,6 +492,7 @@ def register_portal_routes(app: FastAPI) -> None:
             style=body.style,
             theme_color=body.theme_color,
             layout=body.layout,
+            scene=body.scene,
             variation=body.variation,
         )
         return {"ok": True, "data": data}
@@ -615,6 +621,18 @@ def register_portal_routes(app: FastAPI) -> None:
     ) -> dict[str, Any]:
         data = await _service(request).order_action(
             int(user["id"]), order_id, "remove_share"
+        )
+        return {"ok": True, "data": data}
+
+    @app.post("/portal/api/orders/{order_id}/budget")
+    async def portal_order_budget(
+        request: Request,
+        order_id: int,
+        body: PortalOrderBudgetBody,
+        user: dict[str, Any] = Depends(_logged_in_user)  # noqa: B008,
+    ) -> dict[str, Any]:
+        data = await _service(request).add_order_budget(
+            int(user["id"]), order_id, body.budget
         )
         return {"ok": True, "data": data}
 

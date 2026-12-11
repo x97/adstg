@@ -223,6 +223,21 @@ async def test_ads_api_client_delete_and_budget_methods() -> None:
                     "result": {"ad_id": 5, "remaining_budget": 0},
                 },
             )
+        if request.url.path == "/increaseAdBudget":
+            assert payload["amount"] == 4.5
+            assert payload["idempotency_key"] == "key-1"
+            assert payload["return_target"] is False
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": {
+                        "ad_id": 5,
+                        "status": "active",
+                        "remaining_budget": 7.5,
+                    },
+                },
+            )
         if request.url.path == "/editAd":
             assert payload["title"] == "新标题"
             return httpx.Response(
@@ -243,6 +258,10 @@ async def test_ads_api_client_delete_and_budget_methods() -> None:
         assert raw is not None
         assert raw["remaining_budget"] == 3
         await client.decrease_ad_budget("token", "acc", 5, 3)
+        increased = await client.increase_ad_budget(
+            "token", "acc", 5, 4.5, idempotency_key="key-1"
+        )
+        assert increased["status"] == "active"
         edited = await client.edit_ad_title(
             "token", "acc", 5, "新标题"
         )
@@ -251,6 +270,7 @@ async def test_ads_api_client_delete_and_budget_methods() -> None:
         assert [path for path, _ in requests] == [
             "/getAdsById",
             "/decreaseAdBudget",
+            "/increaseAdBudget",
             "/editAd",
             "/deleteAd",
         ]

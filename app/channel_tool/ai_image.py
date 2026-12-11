@@ -159,6 +159,15 @@ LAYOUTS: dict[str, str] = {
     "corner": "文字信息放在左下角，主体偏向右上方，形成对角呼应",
 }
 
+AD_PHOTO_SCENES: dict[str, str] = {
+    "city_night": "城市夜景，霓虹灯火、城市天际线与夜景光晕",
+    "luxury_architecture": "高端建筑，现代建筑立面、精致材质与高级空间感",
+    "mechanical": "机械与精密结构，金属零件、齿轮与精密仪器",
+    "home": "居家场景，温馨室内、家居陈设与自然光",
+    "spa": "SPA 水疗场景，石材、香薰、绿植与放松氛围",
+    "stage": "舞台与现场，舞台灯光、演出现场与观众氛围",
+}
+
 _TEXT_SAFE_AREAS: dict[str, str] = {
     "center": "在画面中部保留干净、低对比度的文字安全区",
     "left": "在画面左侧约 55% 的区域保留干净、低对比度的文字安全区",
@@ -179,6 +188,7 @@ _COLOR_NAMES: dict[str, str] = {
     "#27ae60": "翡翠绿",
     "#8e44ad": "紫罗兰",
     "#e84393": "玫红色",
+    "#ff8fb1": "樱花粉",
     "#f2994a": "暖橙色",
     "#eb5757": "中国红",
     "#1f1f1f": "黑金色",
@@ -193,6 +203,7 @@ def build_prompt(
     theme_color: str = "auto",
     style: str = "",
     layout: str = "",
+    scene: str = "",
     extra: str = "",
     show_text: bool = True,
     provider: str = ZHIPU_PROVIDER,
@@ -207,6 +218,7 @@ def build_prompt(
     is_avatar = target in {"bot_avatar", "channel_avatar"}
     clean_title = _clean_text(title, "大标题", 30, required=show_text)
     clean_subtitle = _clean_text(subtitle, "小标题", 60)
+    clean_scene = _clean_text(scene, "场景元素", 32)
     clean_extra = _clean_text(extra, "补充描述", 200)
     styles = AVATAR_STYLES if is_avatar else STYLES
     layouts = AVATAR_LAYOUTS if is_avatar else LAYOUTS
@@ -216,7 +228,14 @@ def build_prompt(
         raise ToolError("AI_STYLE_INVALID", "不支持的图片风格", status=400)
     if layout not in layouts:
         raise ToolError("AI_LAYOUT_INVALID", "不支持的布局", status=400)
+    if clean_scene and clean_scene not in AD_PHOTO_SCENES:
+        raise ToolError("AI_SCENE_INVALID", "不支持的场景元素", status=400)
     color_text = _color_text(theme_color)
+    scene_part = (
+        f"场景元素：{AD_PHOTO_SCENES[clean_scene]}。"
+        if clean_scene and not is_avatar
+        else ""
+    )
     extra_part = f"补充画面内容：{clean_extra}。" if clean_extra else ""
     variation_part = _variation_text(variation)
     render_text = provider == SEEDREAM_PROVIDER and show_text
@@ -283,7 +302,7 @@ def build_prompt(
             f"配色：{color_text}。构图：{layouts[layout]}。"
             f"{safe_area}；主体不要占据文字安全区，"
             "图片后续会居中裁切为 640×360。"
-            f"{text_instruction}{extra_part}{text_exclusion}"
+            f"{text_instruction}{scene_part}{extra_part}{text_exclusion}"
             "画面要有商业广告级的完成度。"
             f"{variation_part}"
         )
@@ -460,6 +479,7 @@ class AIImageService:
         theme_color: str = "auto",
         style: str = "",
         layout: str = "",
+        scene: str = "",
         extra: str = "",
         show_text: bool = True,
         variation: int = 0,
@@ -476,6 +496,7 @@ class AIImageService:
             theme_color=theme_color,
             style=style,
             layout=layout,
+            scene=scene,
             extra=extra,
             show_text=show_text,
             provider=provider,

@@ -90,6 +90,7 @@ class _FakeAds:
         self.create_ad_error: Exception | None = None
         self.edit_ad_error: Exception | None = None
         self.ad_action_error: Exception | None = None
+        self.increase_ad_budget_error: Exception | None = None
         self._accounts = [
             AdsAccount(
                 account_id="acc-a",
@@ -268,6 +269,33 @@ class _FakeAds:
             ad["text"] = kwargs["text"]
         if kwargs.get("cpm") is not None:
             ad["cpm"] = kwargs["cpm"]
+        return dict(ad)
+
+    async def increase_ad_budget(
+        self,
+        account_id: str,
+        ad_id: int,
+        amount: float,
+        *,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        if self.increase_ad_budget_error is not None:
+            raise self.increase_ad_budget_error
+        self.calls.append(
+            (
+                "increase_ad_budget",
+                account_id,
+                ad_id,
+                amount,
+                idempotency_key,
+            )
+        )
+        ad = self.ads[(account_id, ad_id)]
+        ad["remaining_budget"] = float(ad["remaining_budget"]) + float(
+            amount
+        )
+        if ad.get("status") == "stopped" and not ad.get("is_paused"):
+            ad["status"] = "active"
         return dict(ad)
 
     async def fetch_ad_photo(self, url: str) -> tuple[bytes, str]:
@@ -598,6 +626,7 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
                     "subtitle": "霓虹灯光",
                     "style": "tech",
                     "layout": "left",
+                    "scene": "city_night",
                 },
             )
             assert generated.status_code == 200
@@ -608,6 +637,7 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             assert ai.calls[-1]["title"] == "城市夜景"
             assert ai.calls[-1]["subtitle"] == "霓虹灯光"
             assert ai.calls[-1]["layout"] == "left"
+            assert ai.calls[-1]["scene"] == "city_night"
             assert ai.calls[-1]["show_text"] is True
 
             # Create an order: the portal charges the entered 10 TON but sends
@@ -1078,6 +1108,7 @@ async def test_portal_shared_order_is_read_only_and_removable(
         assert shared["read_only"] is True
         assert shared["can_copy"] is True
         assert shared["can_remove_share"] is True
+        assert shared["can_add_budget"] is False
         assert shared["can_delete"] is False
 
         for action in ("pause", "resume", "submit_review"):
@@ -1089,6 +1120,11 @@ async def test_portal_shared_order_is_read_only_and_removable(
         with pytest.raises(ToolError) as error:
             await service.update_order(
                 int(user["id"]), shared_id, title="不能改"
+            )
+        assert error.value.code == "PORTAL_ORDER_READ_ONLY"
+        with pytest.raises(ToolError) as error:
+            await service.add_order_budget(
+                int(user["id"]), shared_id, "20"
             )
         assert error.value.code == "PORTAL_ORDER_READ_ONLY"
 
@@ -1152,6 +1188,7 @@ async def test_portal_copy_shared_order_locks_text_and_image(
         order_id = int(order["id"])
         assert order["locked_content"] is True
         assert order["shared"] is False
+        assert order["can_add_budget"] is True
         assert order["text"] == "这是一条官方样板文案"
         assert order["title"] == "我的复制投放"
         assert copied["balance_ton"] == "90"
@@ -1171,5 +1208,109 @@ async def test_portal_copy_shared_order_locks_text_and_image(
                 int(user["id"]), order_id, text="尝试改文案"
             )
         assert error.value.code == "PORTAL_ORDER_TEXT_LOCKED"
+
+        added = await service.add_order_budget(
+            int(user["id"]), order_id, "20"
+        )
+        assert added["order"]["budget_input"] == "20"
+        assert added["balance_ton"] == "80"
+    finally:
+        await store.close()
+
+
+async def test_portal_add_budget_without_review(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path,
+        portal_create_cooldown_seconds=300,
+        portal_edit_cooldown_seconds=300,
+        portal_review_limit_24h=1,
+    )
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        ad = ads.ads[(str(row["ads_account_id"]), int(row["ad_id"]))]
+        ad["status"] = "stopped"
+        ad["is_paused"] = False
+        await store.update_portal_order(
+            order_id, status="stopped", upstream_status="stopped"
+        )
+
+        result = await service.add_order_budget(
+            int(user["id"]), order_id, "20"
+        )
+        assert result["added_ton"] == "10"
+        assert result["balance_ton"] == "80"
+        assert result["order"]["budget_input"] == "20"
+        assert result["order"]["budget_ordered"] == "16"
+        assert result["order"]["remaining_budget"] == "20"
+        assert result["order"]["status"] == "active"
+        calls = [
+            call for call in ads.calls if call[0] == "increase_ad_budget"
+        ]
+        assert len(calls) == 1
+        assert calls[0][1] == "acc-a"
+        assert calls[0][2] == int(row["ad_id"])
+        assert calls[0][3] == 8.0
+        assert calls[0][4].startswith("portal-budget-")
+    finally:
+        await store.close()
+
+
+async def test_portal_add_budget_validates_and_refunds_on_failure(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        with pytest.raises(ToolError) as error:
+            await service.add_order_budget(
+                int(user["id"]), order_id, "5"
+            )
+        assert error.value.code == "PORTAL_BUDGET_NOT_INCREASE"
+        assert not [
+            call for call in ads.calls if call[0] == "increase_ad_budget"
+        ]
+
+        ads.increase_ad_budget_error = ToolError(
+            "ADS_API_ERROR", "boom", status=502
+        )
+        with pytest.raises(ToolError) as error:
+            await service.add_order_budget(
+                int(user["id"]), order_id, "20"
+            )
+        assert error.value.code == "ADS_API_ERROR"
+        ads.increase_ad_budget_error = None
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "90"
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        assert str(row["budget_input"]) == "10"
+        assert str(row["budget_ordered"]) == "8"
+    finally:
+        await store.close()
+
+
+async def test_portal_add_budget_requires_balance(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        created = await _create_portal_order(
+            service, user, link, budget="99"
+        )
+        order_id = int(created["order"]["id"])
+        with pytest.raises(ToolError) as error:
+            await service.add_order_budget(
+                int(user["id"]), order_id, "109"
+            )
+        assert error.value.code == "PORTAL_BALANCE_LOW"
+        assert not [
+            call for call in ads.calls if call[0] == "increase_ad_budget"
+        ]
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        assert str(row["budget_input"]) == "99"
     finally:
         await store.close()

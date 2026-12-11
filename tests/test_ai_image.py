@@ -102,6 +102,22 @@ def test_build_prompt_for_avatar_and_banner() -> None:
     assert "夜游广州" not in banner
     assert "不要出现任何文字" in banner
 
+    scene_banner = build_prompt(
+        target="ad_photo",
+        title="城市夜游",
+        subtitle="发现城市另一面",
+        theme_color="#ff8fb1",
+        style="neon",
+        layout="left",
+        scene="city_night",
+    )
+    assert "场景元素" in scene_banner
+    assert "城市夜景" in scene_banner
+    assert "樱花粉" in scene_banner
+
+    with pytest.raises(ToolError):
+        build_prompt(target="ad_photo", title="x", scene="unknown")
+
     with pytest.raises(ToolError):
         build_prompt(target="unknown", title="x")
     with pytest.raises(ToolError):

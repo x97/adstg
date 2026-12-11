@@ -809,6 +809,7 @@
   async function generateAIImage() {
     const button = $("ai-generate");
     const style = document.querySelector('input[name="ai-style"]:checked');
+    const scene = document.querySelector('input[name="ai-scene"]:checked');
     const title = $("ai-title").value.trim();
     if (!title) {
       showResult($("ai-result"), "请填写大标题", true);
@@ -825,6 +826,7 @@
           style: style ? style.value : "tech",
           theme_color: $("ai-theme-color").value,
           layout: $("ai-layout").value,
+          scene: scene ? scene.value : "city_night",
           variation: Math.floor(Math.random() * 1000),
         },
       });
@@ -1464,6 +1466,58 @@
       actions.append(remove);
     }
     body.append(actions);
+
+    if (!order.shared && order.can_add_budget) {
+      const section = el("div", "detail-section budget-section");
+      section.append(el("h3", null, "追加预算"));
+      section.append(
+        el(
+          "p",
+          "detail-text",
+          "追加预算不会重新提交审核。若广告因预算耗尽停止且未被暂停，追加后会自动恢复投放；手动暂停的广告仍需手动恢复。"
+        )
+      );
+      const form = el("form", "budget-form");
+      const input = inputEl(
+        "number", order.budget_input || "", null, "0.01"
+      );
+      input.min = String(Number(order.budget_input) + 0.01);
+      input.placeholder = "新的总预算";
+      const button = el("button", "portal-btn primary small", "追加预算");
+      button.type = "submit";
+      form.append(portalField("新的总预算 (Gram)", input), button);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const newBudget = Number(input.value);
+        const currentBudget = Number(order.budget_input);
+        if (!Number.isFinite(newBudget) || newBudget <= currentBudget) {
+          toast("新的总预算必须大于当前预算", "error");
+          return;
+        }
+        setBusyButton(button, true, "提交中…");
+        try {
+          const data = await api(`/portal/api/orders/${order.id}/budget`, {
+            method: "POST",
+            body: { budget: String(newBudget) },
+          });
+          toast(
+            `预算已追加 ${fmtMoney(data.added_ton, 4)} TON，不会重新审核`,
+            "success"
+          );
+          setBalance(data.balance_ton || state.balance);
+          state.ordersLoaded = false;
+          await loadOrders(true);
+          await loadDashboard(false);
+          await openOrderDialog(order.id);
+        } catch (error) {
+          toast(error.message, "error");
+        } finally {
+          setBusyButton(button, false);
+        }
+      });
+      section.append(form);
+      body.append(section);
+    }
 
     if (editMode && !order.shared && EDITABLE_STATUSES.has(order.status)) {
       if (order.locked_content) {
