@@ -485,20 +485,29 @@
         </button>
         <div id="ai-result" class="portal-result" hidden></div>
       </div>
-      <div class="ai-dialog-preview">
-        <div id="ai-preview-frame" class="ai-preview-frame">
-          <div id="ai-preview-placeholder" class="ai-preview-placeholder">
-            <span>✦</span>
-            <p>生成的图片会显示在这里</p>
-          </div>
-          <img id="ai-preview-image" alt="AI 生成的广告图" hidden>
-        </div>
-        <div class="ai-preview-actions">
-          <button type="button" id="ai-regenerate" class="portal-btn ghost" disabled>再生成一张</button>
-          <button type="button" id="ai-use" class="portal-btn primary" disabled>使用这张图</button>
-        </div>
-        <p class="portal-muted small">生成结果会自动裁剪为 640×360，可直接用于 Telegram Ads。</p>
+      <div id="ai-loading" class="ai-loading" hidden role="status" aria-live="polite">
+        <span class="ai-loading-orbit" aria-hidden="true"></span>
+        <strong>AI 正在生成图片…</strong>
+        <span>通常需要 10–30 秒，请保持页面打开</span>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="ai-preview-dialog" class="portal-dialog ai-preview-dialog">
+    <div class="dialog-head">
+      <div><h2>图片已生成</h2><p>确认使用这张图，或关闭后调整描述重新生成。</p></div>
+      <button type="button" id="ai-preview-close" class="dialog-close" aria-label="关闭">×</button>
+    </div>
+    <div class="ai-result-frame">
+      <img id="ai-result-image" alt="AI 生成的广告图">
+    </div>
+    <div class="ai-preview-meta">
+      <span>图片已压缩处理，仅用于广告投放</span>
+      <strong id="ai-result-price"></strong>
+    </div>
+    <div class="ai-preview-actions">
+      <button type="button" id="ai-preview-regenerate" class="portal-btn ghost">重新生图</button>
+      <button type="button" id="ai-preview-confirm" class="portal-btn primary">使用这张图</button>
     </div>
   </dialog>
 

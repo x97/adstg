@@ -605,8 +605,6 @@ class PortalService:
             "asset_id": int(asset["id"]),
             "data_url": str(generated.get("data_url") or ""),
             "media_type": media_type,
-            "provider": provider,
-            "provider_label": str(generated.get("provider_label") or ""),
             "price_ton": money_str(price),
             "balance_ton": money_str(refreshed.get("balance_ton") or "0"),
             "transaction": self._public_transaction(transaction)

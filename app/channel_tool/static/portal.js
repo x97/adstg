@@ -67,6 +67,7 @@
     photoIsObjectUrl: false,
     aiPricePaid: 0,
     generatedAI: null,
+    aiGenerating: false,
     pendingAction: false,
     currentOrder: null,
     copySource: null,
@@ -807,6 +808,9 @@
       return;
     }
     $("ai-result").hidden = true;
+    $("ai-loading").hidden = true;
+    const preview = $("ai-preview-dialog");
+    if (preview.open) preview.close();
     const link = selectedLink();
     if (!$("ai-title").value) {
       $("ai-title").value =
@@ -819,12 +823,22 @@
   }
 
   function closeAiDialog() {
+    if (state.aiGenerating) {
+      toast("正在生成图片，请稍候", "error");
+      return;
+    }
     const dialog = $("ai-dialog");
+    if (dialog.open) dialog.close();
+  }
+
+  function closeAiPreviewDialog() {
+    const dialog = $("ai-preview-dialog");
     if (dialog.open) dialog.close();
   }
 
   async function generateAIImage() {
     const button = $("ai-generate");
+    const loading = $("ai-loading");
     const style = document.querySelector('input[name="ai-style"]:checked');
     const scene = document.querySelector('input[name="ai-scene"]:checked');
     const title = $("ai-title").value.trim();
@@ -833,6 +847,9 @@
       return;
     }
     $("ai-result").hidden = true;
+    state.aiGenerating = true;
+    loading.hidden = false;
+    $("ai-dialog").setAttribute("aria-busy", "true");
     setBusyButton(button, true, "生成中…");
     try {
       const data = await api("/portal/api/ai/generate", {
@@ -848,35 +865,45 @@
         },
       });
       state.generatedAI = data;
-      $("ai-preview-image").src = data.data_url;
-      $("ai-preview-image").hidden = false;
-      $("ai-preview-placeholder").hidden = true;
-      $("ai-use").disabled = false;
-      $("ai-regenerate").disabled = false;
+      $("ai-result-image").src = data.data_url;
+      $("ai-result-price").textContent =
+        `本次扣费 ${fmtMoney(data.price_ton, 3)} TON`;
       state.aiPricePaid += Number(data.price_ton || 0);
       setBalance(data.balance_ton || state.balance);
       state.transactionsLoaded = false;
       updateCost();
-      toast(`图片生成成功，已扣费 ${fmtMoney(data.price_ton, 3)} TON`, "success");
+      const preview = $("ai-preview-dialog");
+      if (!preview.open) preview.showModal();
     } catch (error) {
       showResult($("ai-result"), error.message, true);
     } finally {
+      state.aiGenerating = false;
+      loading.hidden = true;
+      $("ai-dialog").removeAttribute("aria-busy");
       setBusyButton(button, false);
     }
   }
 
   async function useGeneratedImage() {
-    if (!state.generatedAI) return;
-    const button = $("ai-use");
+    const generated = state.generatedAI;
+    if (!generated) return;
+    const button = $("ai-preview-confirm");
     setBusyButton(button, true, "应用中…");
     try {
-      const file = dataUrlToFile(state.generatedAI.data_url, "ai-ad-photo.png");
+      const mediaType = String(generated.media_type || "image/jpeg");
+      const extension = mediaType.includes("png") ? "png" : "jpg";
+      const file = dataUrlToFile(
+        generated.data_url,
+        `ai-ad-photo.${extension}`
+      );
       const cropped = await cropAdPhoto(file);
       setPhotoFile(cropped, URL.createObjectURL(cropped));
-      closeAiDialog();
+      closeAiPreviewDialog();
+      const dialog = $("ai-dialog");
+      if (dialog.open) dialog.close();
       toast("AI 广告图已应用", "success");
     } catch (error) {
-      showResult($("ai-result"), error.message, true);
+      toast(error.message, "error");
     } finally {
       setBusyButton(button, false);
     }
@@ -2035,9 +2062,20 @@
     });
 
     $("ai-dialog-close").addEventListener("click", closeAiDialog);
+    $("ai-dialog").addEventListener("cancel", (event) => {
+      if (state.aiGenerating) event.preventDefault();
+    });
     $("ai-generate").addEventListener("click", () => void generateAIImage());
-    $("ai-regenerate").addEventListener("click", () => void generateAIImage());
-    $("ai-use").addEventListener("click", () => void useGeneratedImage());
+    $("ai-preview-close").addEventListener("click", closeAiPreviewDialog);
+    $("ai-preview-regenerate").addEventListener("click", closeAiPreviewDialog);
+    $("ai-preview-confirm").addEventListener(
+      "click", () => void useGeneratedImage()
+    );
+    $("ai-preview-dialog").addEventListener("close", () => {
+      state.generatedAI = null;
+      $("ai-result-image").removeAttribute("src");
+      $("ai-result-price").textContent = "";
+    });
 
     $("order-dialog-close").addEventListener("click", closeOrderDialog);
     $("orders-refresh").addEventListener("click", (event) => {

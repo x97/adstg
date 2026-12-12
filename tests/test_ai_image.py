@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import base64
 import json
+from io import BytesIO
 from typing import Any
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image, PngImagePlugin
 
 from app.channel_tool.ai_image import (
     _TEXT_SAFE_AREAS,
@@ -40,7 +43,17 @@ def _settings(tmp_path: Any, **overrides: Any) -> Settings:
     return Settings(**values)
 
 
-_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+def _png_bytes(size: tuple[int, int] = (1280, 720)) -> bytes:
+    buffer = BytesIO()
+    info = PngImagePlugin.PngInfo()
+    info.add_text("AIGC", "provider-watermark")
+    Image.new("RGB", size, (24, 56, 96)).save(
+        buffer, format="PNG", pnginfo=info
+    )
+    return buffer.getvalue()
+
+
+_PNG = _png_bytes()
 
 
 def test_final_image_sizes() -> None:
@@ -215,9 +228,17 @@ async def test_zhipu_service_generate_and_config(tmp_path: Any) -> None:
             style="neon",
             layout="left",
         )
-        assert result["data_url"].startswith("data:image/png;base64,")
+        assert result["data_url"].startswith("data:image/jpeg;base64,")
+        assert result["media_type"] == "image/jpeg"
         assert result["size"] == "640x360"
         assert result["api_size"] == "1280x720"
+        payload = base64.b64decode(result["data_url"].split(",", 1)[1])
+        with Image.open(BytesIO(payload)) as image:
+            assert image.format == "JPEG"
+            assert image.size == (640, 360)
+            assert "exif" not in image.info
+            assert "aigc" not in {key.lower() for key in image.info}
+        assert b"provider-watermark" not in payload
         assert "夜游广州" not in result["prompt"]
         assert len(requests) == 2
 
@@ -283,7 +304,7 @@ async def test_seedream_service_generate_and_text_prompt(tmp_path: Any) -> None:
         assert result["provider"] == "seedream"
         assert result["text_mode"] == "ai"
         assert result["size"] == "640x360"
-        assert result["data_url"].startswith("data:image/png;base64,")
+        assert result["data_url"].startswith("data:image/jpeg;base64,")
         assert "夜游广州" in result["prompt"]
         assert len(requests) == 2
     finally:

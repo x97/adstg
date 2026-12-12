@@ -14,11 +14,13 @@ import html
 import re
 import time
 from dataclasses import dataclass
+from io import BytesIO
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 import structlog
+from PIL import Image, ImageOps
 
 from app.channel_tool.service import ToolError
 from app.channel_tool.store import ChannelStore
@@ -608,7 +610,10 @@ class AIImageService:
             raise ToolError(
                 "AI_IMAGE_INVALID", "返回的图片为空或过大", status=502
             )
-        media_type = _detect_media_type(image_data)
+        # Re-encode the provider image at its final display size.  This keeps
+        # the payload small and drops EXIF/text metadata and other embedded
+        # source information, so only the rendered pixels reach the browser.
+        image_data, media_type = _prepare_display_image(image_data, info)
         data_url = (
             f"data:{media_type};base64,"
             f"{base64.b64encode(image_data).decode('ascii')}"
@@ -976,5 +981,47 @@ def _detect_media_type(data: bytes) -> str:
         "智谱返回的内容不是有效图片",
         status=502,
     )
+
+
+def _prepare_display_image(
+    data: bytes, info: ImageTarget
+) -> tuple[bytes, str]:
+    """Downscale, center-crop and re-encode an AI image for display.
+
+    A fresh RGB JPEG is written from the decoded pixels only, so provider
+    metadata (EXIF, PNG text chunks, ICC profiles) is not passed through.
+    """
+    try:
+        with Image.open(BytesIO(data)) as source:
+            source.load()
+            image = ImageOps.exif_transpose(source)
+            if image.mode in {"RGBA", "LA"} or (
+                image.mode == "P" and "transparency" in image.info
+            ):
+                rgba = image.convert("RGBA")
+                flattened = Image.new("RGB", rgba.size, (255, 255, 255))
+                flattened.paste(rgba, mask=rgba.getchannel("A"))
+                rgb = flattened
+            else:
+                rgb = image.convert("RGB")
+            width, height = (int(part) for part in info.size.split("x", 1))
+            fitted = ImageOps.fit(
+                rgb,
+                (width, height),
+                method=Image.Resampling.LANCZOS,
+            )
+            output = BytesIO()
+            fitted.save(
+                output,
+                format="JPEG",
+                quality=82,
+                optimize=True,
+                progressive=True,
+            )
+    except Exception:  # noqa: BLE001 - provider data may be malformed
+        raise ToolError(
+            "AI_IMAGE_INVALID", "生成的图片无法处理", status=502
+        ) from None
+    return output.getvalue(), "image/jpeg"
 
 

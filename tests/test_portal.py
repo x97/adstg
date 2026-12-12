@@ -688,6 +688,9 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             assert generated_data["price_ton"] == "0.08"
             assert generated_data["balance_ton"] == "99.92"
             assert generated_data["asset_id"] > 0
+            # The portal must not disclose which provider generated the image.
+            assert "provider" not in generated_data
+            assert "provider_label" not in generated_data
             assert ai.calls[-1]["title"] == "城市夜景"
             assert ai.calls[-1]["subtitle"] == "霓虹灯光"
             assert ai.calls[-1]["layout"] == "left"
