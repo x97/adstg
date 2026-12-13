@@ -569,6 +569,10 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             assert client.get("/landing.css").status_code == 200
             assert client.get("/landing.js").status_code == 200
             assert client.get("/portal.css").status_code == 200
+            landing = client.get("/")
+            assert landing.status_code == 200
+            assert "mini-login-splash" in landing.text
+            assert "/telegram-web-app.js" in landing.text
 
             dashboard = _login_as(client, 42)
             assert client.get("/portal").status_code == 200

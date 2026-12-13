@@ -936,3 +936,98 @@ main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
 }
+
+/* Telegram Mini App login splash */
+html.tg-mini-app body.landing { overflow: hidden; }
+html.tg-mini-app body.landing > *:not(.mini-login-splash) { visibility: hidden; }
+html.tg-mini-app .mini-login-splash[hidden] { display: flex !important; }
+.mini-login-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 24px;
+  background:
+    radial-gradient(ellipse 60% 45% at 15% 8%, rgba(47, 143, 245, 0.18), transparent 64%),
+    radial-gradient(ellipse 55% 50% at 90% 18%, rgba(111, 124, 245, 0.16), transparent 66%),
+    linear-gradient(180deg, #eef6ff, #f8fbff 60%, #e9f3ff);
+  color: var(--text);
+  font-family: var(--font);
+}
+.mini-login-glow { position: absolute; width: 340px; height: 340px; border-radius: 50%; filter: blur(90px); opacity: 0.35; animation: mini-glow 4.4s ease-in-out infinite alternate; }
+.mini-login-glow.glow-a { top: -90px; left: -100px; background: #4aa6ff; }
+.mini-login-glow.glow-b { right: -110px; bottom: -80px; background: #6f7cf5; animation-delay: -1.6s; }
+.mini-login-card {
+  position: relative;
+  z-index: 1;
+  width: min(360px, 100%);
+  padding: 34px 26px 28px;
+  border: 1px solid rgba(37, 99, 163, 0.16);
+  border-radius: 26px;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 26px 70px rgba(31, 80, 140, 0.18);
+  text-align: center;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+.mini-login-logo {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 74px;
+  height: 74px;
+  margin: 0 auto 18px;
+  border-radius: 23px;
+  background: linear-gradient(145deg, #4aa6ff, #1f6fd0);
+  box-shadow: 0 18px 40px rgba(47, 143, 245, 0.36);
+  animation: mini-float 3.2s ease-in-out infinite;
+}
+.mini-login-logo svg { width: 35px; height: 35px; fill: #ffffff; }
+.mini-login-ring {
+  position: absolute;
+  inset: -9px;
+  border: 1.5px solid rgba(47, 143, 245, 0.28);
+  border-top-color: var(--mint);
+  border-radius: 28px;
+  animation: mini-spin 2.4s linear infinite;
+}
+.mini-login-kicker { display: block; margin-bottom: 7px; color: var(--mint); font-size: 10.5px; font-weight: 750; letter-spacing: 0.18em; }
+.mini-login-card h2 { margin: 0 0 7px; font-size: 22px; letter-spacing: -0.03em; }
+.mini-login-card p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+.mini-login-loader { display: flex; justify-content: center; gap: 7px; margin: 21px 0 15px; }
+.mini-login-loader span { width: 8px; height: 8px; border-radius: 50%; background: var(--mint); animation: mini-bounce 1.1s ease-in-out infinite; }
+.mini-login-loader span:nth-child(2) { animation-delay: 0.14s; }
+.mini-login-loader span:nth-child(3) { animation-delay: 0.28s; }
+.mini-login-progress { width: 100%; height: 3px; border-radius: 999px; background: rgba(47, 143, 245, 0.14); overflow: hidden; }
+.mini-login-progress::after {
+  content: "";
+  display: block;
+  width: 42%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #4aa6ff, #1f6fd0);
+  animation: mini-progress 1.5s ease-in-out infinite;
+}
+.mini-login-error { margin-top: 15px !important; color: #b42318 !important; font-size: 11.5px !important; }
+.mini-login-continue {
+  margin-top: 16px;
+  min-height: 40px;
+  padding: 0 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 11px;
+  background: #ffffff;
+  color: var(--muted-strong);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.mini-login-continue:hover { border-color: var(--mint); color: var(--text); }
+@keyframes mini-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes mini-spin { to { transform: rotate(360deg); } }
+@keyframes mini-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: 0.55; } 30% { transform: translateY(-7px); opacity: 1; } }
+@keyframes mini-progress { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+@keyframes mini-glow { from { transform: scale(0.9); opacity: 0.25; } to { transform: scale(1.12); opacity: 0.42; } }

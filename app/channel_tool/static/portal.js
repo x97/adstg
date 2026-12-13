@@ -3,6 +3,12 @@
 (() => {
   const $ = (id) => document.getElementById(id);
 
+  try {
+    window.sessionStorage.removeItem("adstg_portal_logged_out");
+  } catch (error) {
+    /* Storage may be disabled in private browsing. */
+  }
+
   const STATUS_CLASS = {
     active: "status-active",
     paused: "status-paused",
@@ -1993,7 +1999,14 @@
       } catch (error) {
         /* The cookie is cleared locally either way. */
       }
-      window.location.replace("/portal/login");
+      let stored = false;
+      try {
+        window.sessionStorage.setItem("adstg_portal_logged_out", "1");
+        stored = true;
+      } catch (error) {
+        /* Fall back to a query flag when storage is unavailable. */
+      }
+      window.location.replace(stored ? "/" : "/?logout=1");
     });
 
     $("portal-user-chip").addEventListener("click", () => {
