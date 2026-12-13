@@ -82,6 +82,7 @@ class PortalOrderEditBody(BaseModel):
     text: str | None = Field(default=None, min_length=1, max_length=160)
     cpm: str | None = Field(default=None, max_length=32)
     impression_frequency: int | None = Field(default=None, ge=1, le=4)
+    link_id: int | None = Field(default=None, gt=0)
 
 
 class PortalOrderCopyBody(BaseModel):
@@ -724,6 +725,7 @@ def register_portal_routes(app: FastAPI) -> None:
             text=body.text,
             cpm=body.cpm,
             impression_frequency=body.impression_frequency,
+            link_id=body.link_id,
         )
         return {"ok": True, "data": data}
 

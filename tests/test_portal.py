@@ -1780,3 +1780,131 @@ def test_admin_transfer_api(tmp_path: Any) -> None:
             )
     finally:
         asyncio.run(store.close())
+
+
+async def test_approved_order_can_edit_only_allowed_fields(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        account_id = str(row["ads_account_id"])
+        ad_id = int(row["ad_id"])
+        ads.ads[(account_id, ad_id)]["status"] = "active"
+        ads.ads[(account_id, ad_id)]["is_paused"] = False
+        await service.get_order(int(user["id"]), order_id)
+
+        with pytest.raises(ToolError) as error:
+            await service.update_order(
+                int(user["id"]), order_id, text="审核后改文案"
+            )
+        assert error.value.code == "PORTAL_ORDER_TEXT_LOCKED"
+
+        edited = await service.update_order(
+            int(user["id"]),
+            order_id,
+            title="新标题",
+            cpm="3",
+            impression_frequency=3,
+        )
+        assert edited["order"]["title"] == "新标题"
+        assert edited["order"]["cpm_input"] == "3"
+        assert edited["order"]["impression_frequency"] == 3
+    finally:
+        await store.close()
+
+
+async def test_in_review_order_cannot_edit_or_add_budget(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        account_id = str(row["ads_account_id"])
+        ad_id = int(row["ad_id"])
+        ads.ads[(account_id, ad_id)]["status"] = "in_review"
+        ads.ads[(account_id, ad_id)]["is_paused"] = True
+        synced = await service.get_order(int(user["id"]), order_id)
+        assert synced["status"] == "in_review"
+
+        with pytest.raises(ToolError) as error:
+            await service.update_order(
+                int(user["id"]), order_id, title="审核中改名"
+            )
+        assert error.value.code == "PORTAL_ORDER_IN_REVIEW"
+
+        with pytest.raises(ToolError) as error:
+            await service.add_order_budget(
+                int(user["id"]), order_id, "20"
+            )
+        assert error.value.code == "PORTAL_ORDER_IN_REVIEW"
+    finally:
+        await store.close()
+
+
+async def test_declined_order_can_edit_text(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        account_id = str(row["ads_account_id"])
+        ad_id = int(row["ad_id"])
+        ads.ads[(account_id, ad_id)]["status"] = "declined"
+        ads.ads[(account_id, ad_id)]["is_paused"] = False
+        synced = await service.get_order(int(user["id"]), order_id)
+        assert synced["status"] == "declined"
+
+        edited = await service.update_order(
+            int(user["id"]),
+            order_id,
+            title="修改后的标题",
+            text="修改后的文案",
+            cpm="2.5",
+        )
+        assert edited["order"]["title"] == "修改后的标题"
+        assert edited["order"]["text"] == "修改后的文案"
+        assert edited["order"]["cpm_input"] == "2.5"
+    finally:
+        await store.close()
+
+
+async def test_declined_order_can_change_link(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        other = await store.create_portal_link(
+            title="另一个频道",
+            url="https://t.me/other_channel",
+            kind="channel",
+            entity_id=7777,
+            username="other_channel",
+            source="test",
+        )
+        await store.assign_portal_link(int(user["id"]), int(other["id"]))
+        created = await _create_portal_order(service, user, link)
+        order_id = int(created["order"]["id"])
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        account_id = str(row["ads_account_id"])
+        ad_id = int(row["ad_id"])
+        ads.ads[(account_id, ad_id)]["status"] = "declined"
+        ads.ads[(account_id, ad_id)]["is_paused"] = False
+        await service.get_order(int(user["id"]), order_id)
+
+        edited = await service.update_order(
+            int(user["id"]), order_id, link_id=int(other["id"])
+        )
+        assert edited["order"]["link_title"] == "另一个频道"
+        assert edited["order"]["promote_url"] == "https://t.me/other_channel"
+        edit_calls = [call for call in ads.calls if call[0] == "edit_ad"]
+        assert edit_calls
+        assert edit_calls[-1][3]["promote_url"] == "https://t.me/other_channel"
+    finally:
+        await store.close()

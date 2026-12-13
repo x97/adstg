@@ -306,6 +306,9 @@ class PortalService:
             "promote_url": str(row.get("promote_url") or ""),
             "link_title": str(row.get("link_title") or ""),
             "link_id": row.get("link_id"),
+            "target_channels": _split_channels(
+                str(row.get("target_channels") or "")
+            ),
             "cpm_input": money_str(row.get("cpm_input") or "0"),
             "budget_input": money_str(budget_input),
             "cpm_ordered": money_str(row.get("cpm_ordered") or "0"),
@@ -347,6 +350,7 @@ class PortalService:
             ),
             "transferred_at": row.get("transferred_at"),
             "hold_after_review": bool(row.get("hold_after_review")),
+            "impression_frequency": row.get("impression_frequency"),
             "currency": self._currency(),
         }
         if admin:
@@ -999,6 +1003,7 @@ class PortalService:
                 status="creating",
                 pricing_factor=self._factor(),
                 hold_after_review=is_paused,
+                impression_frequency=impression_frequency,
                 debit_amount=clean_budget,
                 debit_description=f"投流下单：{link.get('title') or '推广链接'}",
             )
@@ -1173,6 +1178,12 @@ class PortalService:
                 "共享投流只能查看和复制，广告的编辑、暂停和删除由创建者操作",
                 status=403,
             )
+        if str(order.get("status") or "") == "in_review":
+            raise ToolError(
+                "PORTAL_ORDER_IN_REVIEW",
+                "广告审核中，暂不能追加预算",
+                status=409,
+            )
         if str(order.get("status") or "") in {
             "deleted",
             "failed",
@@ -1335,6 +1346,7 @@ class PortalService:
         return {
             "status": self._local_status(ad),
             "upstream_status": str(ad.get("status") or ""),
+            "impression_frequency": ad.get("impression_frequency"),
             "spent_budget": money_str(ad.get("spent_budget") or "0"),
             "remaining_budget": money_str(ad.get("remaining_budget") or "0"),
             "views": int(ad.get("views") or 0),
@@ -1619,6 +1631,7 @@ class PortalService:
         text: str | None = None,
         cpm: object | None = None,
         impression_frequency: int | None = None,
+        link_id: int | None = None,
     ) -> dict[str, Any]:
         await self._user(user_id)
         order = await self._store.get_portal_order(order_id)
@@ -1630,6 +1643,30 @@ class PortalService:
             raise ToolError(
                 "PORTAL_ORDER_READ_ONLY",
                 "共享投流只能查看和复制，广告的编辑、暂停和删除由创建者操作",
+                status=403,
+            )
+        status = str(order.get("status") or "")
+        if status == "in_review":
+            raise ToolError(
+                "PORTAL_ORDER_IN_REVIEW",
+                "广告审核中，暂不能修改",
+                status=409,
+            )
+        approved = {"active", "paused", "on_hold", "stopped"}
+        if status not in approved | {"declined", "ready_for_review"}:
+            raise ToolError(
+                "PORTAL_ORDER_NOT_EDITABLE",
+                "当前状态的投流不能修改",
+                status=409,
+            )
+        if (
+            status in approved
+            and text is not None
+            and text.strip() != str(order.get("text") or "")
+        ):
+            raise ToolError(
+                "PORTAL_ORDER_TEXT_LOCKED",
+                "审核通过后不能修改广告文案；如需大改，请复制一条新广告",
                 status=403,
             )
         if order.get("copy_of_order_id") and text is not None:
@@ -1649,7 +1686,10 @@ class PortalService:
             raise ToolError(
                 "PORTAL_ADS_UNAVAILABLE", "投流服务暂不可用", status=503
             )
-        from app.channel_tool.ads_service import validate_single_line
+        from app.channel_tool.ads_service import (
+            validate_ad_url,
+            validate_single_line,
+        )
 
         clean_title = title.strip() if title is not None else None
         clean_text = text.strip() if text is not None else None
@@ -1682,10 +1722,44 @@ class PortalService:
                     to_money(clean_cpm * self._factor_for(order)),
                     to_money(self._settings.portal_min_ordered_cpm_gram),
                 )
+        link_patch: dict[str, Any] = {}
+        promote_url_patch: str | None = None
+        if link_id is not None:
+            if status in approved:
+                raise ToolError(
+                    "PORTAL_ORDER_LINK_LOCKED",
+                    "审核通过后不能修改推广链接",
+                    status=403,
+                )
+            if int(link_id) != int(order.get("link_id") or 0):
+                if not await self._store.portal_user_can_use_link(
+                    user_id, int(link_id)
+                ):
+                    raise ToolError(
+                        "PORTAL_LINK_FORBIDDEN",
+                        "该推广链接未分配给当前用户",
+                        status=403,
+                    )
+                link = await self._store.get_portal_link(int(link_id))
+                if link is None:
+                    raise ToolError(
+                        "PORTAL_LINK_NOT_FOUND",
+                        "推广链接不存在",
+                        status=404,
+                    )
+                promote_url_patch = validate_ad_url(
+                    str(link.get("url") or "")
+                )
+                link_patch = {
+                    "link_id": int(link["id"]),
+                    "link_title": str(link.get("title") or ""),
+                    "link_url": promote_url_patch,
+                    "promote_url": promote_url_patch,
+                }
         if all(
             value is None
             for value in (clean_title, clean_text, clean_cpm, impression_frequency)
-        ):
+        ) and not link_patch:
             raise ToolError(
                 "PORTAL_EDIT_EMPTY", "没有需要修改的内容", status=400
             )
@@ -1702,6 +1776,7 @@ class PortalService:
                 ad_id,
                 title=clean_title,
                 text=clean_text,
+                promote_url=promote_url_patch,
                 cpm=float(ordered_cpm) if ordered_cpm is not None else None,
                 impression_frequency=impression_frequency,
             )
@@ -1720,6 +1795,9 @@ class PortalService:
         if clean_cpm is not None:
             fields["cpm_input"] = money_str(clean_cpm)
             fields["cpm_ordered"] = money_str(ordered_cpm or clean_cpm)
+        if impression_frequency is not None:
+            fields["impression_frequency"] = int(impression_frequency)
+        fields.update(link_patch)
         updated = await self._store.update_portal_order(order_id, **fields)
         return {"order": self._public_order(updated or order)}
 
@@ -2228,6 +2306,7 @@ class PortalService:
             status=self._local_status(ad),
             upstream_status=str(ad.get("status") or ""),
             shared_note=note[:500],
+            impression_frequency=ad.get("impression_frequency"),
             debit_amount="0",
         )
         decline_text = (
@@ -2431,6 +2510,7 @@ class PortalService:
                 transfer_remaining_ton=plan["remaining_user"],
                 platform_subsidy_ton=plan["platform_subsidy"],
                 transferred_at=_now(),
+                impression_frequency=ad.get("impression_frequency"),
                 debit_amount=price,
                 debit_description=(
                     f"管理员转让广告 #{plan['ad_id']}："

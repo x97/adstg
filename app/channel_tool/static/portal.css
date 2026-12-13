@@ -481,6 +481,54 @@ button { cursor: pointer; }
 .input-unit input { padding-right: 58px !important; }
 .input-unit span { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--p-muted); font-size: 10.5px; pointer-events: none; }
 
+.order-page-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.order-link-select-row {
+  display: flex;
+  flex: 1 0 100%;
+  flex-direction: column;
+  gap: 6px;
+}
+.order-link-select-row select { width: 100%; }
+.order-page-photo {
+  max-width: 320px;
+  border: 1px solid var(--p-line);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.order-page-photo img { display: block; width: 100%; height: auto; }
+.order-budget-button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  min-height: 46px;
+  padding: 8px 12px;
+  border: 1px solid var(--p-line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--p-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+.order-budget-button:hover { border-color: var(--p-line-strong); background: #fff; }
+.order-budget-button strong { font-size: 18px; }
+.order-budget-button small { color: var(--p-muted); font-size: 10.5px; }
+.order-budget-button:disabled { cursor: not-allowed; opacity: 0.58; }
+.order-page-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; }
+.order-page-actions:empty { display: none; }
+.budget-calc { display: flex; flex-direction: column; gap: 12px; }
+.budget-calc-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--p-muted);
+  font-size: 13px;
+}
+.budget-calc-row strong { color: var(--p-text); }
+.budget-calc .row.end { display: flex; justify-content: flex-end; gap: 8px; }
+
 .cost-box { margin-top: 6px; padding: 15px 16px; border: 1px solid var(--p-line); border-radius: 13px; background: rgba(255, 255, 255, 0.72); }
 .cost-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; color: var(--p-muted); font-size: 11.5px; }
 .cost-row strong { color: var(--p-muted-strong); font-size: 12px; font-weight: 600; }

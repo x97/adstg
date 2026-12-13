@@ -295,6 +295,7 @@ CREATE TABLE IF NOT EXISTS portal_orders (
     platform_subsidy_ton TEXT NOT NULL DEFAULT '0',
     transferred_at TEXT,
     hold_after_review INTEGER NOT NULL DEFAULT 0,
+    impression_frequency INTEGER,
     revoked_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -624,6 +625,7 @@ class ChannelStore:
                 ("platform_subsidy_ton", "TEXT NOT NULL DEFAULT '0'"),
                 ("transferred_at", "TEXT"),
                 ("hold_after_review", "INTEGER NOT NULL DEFAULT 0"),
+                ("impression_frequency", "INTEGER"),
             ),
         )
         # The old index only covered admin_share; recreate it so a transferred
@@ -3072,6 +3074,7 @@ class ChannelStore:
         platform_subsidy_ton: object = "0",
         transferred_at: str | None = None,
         hold_after_review: bool = False,
+        impression_frequency: int | None = None,
         debit_amount: object = "0",
         debit_description: str = "",
         allow_negative: bool = False,
@@ -3115,6 +3118,7 @@ class ChannelStore:
                     "platform_subsidy_ton",
                     "transferred_at",
                     "hold_after_review",
+                    "impression_frequency",
                     "created_at",
                     "updated_at",
                 )
@@ -3149,6 +3153,9 @@ class ChannelStore:
                     money_str(platform_subsidy_ton),
                     transferred_at,
                     1 if hold_after_review else 0,
+                    int(impression_frequency)
+                    if impression_frequency is not None
+                    else None,
                     now,
                     now,
                 )
@@ -3189,6 +3196,9 @@ class ChannelStore:
             "ads_token_id",
             "ads_account_title",
             "ad_id",
+            "link_id",
+            "link_title",
+            "link_url",
             "status",
             "upstream_status",
             "spent_budget",
@@ -3211,6 +3221,7 @@ class ChannelStore:
             "platform_subsidy_ton",
             "transferred_at",
             "hold_after_review",
+            "impression_frequency",
             "last_synced_at",
             "deleted_at",
             "revoked_at",

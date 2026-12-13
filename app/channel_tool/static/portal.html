@@ -372,6 +372,178 @@
       </div>
     </section>
 
+    <!-- 投流详情 / 编辑 -->
+    <section id="pv-order" class="portal-view" hidden>
+      <div class="portal-welcome compact">
+        <div>
+          <span class="portal-kicker">CAMPAIGN DETAIL</span>
+          <h1 id="order-page-title">投流详情</h1>
+          <p id="order-page-subtitle" class="portal-muted"></p>
+        </div>
+        <div class="order-page-head-actions">
+          <span id="order-page-status" class="order-status"></span>
+          <button type="button" id="order-page-back" class="portal-btn ghost">返回我的投流</button>
+        </div>
+      </div>
+
+      <div class="create-layout">
+        <form id="order-page-form" class="create-form" novalidate>
+          <section class="portal-form-card">
+            <div class="form-card-head">
+              <span class="form-step">01</span>
+              <div><h2>推广链接</h2><p>推广链接创建后不可修改</p></div>
+            </div>
+            <div id="order-page-link" class="create-link-detail"></div>
+          </section>
+
+          <section class="portal-form-card">
+            <div class="form-card-head">
+              <span class="form-step">02</span>
+              <div><h2>广告内容</h2></div>
+            </div>
+            <label class="portal-field">
+              <span class="portal-label">订单名称 / 广告标题</span>
+              <input id="order-page-title-input" type="text" maxlength="128" required>
+            </label>
+            <label class="portal-field">
+              <span class="portal-label">广告文案</span>
+              <textarea id="order-page-text" rows="3" maxlength="160" required></textarea>
+              <span class="field-counter"><span id="order-page-text-count">0</span> / 160</span>
+            </label>
+            <div id="order-page-photo-box" class="order-page-photo" hidden>
+              <img id="order-page-photo" alt="广告图片">
+            </div>
+            <p id="order-page-text-lock" class="field-hint" hidden>
+              审核通过后广告文案不可修改；如需修改，请联系客服复制一条新广告。
+            </p>
+          </section>
+
+          <section class="portal-form-card">
+            <div class="form-card-head">
+              <span class="form-step">03</span>
+              <div><h2>目标频道</h2><p>目标频道创建后不可修改</p></div>
+            </div>
+            <div id="order-page-targets" class="target-chips"></div>
+          </section>
+
+          <section class="portal-form-card">
+            <div class="form-card-head">
+              <span class="form-step">04</span>
+              <div><h2>出价与预算</h2><p>金额以 Gram 计价，1 Gram = 1 TON</p></div>
+            </div>
+            <div class="create-price-grid">
+              <label class="portal-field">
+                <span class="portal-label">CPM <em>in Gram</em></span>
+                <div class="input-unit">
+                  <input id="order-page-cpm" type="number" min="0.1" step="0.001" inputmode="decimal">
+                  <span>Gram</span>
+                </div>
+              </label>
+              <div class="portal-field">
+                <span class="portal-label">Current budget <em>in Gram</em></span>
+                <button type="button" id="order-page-budget" class="order-budget-button">
+                  <strong id="order-page-budget-value">—</strong>
+                  <small>点击追加预算</small>
+                </button>
+              </div>
+            </div>
+            <label class="portal-field">
+              <span class="portal-label">每日展示次数 / 用户</span>
+              <select id="order-page-frequency">
+                <option value="1">1 次 / 天</option>
+                <option value="2">2 次 / 天</option>
+                <option value="3">3 次 / 天</option>
+                <option value="4">4 次 / 天</option>
+              </select>
+            </label>
+
+            <div id="order-page-status-actions" class="order-page-actions">
+              <button type="button" id="order-page-pause" class="portal-btn ghost" hidden>暂停投放</button>
+              <button type="button" id="order-page-resume" class="portal-btn primary" hidden>恢复投放</button>
+              <button type="button" id="order-page-submit" class="portal-btn primary" hidden>提交审核</button>
+              <button type="button" id="order-page-copy" class="portal-btn ghost" hidden>复制投放</button>
+            </div>
+
+            <button type="submit" id="order-page-save" class="portal-btn primary block">保存修改</button>
+            <button type="button" id="order-page-delete" class="portal-btn danger block">删除投流</button>
+            <p id="order-page-lock-note" class="submit-note" hidden></p>
+            <div id="order-page-result" class="portal-result" hidden></div>
+          </section>
+        </form>
+
+        <aside class="create-aside">
+          <div class="preview-sticky">
+            <div class="preview-head">
+              <h2>广告预览</h2>
+              <span>Telegram 信息流效果</span>
+            </div>
+            <div class="ads-create-preview-card">
+              <div class="ads-create-preview-chat" id="order-preview-chat">
+                <svg class="ads-preview-wallpaper" aria-hidden="true">
+                  <defs>
+                    <pattern id="order-tg-doodles" width="240" height="240"
+                             patternUnits="userSpaceOnUse">
+                      <g fill="none" stroke="#6cae65" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round"
+                         opacity=".4">
+                        <path d="M30 40l24-12-7 26-6-9-11-5z"/>
+                        <path d="M188 42c7-8 20 0 13 8-5 6-13 3-13 3s-8 3-13-3c-7-8 6-16 13-8z"/>
+                        <path d="M54 154l7 18 18 7-18 7-7 18-7-18-18-7 18-7z"/>
+                        <circle cx="174" cy="158" r="16"/>
+                        <path d="M158 158h32M174 142v32"/>
+                        <path d="M96 82c13-17 29 0 17 13S83 99 96 82z"/>
+                        <path d="M122 204q8-16 16 0t16 0"/>
+                        <path d="M208 104l-11 6 11 6"/>
+                        <path d="M16 212q8-14 16 0t16 0"/>
+                      </g>
+                    </pattern>
+                  </defs>
+                  <rect width="100%" height="100%" fill="url(#order-tg-doodles)"/>
+                </svg>
+                <div class="ads-create-preview-message">
+                  <img id="order-preview-image" class="ads-create-preview-image"
+                       alt="广告预览图" hidden>
+                  <div class="ads-create-preview-content">
+                    <div class="ads-create-preview-badges">
+                      <span class="ads-create-preview-ad">Ad</span>
+                      <span class="ads-create-preview-what">what's this?</span>
+                    </div>
+                    <div class="ads-create-preview-main">
+                      <div id="order-preview-avatar" class="ads-create-preview-avatar">
+                        <img id="order-preview-avatar-image" alt="推广对象头像" hidden>
+                        <span id="order-preview-avatar-fallback" aria-hidden="true">TG</span>
+                      </div>
+                      <div class="ads-create-preview-body">
+                        <strong id="order-preview-title" class="ads-create-preview-title">推广频道</strong>
+                        <p id="order-preview-text"></p>
+                      </div>
+                    </div>
+                    <div class="ads-create-preview-divider"></div>
+                    <span id="order-preview-cta" class="ads-create-preview-cta">
+                      VIEW CHANNEL
+                    </span>
+                  </div>
+                </div>
+                <div class="ads-create-preview-chrome" aria-hidden="true">
+                  <span>×</span>
+                  <span>⋮</span>
+                </div>
+              </div>
+            </div>
+            <div class="preview-tips">
+              <h3>投放数据</h3>
+              <ul>
+                <li>曝光：<strong id="order-stat-views">—</strong></li>
+                <li>点击：<strong id="order-stat-clicks">—</strong></li>
+                <li>已消耗：<strong id="order-stat-spent">—</strong></li>
+                <li>剩余预算：<strong id="order-stat-remaining">—</strong></li>
+              </ul>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
     <!-- 我的投流 -->
     <section id="pv-orders" class="portal-view" hidden>
       <div class="portal-welcome compact">
@@ -524,6 +696,33 @@
       <button type="button" id="ai-preview-regenerate" class="portal-btn ghost">重新生图</button>
       <button type="button" id="ai-preview-confirm" class="portal-btn primary">使用这张图</button>
     </div>
+  </dialog>
+
+  <dialog id="order-budget-dialog" class="portal-dialog">
+    <div class="dialog-head">
+      <div><h2>追加预算</h2><p>追加后会立即增加广告预算。</p></div>
+      <button type="button" id="order-budget-close" class="dialog-close" aria-label="关闭">×</button>
+    </div>
+    <form id="order-budget-form" class="budget-calc" novalidate>
+      <div class="budget-calc-row"><span>当前预算</span><strong id="order-budget-current">—</strong></div>
+      <label class="portal-field">
+        <span class="portal-label">追加金额 <em>in Gram</em></span>
+        <div class="input-unit">
+          <input id="order-budget-add" type="number" min="0.01" step="0.01"
+                 inputmode="decimal" placeholder="0.00" required>
+          <span>Gram</span>
+        </div>
+      </label>
+      <div class="budget-calc-row"><span>追加后总预算</span><strong id="order-budget-new">—</strong></div>
+      <div class="budget-calc-row"><span>预计新增曝光</span><strong id="order-budget-views">—</strong></div>
+      <div class="budget-calc-row"><span>当前余额</span><strong id="order-budget-balance">—</strong></div>
+      <p id="order-budget-warning" class="cost-warning" hidden></p>
+      <div class="row end">
+        <button type="button" id="order-budget-cancel" class="ghost">取消</button>
+        <button type="submit" id="order-budget-submit" class="primary">确认追加</button>
+      </div>
+    </form>
+    <div id="order-budget-result" class="result" hidden></div>
   </dialog>
 
   <dialog id="order-dialog" class="portal-dialog order-dialog">

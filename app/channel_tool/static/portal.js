@@ -101,6 +101,9 @@
     aiGenerating: false,
     pendingAction: false,
     currentOrder: null,
+    orderPageOrder: null,
+    previewSticky: null,
+    previewStickyOrigin: null,
     copySource: null,
     draftTimer: null,
     draftRestored: false,
@@ -1513,7 +1516,7 @@
     }
 
     const actions = el("div", "order-actions");
-    const detail = el("button", "portal-btn ghost small", "详情");
+    const detail = el("button", "portal-btn ghost small", "查看/编辑");
     detail.type = "button";
     detail.addEventListener("click", () => void openOrderDialog(order.id));
     actions.append(detail);
@@ -1539,7 +1542,11 @@
         pause.addEventListener("click", () => void runOrderAction(order.id, "pause", pause));
         actions.append(pause);
       }
-      if (order.status === "paused" || order.status === "on_hold") {
+      if (
+        order.status === "paused" ||
+        order.status === "on_hold" ||
+        order.status === "stopped"
+      ) {
         const resume = el("button", "portal-btn ghost small", "恢复投放");
         resume.type = "button";
         resume.addEventListener("click", () => void runOrderAction(order.id, "resume", resume));
@@ -1550,12 +1557,6 @@
         submit.type = "button";
         submit.addEventListener("click", () => void runOrderAction(order.id, "submit_review", submit));
         actions.append(submit);
-      }
-      if (EDITABLE_STATUSES.has(order.status)) {
-        const edit = el("button", "portal-btn ghost small", "编辑");
-        edit.type = "button";
-        edit.addEventListener("click", () => void openOrderDialog(order.id, true));
-        actions.append(edit);
       }
       if (order.can_delete) {
         const remove = el("button", "portal-btn danger small", "删除");
@@ -1615,8 +1616,16 @@
       state.ordersLoaded = false;
       await loadOrders(true);
       await loadDashboard(false);
-      if (
+      if (state.orderPageOrder && state.orderPageOrder.id === orderId) {
+        if (["delete", "remove_share"].includes(action)) {
+          state.orderPageOrder = null;
+          await showPortalView("orders");
+        } else {
+          await loadOrderPage(orderId);
+        }
+      } else if (
         !["delete", "remove_share", "refresh"].includes(action) &&
+        $("order-dialog") &&
         $("order-dialog").open
       ) {
         await openOrderDialog(orderId);
@@ -1636,21 +1645,390 @@
     return item;
   }
 
-  async function openOrderDialog(orderId, editMode = false) {
+  async function openOrderDialog(orderId) {
+    await loadOrderPage(orderId);
+  }
+
+  function closeOrderDialog() {
+    const dialog = $("order-dialog");
+    if (dialog && dialog.open) dialog.close();
+  }
+
+  function orderPagePermissions(order) {
+    const status = String(order.status || "");
+    const shared = Boolean(order.shared);
+    const approved = new Set(["active", "paused", "on_hold", "stopped"]);
+    const editable = new Set([
+      "active",
+      "paused",
+      "on_hold",
+      "stopped",
+      "declined",
+      "ready_for_review",
+    ]);
+    return {
+      shared,
+      approved: approved.has(status),
+      basics: !shared && editable.has(status),
+      text: !shared && (status === "declined" || status === "ready_for_review"),
+      status:
+        !shared &&
+        ["active", "paused", "on_hold", "stopped"].includes(status),
+      submit:
+        !shared && ["ready_for_review", "declined"].includes(status),
+      budget:
+        !shared &&
+        (approved.has(status) ||
+          status === "declined" ||
+          status === "ready_for_review"),
+      delete: !shared && Boolean(order.can_delete),
+      copy: shared && Boolean(order.can_copy),
+      inReview: status === "in_review",
+      terminal: ["deleted", "failed", "completed", "revoked", "creating"].includes(
+        status
+      ),
+    };
+  }
+
+  async function loadOrderPage(orderId) {
     try {
       const order = await api(`/portal/api/orders/${orderId}`);
-      state.currentOrder = order;
-      renderOrderDialog(order, editMode);
-      const dialog = $("order-dialog");
-      if (!dialog.open) dialog.showModal();
+      state.orderPageOrder = order;
+      const permissions = orderPagePermissions(order);
+      if (permissions.text && order.link_id) {
+        await loadLinks();
+      }
+      renderOrderPage(order);
+      await showPortalView("order");
     } catch (error) {
       toast(error.message, "error");
     }
   }
 
-  function closeOrderDialog() {
-    const dialog = $("order-dialog");
-    if (dialog.open) dialog.close();
+  function setOrderFieldLocked(node, locked) {
+    if (!node) return;
+    node.disabled = locked;
+  }
+
+  function updateOrderPageTextCount() {
+    const text = $("order-page-text").value;
+    $("order-page-text-count").textContent = String(text.length);
+  }
+
+  function updateOrderPagePreview(order) {
+    const linkTitle = order.link_title || "推广频道";
+    $("order-preview-title").textContent = linkTitle;
+    $("order-preview-text").textContent = order.text || "";
+    $("order-preview-chat").classList.toggle(
+      "has-photo",
+      Boolean(order.photo_url)
+    );
+    const image = $("order-preview-image");
+    if (order.photo_url) {
+      image.src = order.photo_url;
+      image.hidden = false;
+    } else {
+      image.hidden = true;
+      image.removeAttribute("src");
+    }
+    const avatar = $("order-preview-avatar");
+    const avatarImage = $("order-preview-avatar-image");
+    const avatarFallback = $("order-preview-avatar-fallback");
+    avatar.hidden = Boolean(order.photo_url);
+    if (!order.photo_url) {
+      avatarImage.hidden = true;
+      avatarImage.removeAttribute("src");
+      avatarFallback.textContent =
+        String(linkTitle).trim().slice(0, 1).toUpperCase() || "TG";
+      avatarFallback.hidden = false;
+    }
+    $("order-preview-cta").textContent = "VIEW CHANNEL";
+    $("order-stat-views").textContent = fmtInt(order.views);
+    $("order-stat-clicks").textContent = fmtInt(order.clicks);
+    $("order-stat-spent").textContent = `${fmtMoney(order.spent_budget)} TON`;
+    $("order-stat-remaining").textContent = `${fmtMoney(
+      order.remaining_budget
+    )} TON`;
+  }
+
+  function renderOrderPage(order) {
+    const permissions = orderPagePermissions(order);
+    $("order-page-title").textContent = order.title || "投流详情";
+    $("order-page-subtitle").textContent = `${order.link_title || "推广链接"} · 订单 #${order.id}`;
+    const statusEl = $("order-page-status");
+    statusEl.className = `order-status ${statusClass(order.status)}`;
+    statusEl.textContent = order.status_label || order.status;
+
+    const linkBox = $("order-page-link");
+    linkBox.replaceChildren();
+    const linkTitle = el("strong", null, order.link_title || "推广链接");
+    linkBox.append(linkTitle);
+    if (order.promote_url) {
+      const link = el("a", "portal-inline-link", order.promote_url);
+      link.href = safeUrl(order.promote_url) || "#";
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      linkBox.append(link);
+    }
+    if (permissions.text && order.link_id) {
+      const links = state.links || [];
+      const currentId = Number(order.link_id);
+      const select = el("select");
+      select.id = "order-page-link-select";
+      for (const link of links) {
+        select.append(
+          new Option(`${link.title || link.url} · ${link.url}`, String(link.id))
+        );
+      }
+      if (!links.some((link) => Number(link.id) === currentId)) {
+        select.append(
+          new Option(
+            `${order.link_title || "当前链接"}（当前）`,
+            String(currentId)
+          )
+        );
+      }
+      select.value = String(currentId);
+      const row = el("div", "order-link-select-row");
+      row.append(el("span", "portal-label", "更换推广链接"), select);
+      linkBox.append(row);
+    }
+
+    $("order-page-title-input").value = order.title || "";
+    const textBox = $("order-page-text");
+    textBox.value = order.text || "";
+    updateOrderPageTextCount();
+    $("order-page-cpm").value = order.cpm_input || "";
+    const storedFrequency = Number(order.impression_frequency);
+    $("order-page-frequency").value = [1, 2, 3, 4].includes(storedFrequency)
+      ? String(storedFrequency)
+      : "1";
+    $("order-page-budget-value").textContent = `${fmtMoney(
+      order.budget_input
+    )} TON`;
+
+    setOrderFieldLocked($("order-page-title-input"), !permissions.basics);
+    setOrderFieldLocked($("order-page-cpm"), !permissions.basics);
+    setOrderFieldLocked($("order-page-frequency"), !permissions.basics);
+    setOrderFieldLocked($("order-page-text"), !permissions.text);
+    $("order-page-text-lock").hidden = !(
+      permissions.approved && !permissions.shared
+    );
+
+    const photoBox = $("order-page-photo-box");
+    if (order.photo_url) {
+      $("order-page-photo").src = order.photo_url;
+      photoBox.hidden = false;
+    } else {
+      $("order-page-photo").removeAttribute("src");
+      photoBox.hidden = true;
+    }
+
+    const targets = $("order-page-targets");
+    targets.replaceChildren();
+    for (const target of order.target_channels || []) {
+      const chip = el("span", "target-chip");
+      const main = el("span", "target-chip-main");
+      main.append(el("strong", null, target));
+      chip.append(main);
+      targets.append(chip);
+    }
+    if (!order.target_channels || !order.target_channels.length) {
+      targets.append(el("span", "portal-muted small", "未记录目标频道"));
+    }
+
+    $("order-page-pause").hidden = !(
+      permissions.status && order.status === "active"
+    );
+    $("order-page-resume").hidden = !(
+      permissions.status &&
+      ["paused", "on_hold", "stopped"].includes(order.status)
+    );
+    $("order-page-submit").hidden = !permissions.submit;
+    $("order-page-copy").hidden = !permissions.copy;
+    $("order-page-save").hidden = !permissions.basics;
+    $("order-page-delete").hidden = !permissions.delete;
+    $("order-page-budget").disabled = !permissions.budget;
+    $("order-page-budget").title = permissions.budget
+      ? "点击追加预算"
+      : permissions.inReview
+        ? "审核中暂不能追加预算"
+        : "当前状态不能追加预算";
+
+    const lockNote = $("order-page-lock-note");
+    if (permissions.shared) {
+      lockNote.hidden = false;
+      lockNote.textContent =
+        "官方共享投流只能查看和复制；如需自行管理，请让管理员转让。";
+    } else if (permissions.inReview) {
+      lockNote.hidden = false;
+      lockNote.textContent =
+        "广告审核中，暂不可修改；审核结束后可修改 CPM、订单名称和每日展示次数。";
+    } else if (permissions.approved) {
+      lockNote.hidden = false;
+      lockNote.textContent =
+        "审核通过后仅支持修改 CPM、订单名称和每日展示次数；文案、链接、目标频道和图片已锁定。";
+    } else if (order.status === "declined" || order.status === "ready_for_review") {
+      lockNote.hidden = false;
+      lockNote.textContent =
+        "当前状态可以修改订单名称、文案、CPM 和每日展示次数；链接、目标频道和图片已锁定。";
+    } else if (permissions.terminal) {
+      lockNote.hidden = false;
+      lockNote.textContent = "该订单已结束，只能查看。";
+    } else {
+      lockNote.hidden = true;
+      lockNote.textContent = "";
+    }
+    $("order-page-result").hidden = true;
+    updateOrderPagePreview(order);
+  }
+
+  function updateOrderBudgetCalc() {
+    const order = state.orderPageOrder;
+    if (!order) return;
+    const current = Number(order.budget_input || 0);
+    const add = Number($("order-budget-add").value || 0);
+    const newTotal = current + add;
+    const cpm = Number(order.cpm_input || 0);
+    const views = cpm > 0 && add > 0 ? (add / cpm) * 1000 : 0;
+    $("order-budget-current").textContent = `${fmtMoney(current)} TON`;
+    $("order-budget-new").textContent =
+      add > 0 ? `${fmtMoney(newTotal)} TON` : "—";
+    $("order-budget-views").textContent =
+      views > 0 ? `约 ${fmtInt(views)} 次` : "—";
+    $("order-budget-balance").textContent = `${fmtMoney(state.balance)} TON`;
+    const warning = $("order-budget-warning");
+    const insufficient = add > Number(state.balance);
+    warning.hidden = !(add > 0 && insufficient);
+    if (insufficient) {
+      warning.textContent = `余额不足：当前 ${fmtMoney(
+        state.balance
+      )} TON，本次追加 ${fmtMoney(add)} TON。`;
+    }
+    $("order-budget-submit").disabled = !(add > 0);
+  }
+
+  function openOrderBudgetDialog() {
+    const order = state.orderPageOrder;
+    if (!order) return;
+    const permissions = orderPagePermissions(order);
+    if (!permissions.budget) return;
+    $("order-budget-form").reset();
+    $("order-budget-result").hidden = true;
+    $("order-budget-add").value = "";
+    updateOrderBudgetCalc();
+    $("order-budget-dialog").showModal();
+    $("order-budget-add").focus();
+  }
+
+  async function submitOrderBudget(event) {
+    event.preventDefault();
+    const order = state.orderPageOrder;
+    if (!order) return;
+    const current = Number(order.budget_input || 0);
+    const add = Number($("order-budget-add").value || 0);
+    if (!Number.isFinite(add) || add <= 0) {
+      showResult($("order-budget-result"), "追加金额必须大于 0", true);
+      return;
+    }
+    if (add > Number(state.balance)) {
+      showResult($("order-budget-result"), "余额不足，请先联系客服充值", true);
+      return;
+    }
+    const form = $("order-budget-form");
+    const button = $("order-budget-submit");
+    setBusyButton(button, true, "追加中…");
+    try {
+      const data = await api(`/portal/api/orders/${order.id}/budget`, {
+        method: "POST",
+        body: { budget: String(current + add) },
+      });
+      setBalance(data.balance_ton || state.balance);
+      state.ordersLoaded = false;
+      $("order-budget-dialog").close();
+      toast(`预算已追加 ${fmtMoney(data.added_ton, 4)} TON`, "success");
+      await loadOrderPage(order.id);
+      await loadOrders(true);
+      await loadDashboard(false);
+    } catch (error) {
+      showResult($("order-budget-result"), error.message, true);
+    } finally {
+      setBusyButton(button, false);
+    }
+  }
+
+  async function submitOrderPage(event) {
+    event.preventDefault();
+    const order = state.orderPageOrder;
+    if (!order) return;
+    const permissions = orderPagePermissions(order);
+    if (!permissions.basics && !permissions.text) {
+      toast("当前状态不能修改", "error");
+      return;
+    }
+    const payload = {};
+    const title = $("order-page-title-input").value.trim();
+    const text = $("order-page-text").value.trim();
+    const cpm = $("order-page-cpm").value.trim();
+    const frequency = $("order-page-frequency").value;
+    if (permissions.basics && title !== (order.title || "")) {
+      payload.title = title;
+    }
+    if (permissions.text && text !== (order.text || "")) {
+      payload.text = text;
+    }
+    if (permissions.basics && cpm !== String(order.cpm_input || "")) {
+      payload.cpm = cpm;
+    }
+    const storedFrequency = Number(order.impression_frequency);
+    const currentFrequency = [1, 2, 3, 4].includes(storedFrequency)
+      ? String(storedFrequency)
+      : "1";
+    if (permissions.basics && frequency !== currentFrequency) {
+      payload.impression_frequency = Number(frequency);
+    }
+    if (permissions.text) {
+      const linkSelect = $("order-page-link-select");
+      if (linkSelect) {
+        const selected = Number(linkSelect.value);
+        if (selected && selected !== Number(order.link_id || 0)) {
+          payload.link_id = selected;
+        }
+      }
+    }
+    if (!Object.keys(payload).length) {
+      showResult($("order-page-result"), "没有需要保存的修改", true);
+      return;
+    }
+    if (payload.text !== undefined && /[\r\n]/.test(payload.text)) {
+      showResult(
+        $("order-page-result"),
+        "广告文案不能包含换行，请使用空格代替",
+        true
+      );
+      return;
+    }
+    if (payload.cpm !== undefined && !(Number(payload.cpm) > 0)) {
+      showResult($("order-page-result"), "CPM 必须大于 0", true);
+      return;
+    }
+    const button = $("order-page-save");
+    setBusyButton(button, true, "保存中…");
+    try {
+      await api(`/portal/api/orders/${order.id}/edit`, {
+        method: "POST",
+        body: payload,
+      });
+      state.ordersLoaded = false;
+      toast("修改已保存并同步到 Telegram", "success");
+      await loadOrderPage(order.id);
+      await loadOrders(true);
+      await loadDashboard(false);
+    } catch (error) {
+      showResult($("order-page-result"), error.message, true);
+    } finally {
+      setBusyButton(button, false);
+    }
   }
 
   function renderOrderDialog(order, editMode = false) {
@@ -1816,7 +2194,11 @@
         pause.addEventListener("click", () => void runOrderAction(order.id, "pause", pause));
         actions.append(pause);
       }
-      if (order.status === "paused" || order.status === "on_hold") {
+      if (
+        order.status === "paused" ||
+        order.status === "on_hold" ||
+        order.status === "stopped"
+      ) {
         const resume = el("button", "portal-btn ghost small", "恢复投放");
         resume.type = "button";
         resume.addEventListener("click", () => void runOrderAction(order.id, "resume", resume));
@@ -2036,6 +2418,7 @@
   }
 
   async function showPortalView(name) {
+    if (name !== "order") state.orderPageOrder = null;
     if (name === "create" && !state.config) {
       await loadDashboard(false);
     }
@@ -2043,7 +2426,7 @@
       view.hidden = view.id !== `pv-${name}`;
     }
     const fab = $("preview-fab");
-    if (fab) fab.hidden = name !== "create";
+    if (fab) fab.hidden = !["create", "order"].includes(name);
     for (const tab of document.querySelectorAll(".portal-tab")) {
       tab.classList.toggle("active", tab.dataset.portalView === name);
     }
@@ -2115,22 +2498,32 @@
   function openPreviewDialog() {
     const dialog = $("preview-dialog");
     const body = $("preview-dialog-body");
-    const sticky = document.querySelector(".create-aside .preview-sticky");
+    const visibleView = Array.from(
+      document.querySelectorAll(".portal-view")
+    ).find((view) => !view.hidden);
+    const sticky = visibleView
+      ? visibleView.querySelector(".preview-sticky")
+      : null;
     if (sticky && !body.contains(sticky)) {
+      state.previewSticky = sticky;
+      state.previewStickyOrigin = sticky.parentElement;
       body.append(sticky);
     }
     if (!dialog.open) dialog.showModal();
   }
 
+  function restorePreviewSticky() {
+    if (state.previewSticky && state.previewStickyOrigin) {
+      state.previewStickyOrigin.append(state.previewSticky);
+    }
+    state.previewSticky = null;
+    state.previewStickyOrigin = null;
+  }
+
   function closePreviewDialog() {
     const dialog = $("preview-dialog");
     if (dialog.open) dialog.close();
-    const body = $("preview-dialog-body");
-    const sticky = body.querySelector(".preview-sticky");
-    const aside = document.querySelector(".create-aside");
-    if (sticky && aside) {
-      aside.append(sticky);
-    }
+    restorePreviewSticky();
   }
 
   function bindEvents() {
@@ -2210,6 +2603,62 @@
     openTelegramLink($("recharge-contact"));
     $("create-form").addEventListener("submit", submitOrder);
     $("create-copy-exit").addEventListener("click", () => resetCopyMode(true));
+
+    $("order-page-back").addEventListener("click", () => {
+      state.orderPageOrder = null;
+      void showPortalView("orders");
+    });
+    $("order-page-form").addEventListener("submit", submitOrderPage);
+    $("order-page-text").addEventListener("input", () => {
+      updateOrderPageTextCount();
+      if (state.orderPageOrder) {
+        updateOrderPagePreview({
+          ...state.orderPageOrder,
+          text: $("order-page-text").value,
+        });
+      }
+    });
+    $("order-page-budget").addEventListener("click", openOrderBudgetDialog);
+    $("order-page-pause").addEventListener("click", (event) => {
+      if (!state.orderPageOrder) return;
+      void runOrderAction(
+        state.orderPageOrder.id,
+        "pause",
+        event.currentTarget
+      );
+    });
+    $("order-page-resume").addEventListener("click", (event) => {
+      if (!state.orderPageOrder) return;
+      void runOrderAction(
+        state.orderPageOrder.id,
+        "resume",
+        event.currentTarget
+      );
+    });
+    $("order-page-submit").addEventListener("click", (event) => {
+      if (!state.orderPageOrder) return;
+      void runOrderAction(
+        state.orderPageOrder.id,
+        "submit_review",
+        event.currentTarget
+      );
+    });
+    $("order-page-copy").addEventListener("click", () => {
+      if (state.orderPageOrder) void copySharedOrder(state.orderPageOrder);
+    });
+    $("order-page-delete").addEventListener("click", (event) => {
+      if (!state.orderPageOrder) return;
+      void runOrderAction(
+        state.orderPageOrder.id,
+        "delete",
+        event.currentTarget
+      );
+    });
+    $("order-budget-add").addEventListener("input", updateOrderBudgetCalc);
+    $("order-budget-form").addEventListener("submit", submitOrderBudget);
+    for (const id of ["order-budget-close", "order-budget-cancel"]) {
+      $(id).addEventListener("click", () => $("order-budget-dialog").close());
+    }
     $("create-targets-parse").addEventListener("click", () => void parseTargets());
     $("create-targets").addEventListener("input", () => {
       showTargetError([]);
@@ -2226,12 +2675,7 @@
 
     $("preview-fab").addEventListener("click", openPreviewDialog);
     $("preview-dialog-close").addEventListener("click", closePreviewDialog);
-    $("preview-dialog").addEventListener("close", () => {
-      const body = $("preview-dialog-body");
-      const sticky = body.querySelector(".preview-sticky");
-      const aside = document.querySelector(".create-aside");
-      if (sticky && aside) aside.append(sticky);
-    });
+    $("preview-dialog").addEventListener("close", restorePreviewSticky);
 
     $("ai-dialog-close").addEventListener("click", closeAiDialog);
     $("ai-dialog").addEventListener("cancel", (event) => {
