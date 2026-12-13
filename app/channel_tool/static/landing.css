@@ -313,6 +313,25 @@ main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
   stroke-linejoin: round;
 }
 
+.hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 8px;
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.hero-meta strong { color: var(--blue); font-size: 14px; }
+.hero-meta a {
+  color: #1d5fa8;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.hero-meta a:hover { color: var(--blue); }
+
 .hero-visual {
   position: relative;
   min-height: 560px;
@@ -673,6 +692,19 @@ main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.feature-tag {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  padding: 4px 9px;
+  border: 1px solid rgba(47, 143, 245, 0.2);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  color: #1d5fa8;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
 .feature-card h3 { margin: 0 0 10px; font-size: 18px; letter-spacing: -0.01em; }
 .feature-card p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.75; }
 .feature-bars {
@@ -694,6 +726,23 @@ main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
 .bar-e { height: 96%; background: linear-gradient(180deg, rgba(47, 128, 237, 0.9), rgba(47, 128, 237, 0.08)); }
 
 .flow-section { padding-top: 110px; }
+.flow-note {
+  margin: -22px 0 26px;
+  padding: 11px 15px;
+  border: 1px dashed rgba(47, 143, 245, 0.3);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.6);
+  color: var(--muted-strong);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.flow-note a {
+  color: #1d5fa8;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.flow-note a:hover { color: var(--blue); }
 .flow-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -762,6 +811,21 @@ main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
 
 .pricing-highlight small { color: var(--muted); font-size: 12.5px; line-height: 1.6; }
 
+.pricing-guarantee {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin-top: 8px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: rgba(47, 143, 245, 0.12);
+  color: #1d5fa8;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 700;
+}
+
 .pricing-points { display: grid; gap: 16px; margin-top: 30px; }
 .pricing-points > div { display: flex; gap: 12px; align-items: flex-start; }
 .pricing-points > div > span {
@@ -778,6 +842,16 @@ main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
 .pricing-points p { margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .pricing-points strong { font-size: 14.5px; }
 .pricing-points small { color: var(--muted); font-size: 12.5px; }
+.pricing-example {
+  margin: 18px 0 0;
+  padding: 12px 15px;
+  border-left: 3px solid var(--mint);
+  border-radius: 0 10px 10px 0;
+  background: rgba(47, 143, 245, 0.07);
+  color: var(--muted-strong);
+  font-size: 13px;
+  line-height: 1.6;
+}
 .pricing-card {
   padding: 32px;
   border: 1px solid rgba(47, 143, 245, 0.25);
@@ -809,6 +883,12 @@ main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
   font-size: 12px;
 }
 .pricing-note { margin: 14px 0 0; color: var(--muted); font-size: 11.5px; text-align: center; }
+.pricing-note a {
+  color: #1d5fa8;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 
 .faq-section { padding-top: 120px; }
 .faq-list { display: grid; gap: 10px; max-width: 880px; }
@@ -845,6 +925,13 @@ main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
   font-size: 13.5px;
   line-height: 1.78;
 }
+.faq-item p a {
+  color: #1d5fa8;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.faq-item p a:hover { color: var(--blue); }
 
 .cta-section { padding: 120px 0 80px; }
 .cta-inner {
@@ -871,7 +958,20 @@ main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
 .cta-inner::after { right: -110px; bottom: -130px; }
 .cta-inner > * { position: relative; z-index: 1; }
 .cta-inner p { max-width: 480px; margin: 0 auto 28px; }
-.cta-note { display: block; margin-top: 14px; color: var(--muted); font-size: 12px; }
+.cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+.cta-note { display: block; margin-top: 16px; color: var(--muted); font-size: 12px; }
+.cta-inner p.cta-domain {
+  max-width: none;
+  margin: 10px 0 0;
+  color: var(--muted-strong);
+  font-size: 12.5px;
+}
+.cta-domain strong { color: var(--blue); font-size: 15px; letter-spacing: 0.01em; }
 
 .site-footer {
   width: min(1180px, calc(100% - 48px));
@@ -885,10 +985,12 @@ main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
 .footer-links { display: flex; flex-wrap: wrap; gap: 22px; margin: 26px 0; color: var(--muted-strong); font-size: 13px; }
 .footer-links a:hover { color: var(--text); }
 .footer-legal { margin: 0; color: #6b83a1; font-size: 11.5px; line-height: 1.7; }
+.footer-legal strong { color: var(--blue); }
 
 @media (max-width: 1040px) {
   .nav-links { display: none; }
   .hero { grid-template-columns: 1fr; gap: 30px; padding-top: 54px; text-align: center; }
+  .hero-badges, .hero-meta { justify-content: center; }
   .hero-lead { margin-left: auto; margin-right: auto; }
   .hero-actions, .hero-trust { justify-content: center; }
   .hero-visual { min-height: 520px; }
@@ -909,8 +1011,10 @@ main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
   .landing-user { padding: 3px; border: 0; background: transparent; }
   .landing-user-meta { display: none; }
   main, .site-footer { width: calc(100% - 28px); }
-  .hero h1 { font-size: 38px; }
+  .hero { padding-top: 34px; }
+  .hero h1 { font-size: 34px; }
   .hero-lead { font-size: 14.5px; }
+  .hero-meta { font-size: 11.5px; }
   .hero-visual { min-height: 470px; }
   .orbit-a { width: 360px; height: 360px; }
   .orbit-b { width: 280px; height: 280px; }
@@ -928,6 +1032,9 @@ main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
   .feature-large { grid-column: span 1; }
   .pricing-card { padding: 24px; }
   .cta-inner { padding: 48px 24px; border-radius: 24px; }
+  .cta-actions { flex-direction: column; }
+  .cta-actions .btn { width: 100%; }
+  .flow-note { margin-top: -14px; }
   .cta-section { padding: 80px 0 56px; }
   .footer-links { gap: 16px; }
 }
