@@ -288,6 +288,38 @@ button { cursor: pointer; }
 .dash-order-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
 .dash-order-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
 .dash-order-main span { color: var(--p-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-order-main .dash-order-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px 10px;
+  margin-top: 5px;
+  overflow: visible;
+}
+.dash-order-main .dash-order-stat {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+  color: var(--p-text);
+  font-size: 10.5px;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+.dash-order-stat em {
+  color: var(--p-muted);
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 400;
+}
+.dash-order-stat b {
+  overflow: hidden;
+  color: var(--p-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .dash-order-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .dash-order-side em { color: var(--p-muted); font-style: normal; font-size: 10.5px; }
 .dash-tx { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: 10px; padding: 10px 2px; border-bottom: 1px solid rgba(37, 99, 163, 0.08); }
@@ -1240,7 +1272,7 @@ button { cursor: pointer; }
   .portal-stat-card { padding: 14px; }
   .portal-stat-card strong { font-size: 19px; }
   .dash-order { align-items: flex-start; }
-  .dash-order-main span { display: none; }
+  .dash-order-main > span { display: none; }
   .dash-order-main strong {
     white-space: normal;
     overflow: visible;
@@ -1248,6 +1280,7 @@ button { cursor: pointer; }
     line-height: 1.4;
   }
   .dash-order-side em { display: none; }
+  .dash-order-main .dash-order-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .create-links { grid-template-columns: 1fr; }
   .create-price-grid { grid-template-columns: 1fr; }
   .photo-drop { grid-template-columns: 1fr; }

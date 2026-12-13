@@ -313,6 +313,18 @@
         const main = el("div", "dash-order-main");
         main.append(el("strong", null, order.title || "未命名投流"));
         main.append(el("span", null, `${order.link_title || "推广链接"} · ${fmtMoney(order.budget_input)} TON`));
+        const stats = el("div", "dash-order-stats");
+        for (const [label, value] of [
+          ["已消耗", `${fmtMoney(order.spent_budget)} TON`],
+          ["剩余预算", `${fmtMoney(order.remaining_budget)} TON`],
+          ["曝光", fmtInt(order.views)],
+          ["点击", fmtInt(order.clicks)],
+        ]) {
+          const item = el("span", "dash-order-stat");
+          item.append(el("em", null, label), el("b", null, value));
+          stats.append(item);
+        }
+        main.append(stats);
         const side = el("div", "dash-order-side");
         side.append(el("span", `order-status ${statusClass(order.status)}`, order.status_label));
         side.append(el("em", null, fmtDateShort(order.created_at)));
