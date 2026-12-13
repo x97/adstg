@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
@@ -1230,6 +1231,32 @@ async def test_portal_submit_failure_does_not_consume_quota(
             int(user["id"]), order_id, "submit_review"
         )
         assert updated["order"]["status"] == "in_review"
+    finally:
+        await store.close()
+
+
+async def test_portal_transactions_can_be_limited_by_time(
+    tmp_path: Any,
+) -> None:
+    store = ChannelStore(str(tmp_path / "portal.db"))
+    await store.init()
+    try:
+        user = await store.upsert_portal_user(
+            tg_user_id=99, username="since_user", first_name="Since"
+        )
+        await store.adjust_portal_balance(
+            int(user["id"]), 10, kind="recharge", description="seed"
+        )
+        uid = int(user["id"])
+        assert await store.list_portal_transactions(uid)
+        future = (
+            datetime.now(UTC) + timedelta(days=1)
+        ).isoformat(timespec="seconds")
+        assert await store.list_portal_transactions(uid, since=future) == []
+        past = (
+            datetime.now(UTC) - timedelta(days=1)
+        ).isoformat(timespec="seconds")
+        assert len(await store.list_portal_transactions(uid, since=past)) == 1
     finally:
         await store.close()
 

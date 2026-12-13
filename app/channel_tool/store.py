@@ -2640,14 +2640,24 @@ class ChannelStore:
         return await self._call(do)
 
     async def list_portal_transactions(
-        self, user_id: int, *, limit: int = 100
+        self,
+        user_id: int,
+        *,
+        limit: int = 100,
+        since: str | None = None,
     ) -> list[dict[str, Any]]:
         def do() -> list[dict[str, Any]]:
             assert self._conn is not None
+            where = "user_id = ?"
+            params: list[Any] = [int(user_id)]
+            if since:
+                where += " AND created_at >= ?"
+                params.append(since)
+            params.append(int(limit))
             rows = self._conn.execute(
-                "SELECT * FROM portal_transactions WHERE user_id = ? "
-                "ORDER BY id DESC LIMIT ?",
-                (int(user_id), int(limit)),
+                "SELECT * FROM portal_transactions WHERE "
+                f"{where} ORDER BY id DESC LIMIT ?",
+                tuple(params),
             ).fetchall()
             return [dict(row) for row in rows]
 

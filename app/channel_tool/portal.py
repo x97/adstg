@@ -440,7 +440,11 @@ class PortalService:
         stats = self._user_stats(all_orders)
         orders = all_orders[:6]
         transactions = await self._store.list_portal_transactions(
-            user_id, limit=6
+            user_id,
+            limit=6,
+            since=(
+                datetime.now(UTC) - timedelta(days=30)
+            ).isoformat(timespec="seconds"),
         )
         links = await self._store.list_portal_user_links(
             user_id, active_only=True
@@ -523,11 +527,16 @@ class PortalService:
         )
 
     async def list_transactions(
-        self, user_id: int, *, limit: int = 200
+        self, user_id: int, *, limit: int = 200, days: int = 30
     ) -> list[dict[str, Any]]:
         await self._user(user_id)
+        since = None
+        if days > 0:
+            since = (
+                datetime.now(UTC) - timedelta(days=days)
+            ).isoformat(timespec="seconds")
         rows = await self._store.list_portal_transactions(
-            user_id, limit=limit
+            user_id, limit=limit, since=since
         )
         return [self._public_transaction(row) for row in rows]
 

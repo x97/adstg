@@ -95,6 +95,7 @@
     ordersLoaded: false,
     ordersFilter: "all",
     transactionsLoaded: false,
+    transactionsDays: 30,
     photoFile: null,
     photoUrl: "",
     photoIsObjectUrl: false,
@@ -329,6 +330,31 @@
         txBox.append(renderDashboardTx(tx));
       }
     }
+    window.requestAnimationFrame(() => setupTxToggles(txBox));
+  }
+
+  function appendTxDescription(main, description, metaText, prefix) {
+    const desc = el("strong", `${prefix}-desc`, description);
+    const meta = el("div", `${prefix}-meta`);
+    meta.append(el("span", null, metaText));
+    const more = el("button", `${prefix}-more`, "展开");
+    more.type = "button";
+    more.hidden = true;
+    more.addEventListener("click", () => {
+      const expanded = main.classList.toggle("expanded");
+      more.textContent = expanded ? "收起" : "展开";
+    });
+    meta.append(more);
+    main.append(desc, meta);
+  }
+
+  function setupTxToggles(root) {
+    for (const desc of root.querySelectorAll(".dash-tx-desc, .tx-desc")) {
+      const main = desc.parentElement;
+      const more = main?.querySelector(".dash-tx-more, .tx-more");
+      if (!main || !more || main.classList.contains("expanded")) continue;
+      more.hidden = desc.scrollWidth <= desc.clientWidth + 1;
+    }
   }
 
   function renderDashboardTx(tx) {
@@ -337,8 +363,12 @@
     const row = el("div", "dash-tx");
     const icon = el("span", "dash-tx-icon", kind.icon);
     const main = el("div", "dash-tx-main");
-    main.append(el("strong", null, tx.description || kind.label));
-    main.append(el("span", null, fmtTime(tx.created_at)));
+    appendTxDescription(
+      main,
+      tx.description || kind.label,
+      fmtTime(tx.created_at),
+      "dash-tx"
+    );
     const amountNode = el(
       "span",
       `dash-tx-amount ${amount >= 0 ? "amount-plus" : "amount-minus"}`,
@@ -1405,6 +1435,79 @@
     );
   }
 
+  async function prefillSimilarOrder(order) {
+    closeOrderDialog();
+    await showPortalView("create");
+    state.copySource = null;
+    $("create-copy-note").hidden = true;
+    $("create-title").value = order.title || "";
+    $("create-text").value = order.text || "";
+    $("create-text-count").textContent = String($("create-text").value.length);
+    $("create-text").readOnly = false;
+    $("create-text").title = "";
+    $("create-cpm").value = order.cpm_input || "";
+    $("create-budget").value = "";
+    $("create-frequency").value = [1, 2, 3, 4].includes(
+      Number(order.impression_frequency)
+    )
+      ? String(order.impression_frequency)
+      : "1";
+    $("create-show-userpic").closest("label").hidden = false;
+    $("create-status").value = order.hold_after_review ? "on_hold" : "active";
+    $("create-status").dispatchEvent(new Event("change"));
+
+    resetTargets();
+    const targets = (order.target_channels || [])
+      .map((channel) => String(channel).replace(/^@/, "").trim())
+      .filter(Boolean);
+    state.resolvedTargets = targets.map((name) => ({
+      channel: `@${name}`,
+      username: name,
+      title: name,
+    }));
+    renderTargetChips();
+
+    const normalize = (value) =>
+      String(value || "").trim().replace(/\/+$/, "").toLowerCase();
+    const match =
+      (state.links || []).find(
+        (link) => Number(link.id) === Number(order.link_id)
+      ) ||
+      (state.links || []).find(
+        (link) => normalize(link.url) === normalize(order.promote_url)
+      );
+    if (match) {
+      selectLink(match.id);
+    } else {
+      state.selectedLinkId = null;
+      renderLinks();
+    }
+
+    if (order.photo_url) {
+      $("create-photo-clear").hidden = false;
+      try {
+        const response = await fetch(order.photo_url, {
+          credentials: "same-origin",
+        });
+        if (!response.ok) throw new Error("photo");
+        const blob = await response.blob();
+        const file = new File([blob], "similar-photo.jpg", {
+          type: blob.type || "image/jpeg",
+        });
+        setPhotoFile(file, order.photo_url);
+      } catch (error) {
+        setPhotoFile(null, order.photo_url);
+      }
+    } else {
+      $("create-photo-clear").hidden = true;
+      clearPhoto();
+    }
+    updatePreview();
+    updateCost();
+    $("create-budget").focus();
+    toast("已带入相似广告内容，请填写预算后提交审核", "success");
+  }
+
   async function loadOrders(force = false) {
     if (state.ordersLoaded && !force) {
       renderOrders();
@@ -1538,13 +1641,17 @@
     detail.type = "button";
     detail.addEventListener("click", () => void openOrderDialog(order.id));
     actions.append(detail);
-    if (order.shared) {
-      if (order.can_copy) {
-        const copy = el("button", "portal-btn primary small", "复制投放");
-        copy.type = "button";
-        copy.addEventListener("click", () => void copySharedOrder(order));
-        actions.append(copy);
+    const similar = el("button", "portal-btn ghost small", "创建相似");
+    similar.type = "button";
+    similar.addEventListener("click", () => {
+      if (order.shared) {
+        void copySharedOrder(order);
+      } else {
+        void prefillSimilarOrder(order);
       }
+    });
+    actions.append(similar);
+    if (order.shared) {
       if (order.can_remove_share) {
         const remove = el("button", "portal-btn danger small", "移除共享");
         remove.type = "button";
@@ -2476,17 +2583,28 @@
   async function loadTransactions(force = false) {
     if (state.transactionsLoaded && !force) return;
     try {
-      const data = await api("/portal/api/transactions");
+      const data = await api(
+        `/portal/api/transactions?days=${state.transactionsDays}`
+      );
       state.transactionsLoaded = true;
       const list = $("transactions-list");
       list.replaceChildren();
       if (!data.transactions || !data.transactions.length) {
-        list.append(el("p", "portal-empty", "还没有资金变动记录。"));
+        list.append(
+          el(
+            "p",
+            "portal-empty",
+            state.transactionsDays > 0
+              ? "当前时间范围内没有资金变动记录。"
+              : "还没有资金变动记录。"
+          )
+        );
         return;
       }
       for (const tx of data.transactions) {
         list.append(renderTransactionRow(tx));
       }
+      window.requestAnimationFrame(() => setupTxToggles(list));
     } catch (error) {
       toast(error.message, "error");
     }
@@ -2498,8 +2616,12 @@
     const row = el("div", "tx-row");
     const icon = el("span", `tx-icon ${amount >= 0 ? "plus" : "minus"}`, kind.icon);
     const main = el("div", "tx-main");
-    main.append(el("strong", null, tx.description || kind.label));
-    main.append(el("span", null, `${kind.label} · ${fmtTime(tx.created_at)}${tx.order_id ? ` · 订单 #${tx.order_id}` : ""}`));
+    appendTxDescription(
+      main,
+      tx.description || kind.label,
+      `${kind.label} · ${fmtTime(tx.created_at)}${tx.order_id ? ` · 订单 #${tx.order_id}` : ""}`,
+      "tx"
+    );
     const side = el("div", "tx-side");
     side.append(
       el(
@@ -2823,6 +2945,11 @@
         renderOrders();
       });
     }
+    $("transactions-range").addEventListener("change", (event) => {
+      state.transactionsDays = Number(event.currentTarget.value) || 0;
+      state.transactionsLoaded = false;
+      void loadTransactions(true);
+    });
     $("transactions-refresh").addEventListener("click", (event) => {
       const button = event.currentTarget;
       setBusyButton(button, true, "刷新中…");
@@ -2835,7 +2962,10 @@
       if (event.key === "Escape") hideTooltip();
     });
     window.addEventListener("scroll", hideTooltip, { passive: true });
-    window.addEventListener("resize", hideTooltip);
+    window.addEventListener("resize", () => {
+      hideTooltip();
+      window.requestAnimationFrame(() => setupTxToggles(document));
+    });
   }
 
   async function init() {

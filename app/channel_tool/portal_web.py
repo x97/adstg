@@ -516,9 +516,13 @@ def register_portal_routes(app: FastAPI) -> None:
 
     @app.get("/portal/api/transactions")
     async def portal_transactions(
-        request: Request, user: dict[str, Any] = Depends(_logged_in_user)  # noqa: B008
+        request: Request,
+        days: int = Query(30, ge=0, le=3650),
+        user: dict[str, Any] = Depends(_logged_in_user),  # noqa: B008
     ) -> dict[str, Any]:
-        data = await _service(request).list_transactions(int(user["id"]))
+        data = await _service(request).list_transactions(
+            int(user["id"]), days=days
+        )
         return {"ok": True, "data": {"transactions": data}}
 
     @app.get("/portal/api/ai/config")
