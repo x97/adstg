@@ -4498,7 +4498,9 @@ function adsStatusCategory(ad) {
   if (["completed", "deleted", "failed", "revoked"].includes(ad.status)) {
     return "ended";
   }
-  if (ad.status === "active" && !ad.is_paused) return "active";
+  if (ad.status === "active" && !ad.is_paused) {
+    return Number(ad.remaining_budget || 0) <= 0.01 ? "paused" : "active";
+  }
   if (
     ad.status === "active" ||
     ["paused", "on_hold", "stopped"].includes(ad.status)
