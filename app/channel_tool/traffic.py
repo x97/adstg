@@ -100,17 +100,23 @@ class TrafficService:
     async def config(self) -> dict[str, Any]:
         sites = await self._store.list_traffic_sites()
         services = await self._store.list_traffic_services()
-        return {
-            "sites": [
+        balances = await asyncio.gather(
+            *(self.site_balance(row) for row in sites)
+        )
+        site_payloads = []
+        for row, balance in zip(sites, balances, strict=True):
+            site_payloads.append(
                 {
                     "id": row["id"],
                     "name": row["name"],
                     "base_url": row["base_url"],
                     "api_path": row["api_path"],
                     "token_set": bool(row.get("token")),
+                    **balance,
                 }
-                for row in sites
-            ],
+            )
+        return {
+            "sites": site_payloads,
             "services": [
                 {
                     "id": row["id"],
@@ -122,6 +128,58 @@ class TrafficService:
                 }
                 for row in services
             ],
+        }
+
+    async def site_balance(self, site: dict[str, Any]) -> dict[str, Any]:
+        """Read the upstream wallet balance with the SMM ``balance`` action."""
+        base_url = str(site["base_url"]).rstrip("/")
+        api_path = _clean_api_path(str(site.get("api_path") or ""))
+        candidates = [base_url + api_path]
+        if api_path != "/api":
+            candidates.append(base_url + "/api")
+        last_error = ""
+        for url in candidates:
+            try:
+                response = await self._client.post(
+                    url,
+                    data={
+                        "key": str(site.get("token") or ""),
+                        "action": "balance",
+                    },
+                    headers={"Accept": "application/json"},
+                    timeout=12.0,
+                )
+            except httpx.HTTPError as exc:
+                last_error = f"无法连接下单网站：{type(exc).__name__}"
+                continue
+            try:
+                payload = response.json()
+            except ValueError:
+                last_error = f"下单网站返回非 JSON（HTTP {response.status_code}）"
+                continue
+            if response.status_code >= 400:
+                last_error = f"下单网站返回 HTTP {response.status_code}"
+                continue
+            if not isinstance(payload, dict):
+                last_error = "下单网站返回格式不正确"
+                continue
+            error = payload.get("error")
+            if error:
+                last_error = str(error)[:300]
+                continue
+            balance = payload.get("balance")
+            if balance is None:
+                last_error = "下单网站没有返回余额"
+                continue
+            return {
+                "balance": str(balance),
+                "balance_currency": str(payload.get("currency") or ""),
+                "balance_error": None,
+            }
+        return {
+            "balance": None,
+            "balance_currency": "",
+            "balance_error": last_error or "余额查询失败",
         }
 
     async def create_site(

@@ -685,6 +685,7 @@
                 <h2>引流下单</h2>
               </div>
               <div class="row wrap">
+                <span id="traffic-balance" class="traffic-balance" hidden></span>
                 <button type="button" id="traffic-refresh" class="ghost">刷新</button>
               </div>
             </div>
@@ -865,22 +866,25 @@
                     <span id="ads-table-count" class="muted small-text"></span>
                   </div>
                 </div>
+                <div class="ads-tabs ads-status-tabs" role="tablist" aria-label="广告状态筛选">
+                  <button type="button" class="ads-tab active" data-ads-status-filter=""
+                          role="tab" aria-selected="true">全部</button>
+                  <button type="button" class="ads-tab" data-ads-status-filter="active"
+                          role="tab" aria-selected="false">投放中</button>
+                  <button type="button" class="ads-tab" data-ads-status-filter="paused"
+                          role="tab" aria-selected="false">已暂停</button>
+                  <button type="button" class="ads-tab" data-ads-status-filter="review"
+                          role="tab" aria-selected="false">审核中</button>
+                  <button type="button" class="ads-tab" data-ads-status-filter="declined"
+                          role="tab" aria-selected="false">未通过</button>
+                  <button type="button" class="ads-tab" data-ads-status-filter="ended"
+                          role="tab" aria-selected="false">已结束</button>
+                </div>
                 <div class="row between wrap ads-toolbar">
                   <div class="row wrap">
                     <label class="ads-filter">账号
                       <select id="ads-account-filter">
                         <option value="">全部账号</option>
-                      </select>
-                    </label>
-                    <label class="ads-filter">状态
-                      <select id="ads-status-filter">
-                        <option value="">全部状态</option>
-                        <option value="active">投放中</option>
-                        <option value="in_review">审核中</option>
-                        <option value="ready_for_review">待提交审核</option>
-                        <option value="declined">审核未通过</option>
-                        <option value="on_hold">已搁置</option>
-                        <option value="stopped">已停止</option>
                       </select>
                     </label>
                   </div>
@@ -951,39 +955,53 @@
               <button type="button" id="portal-admin-refresh" class="ghost">刷新</button>
             </div>
             <div id="portal-admin-stats" class="metric-grid"></div>
+            <div class="ads-tabs portal-admin-tabs" role="tablist" aria-label="用户管理视图">
+              <button type="button" id="portal-admin-tab-users" class="ads-tab active"
+                      data-portal-admin-tab="users" role="tab" aria-selected="true">用户列表</button>
+              <button type="button" id="portal-admin-tab-links" class="ads-tab"
+                      data-portal-admin-tab="links" role="tab" aria-selected="false">投流链接库</button>
+            </div>
           </div>
 
-          <div class="card">
-            <div class="row between wrap">
-              <div>
-                <h3>投流链接库</h3>
-                <p class="muted small-text">链接以 Telegram 频道/机器人/用户 ID 唯一标识，用户名变化不会影响已分配的链接。请在用户列表中点击“分配链接”，输入链接 → 解析 → 确认添加。</p>
+          <div id="portal-admin-panel-users">
+            <div class="card">
+              <div class="row between wrap">
+                <div>
+                  <h3>用户列表</h3>
+                  <p class="muted small-text">用户通过 Telegram 授权登录后自动出现在这里。可按 username 或姓名搜索。</p>
+                </div>
+                <label class="portal-user-search">
+                  <input id="portal-user-search" type="search" maxlength="80"
+                         placeholder="搜索 username / 姓名">
+                </label>
               </div>
+              <div id="portal-user-list" class="stack"></div>
             </div>
-            <div id="portal-link-list" class="stack"></div>
+
+            <div class="card">
+              <div class="row between wrap">
+                <div>
+                  <h3>最近用户投流</h3>
+                  <p class="muted small-text">所有用户订单及共享投流，可用于核对投放账号与状态。</p>
+                </div>
+                <div class="row end">
+                  <button type="button" id="portal-orders-sync" class="ghost">同步全部状态</button>
+                </div>
+              </div>
+              <div id="portal-admin-orders" class="table-wrap responsive-table"></div>
+            </div>
           </div>
 
-          <div class="card">
-            <div class="row between wrap">
-              <div>
-                <h3>用户列表</h3>
-                <p class="muted small-text">用户通过 Telegram 授权登录后自动出现在这里。</p>
+          <div id="portal-admin-panel-links" hidden>
+            <div class="card">
+              <div class="row between wrap">
+                <div>
+                  <h3>投流链接库</h3>
+                  <p class="muted small-text">链接以 Telegram 频道/机器人/用户 ID 唯一标识，用户名变化不会影响已分配的链接。请在用户列表中点击“分配链接”，输入链接 → 解析 → 确认添加。</p>
+                </div>
               </div>
+              <div id="portal-link-list" class="stack"></div>
             </div>
-            <div id="portal-user-list" class="stack"></div>
-          </div>
-
-          <div class="card">
-            <div class="row between wrap">
-              <div>
-                <h3>最近用户投流</h3>
-                <p class="muted small-text">所有用户订单及共享投流，可用于核对投放账号与状态。</p>
-              </div>
-              <div class="row end">
-                <button type="button" id="portal-orders-sync" class="ghost">同步全部状态</button>
-              </div>
-            </div>
-            <div id="portal-admin-orders" class="table-wrap responsive-table"></div>
           </div>
         </section>
 
@@ -1361,7 +1379,7 @@
               </label>
             </div>
 
-            <p class="muted small-text">
+            <p id="ads-ad-edit-note" class="muted small-text">
               图片、目标频道等参数创建后不能修改；保存修改后再提交审核。
             </p>
             <div class="row end wrap">
@@ -1373,6 +1391,29 @@
           <div id="ads-ad-actions" class="row wrap"></div>
           <div id="ads-ad-result" class="result" hidden></div>
         </section>
+
+        <dialog id="ads-budget-dialog" class="tg-dialog">
+          <div class="tg-dialog-head">
+            <h3>追加广告预算</h3>
+            <button type="button" id="ads-budget-close" class="ghost">关闭</button>
+          </div>
+          <form id="ads-budget-form" class="stack">
+            <p id="ads-budget-ad" class="muted"></p>
+            <div id="ads-budget-metrics" class="metric-grid"></div>
+            <label>追加金额
+              <input id="ads-budget-amount" type="number" min="0.01" step="any"
+                     inputmode="decimal" required>
+            </label>
+            <p class="muted small-text">
+              追加预算会增加当前广告的剩余预算，不会改变 CPM，也不会重新提交审核。
+            </p>
+            <div class="row end">
+              <button type="button" id="ads-budget-cancel" class="ghost">取消</button>
+              <button type="submit" class="primary">确认追加</button>
+            </div>
+          </form>
+          <div id="ads-budget-result" class="result" hidden></div>
+        </dialog>
 
         <div id="ads-create-panel" class="ads-create-panel" hidden>
           <div class="row between wrap">

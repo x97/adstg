@@ -978,6 +978,19 @@ class FakeAdsService:
     async def delete_token(self, token_id: int) -> None:
         self.calls.append(("delete_token", token_id))
 
+    async def increase_ad_budget(
+        self,
+        account_id: str,
+        ad_id: int,
+        amount: float,
+        *,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        self.calls.append(
+            ("increase_ad_budget", account_id, ad_id, amount, idempotency_key)
+        )
+        return {"ad_id": ad_id, "remaining_budget": amount}
+
     async def overview(
         self, *, force: bool = False, account_ids: set[str] | None = None
     ) -> dict[str, Any]:
@@ -1192,6 +1205,19 @@ def test_web_ads_routes(tmp_path: Any) -> None:
         assert response.status_code == 200
         assert response.json()["data"]["title"] == "新标题"
         assert ("edit_ad_title", "acc", 1, "新标题") in service.calls
+
+        response = client.post(
+            "/api/ads/accounts/acc/ads/1/budget",
+            json={"amount": 12.5},
+        )
+        assert response.status_code == 200
+        budget_call = next(
+            call
+            for call in service.calls
+            if call[0] == "increase_ad_budget"
+        )
+        assert budget_call[1:4] == ("acc", 1, 12.5)
+        assert budget_call[4]
 
         response = client.post(
             "/api/ads/accounts/acc/ads/1/edit",

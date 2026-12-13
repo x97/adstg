@@ -16,6 +16,10 @@ async def test_traffic_one_time_order_and_config_mask(tmp_path: Any) -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
+        if b"action=balance" in request.content:
+            return httpx.Response(
+                200, json={"balance": "12.34", "currency": "USD"}
+            )
         return httpx.Response(200, json={"order": 12345})
 
     service = TrafficService(
@@ -31,6 +35,9 @@ async def test_traffic_one_time_order_and_config_mask(tmp_path: Any) -> None:
         assert "token" not in site
         config = await service.config()
         assert config["sites"][0]["token_set"] is True
+        assert config["sites"][0]["balance"] == "12.34"
+        assert config["sites"][0]["balance_currency"] == "USD"
+        assert config["sites"][0]["balance_error"] is None
         assert "secret-token" not in str(config)
 
         offering = await service.create_service(
@@ -49,10 +56,13 @@ async def test_traffic_one_time_order_and_config_mask(tmp_path: Any) -> None:
         )
         assert order["status"] == "submitted"
         assert order["external_order_id"] == "12345"
-        assert requests and str(requests[0].url) == (
-            "https://smm.example/api/v2"
+        order_request = next(
+            request
+            for request in requests
+            if b"action=add" in request.content
         )
-        body = requests[0].content.decode()
+        assert str(order_request.url) == "https://smm.example/api/v2"
+        body = order_request.content.decode()
         assert "key=secret-token" in body
         assert "service=svc-1" in body
         assert "quantity=10" in body

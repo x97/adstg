@@ -257,6 +257,10 @@ class AdsAdEditBody(BaseModel):
     pricing_scale: str = Field(default="upstream", max_length=16)
 
 
+class AdsBudgetBody(BaseModel):
+    amount: float = Field(gt=0)
+
+
 class AIConfigBody(BaseModel):
     provider: str = Field(default="zhipu", max_length=32)
     token: str = Field(min_length=1, max_length=4096)
@@ -1838,6 +1842,24 @@ def create_app(
                 promote_url=body.promote_url,
                 cpm=cpm,
                 impression_frequency=body.impression_frequency,
+            )
+        )
+        return {"ok": True, "data": data}
+
+    @app.post("/api/ads/accounts/{account_id}/ads/{ad_id}/budget")
+    async def ads_add_budget(
+        request: Request,
+        account_id: str,
+        ad_id: int,
+        body: AdsBudgetBody,
+    ) -> dict[str, Any]:
+        await _ensure_ad_not_transferred(request, account_id, ad_id)
+        data = await _call(
+            _ads_service(request).increase_ad_budget(
+                account_id,
+                ad_id,
+                body.amount,
+                idempotency_key=secrets.token_hex(16),
             )
         )
         return {"ok": True, "data": data}

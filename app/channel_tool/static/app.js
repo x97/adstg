@@ -64,6 +64,8 @@ const state = {
   portalAdmin: null,
   portalAdminLoaded: false,
   portalAdminUsers: [],
+  portalAdminTab: "users",
+  portalUserSearch: "",
   portalAdminLinks: [],
   portalAdminOrders: [],
   portalShareAd: null,
@@ -87,6 +89,8 @@ const state = {
   viewLoading: {},
   adsAccountFilter: "",
   adsStatusFilter: "",
+  adsBudgetAd: null,
+  adsEditContentLocked: false,
   currentAd: null,
   adsAdPreviewSeq: 0,
   adsCreatePhotoFile: null,
@@ -4486,11 +4490,44 @@ function adsStatusClass(status) {
   return "muted";
 }
 
+function adsStatusCategory(ad) {
+  if (ad.status === "declined") return "declined";
+  if (["in_review", "ready_for_review", "creating"].includes(ad.status)) {
+    return "review";
+  }
+  if (["completed", "deleted", "failed", "revoked"].includes(ad.status)) {
+    return "ended";
+  }
+  if (ad.status === "active" && !ad.is_paused) return "active";
+  if (
+    ad.status === "active" ||
+    ["paused", "on_hold", "stopped"].includes(ad.status)
+  ) {
+    return "paused";
+  }
+  return ad.status || "";
+}
+
+function adsDisplayStatus(ad) {
+  if (ad.status === "active" && ad.is_paused) {
+    return { label: "已暂停", className: "muted" };
+  }
+  return {
+    label: ad.status_label || ad.status || "未知",
+    className: adsStatusClass(ad.status),
+  };
+}
+
+function adsContentLocked(ad) {
+  return ["active", "paused", "on_hold", "stopped"].includes(ad.status);
+}
+
 function adsStatusBadge(ad) {
+  const status = adsDisplayStatus(ad);
   return makeEl(
     "span",
-    `status-badge ${adsStatusClass(ad.status)}`,
-    ad.status_label || ad.status || "未知"
+    `status-badge ${status.className}`,
+    status.label
   );
 }
 
@@ -4536,7 +4573,9 @@ function renderAdsEmpty(message) {
 
 function applyAdsTab() {
   const tab = state.adsTab || "list";
-  for (const button of document.querySelectorAll(".ads-tab")) {
+  for (const button of document.querySelectorAll(
+    ".ads-tab[data-ads-tab]"
+  )) {
     const active = button.dataset.adsTab === tab;
     button.classList.toggle("active", active);
     button.setAttribute("aria-selected", active ? "true" : "false");
@@ -4893,13 +4932,28 @@ function renderAdsErrors(errors) {
   }
 }
 
+function adsNeedsBudget(ad) {
+  if (ad.transferred_order_id) return false;
+  return (
+    ["active", "paused"].includes(adsStatusCategory(ad)) &&
+    Number(ad.remaining_budget || 0) <= 0.01
+  );
+}
+
 function renderAdsTable() {
   const body = $("ads-table-body");
   body.replaceChildren();
   const allAds = (state.adsOverview && state.adsOverview.ads) || [];
   const ads = state.adsStatusFilter
-    ? allAds.filter((ad) => ad.status === state.adsStatusFilter)
+    ? allAds.filter(
+        (ad) => adsStatusCategory(ad) === state.adsStatusFilter
+      )
     : allAds;
+  for (const button of document.querySelectorAll("[data-ads-status-filter]")) {
+    const active = button.dataset.adsStatusFilter === state.adsStatusFilter;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", active ? "true" : "false");
+  }
   $("ads-table-count").textContent = `显示 ${ads.length} / ${allAds.length} 条`;
   if (!ads.length) {
     const row = document.createElement("tr");
@@ -4913,6 +4967,8 @@ function renderAdsTable() {
   }
   for (const ad of ads) {
     const row = document.createElement("tr");
+    const needsBudget = adsNeedsBudget(ad);
+    if (needsBudget) row.classList.add("ads-needs-budget");
 
     const accountCell = document.createElement("td");
     accountCell.dataset.label = "账号";
@@ -4933,6 +4989,11 @@ function renderAdsTable() {
           "cell-sub",
           `已转让给 ${transferredUserLabel(ad.transferred_user)}`
         )
+      );
+    }
+    if (needsBudget) {
+      adCell.append(
+        makeEl("div", "cell-sub ads-budget-flag", "预算已用完，请追加预算")
       );
     }
     row.append(adCell);
@@ -4988,10 +5049,39 @@ function renderAdsTable() {
 
     const actionCell = document.createElement("td");
     actionCell.dataset.label = "操作";
+    const actionRow = makeEl("div", "ads-row-actions");
     const detail = makeEl("button", "tg-edit-btn", "详情");
     detail.type = "button";
     detail.addEventListener("click", () => openAdDetail(ad));
-    actionCell.append(detail);
+    actionRow.append(detail);
+    const similar = makeEl("button", "tg-edit-btn", "创建相似");
+    similar.type = "button";
+    similar.addEventListener("click", () => void openAdsCreateFromAd(ad));
+    actionRow.append(similar);
+    if (needsBudget) {
+      const budget = makeEl("button", "tg-edit-btn", "增加预算");
+      budget.type = "button";
+      budget.addEventListener("click", () => openAdsBudgetDialog(ad));
+      actionRow.append(budget);
+    }
+    if (!ad.transferred_order_id) {
+      if (ad.status === "active" && !ad.is_paused) {
+        const pause = makeEl("button", "tg-edit-btn danger-text", "暂停");
+        pause.type = "button";
+        pause.addEventListener("click", () =>
+          void runAdAction(ad, "pause", pause)
+        );
+        actionRow.append(pause);
+      } else if (ad.status === "active" && ad.is_paused) {
+        const resume = makeEl("button", "tg-edit-btn", "恢复");
+        resume.type = "button";
+        resume.addEventListener("click", () =>
+          void runAdAction(ad, "resume", resume)
+        );
+        actionRow.append(resume);
+      }
+    }
+    actionCell.append(actionRow);
     row.append(actionCell);
     body.append(row);
   }
@@ -5209,6 +5299,59 @@ async function hydrateAdPreview(ad, seq) {
   }
 }
 
+function openAdsBudgetDialog(ad) {
+  state.adsBudgetAd = ad;
+  $("ads-budget-form").reset();
+  $("ads-budget-result").hidden = true;
+  $("ads-budget-ad").textContent =
+    `${ad.title || `广告 #${ad.ad_id}`} · #${ad.ad_id} · ${
+      ad.account_title || ad.account_id
+    }`;
+  const metrics = $("ads-budget-metrics");
+  metrics.replaceChildren();
+  addMetric(metrics, "当前剩余", fmtMoney(ad.remaining_budget, ad.currency));
+  addMetric(metrics, "已花费", fmtMoney(ad.spent_budget, ad.currency));
+  addMetric(metrics, "CPM", fmtMoney(ad.cpm, ad.currency));
+  $("ads-budget-dialog").showModal();
+  window.setTimeout(() => $("ads-budget-amount").focus(), 50);
+}
+
+function closeAdsBudgetDialog() {
+  state.adsBudgetAd = null;
+  $("ads-budget-dialog").close();
+}
+
+async function submitAdsBudget(event) {
+  event.preventDefault();
+  const ad = state.adsBudgetAd;
+  if (!ad) return;
+  const amount = Number($("ads-budget-amount").value);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    showResult($("ads-budget-result"), "追加金额必须大于 0", true);
+    return;
+  }
+  const form = $("ads-budget-form");
+  const button = form.querySelector('button[type="submit"]');
+  setBusyButton(button, true, "追加中…");
+  try {
+    await api(
+      `/api/ads/accounts/${encodeURIComponent(ad.account_id)}/ads/${ad.ad_id}/budget`,
+      {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ amount }),
+      }
+    );
+    closeAdsBudgetDialog();
+    toast(`已追加 ${fmtMoney(amount, ad.currency)} 预算`);
+    await loadAds(true);
+  } catch (error) {
+    showResult($("ads-budget-result"), error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
+}
+
 function openAdDetail(ad) {
   state.currentAd = ad;
   state.adsDetailOpen = true;
@@ -5332,6 +5475,12 @@ function openAdDetail(ad) {
     );
     actions.append(submit);
   }
+  if (["active", "paused"].includes(adsStatusCategory(ad))) {
+    const budget = makeEl("button", "ghost", "增加预算");
+    budget.type = "button";
+    budget.addEventListener("click", () => openAdsBudgetDialog(ad));
+    actions.append(budget);
+  }
   const share = makeEl("button", "ghost", "共享（只读）");
   share.type = "button";
   share.addEventListener("click", () => void openPortalShareDialog(ad));
@@ -5351,7 +5500,7 @@ function openAdDetail(ad) {
   );
   actions.append(similar);
   const canEdit = [
-    "in_review",
+    "active",
     "ready_for_review",
     "on_hold",
     "declined",
@@ -5382,6 +5531,15 @@ async function openAdEditForm(ad) {
   $("ads-ad-edit-title").value = ad.title || "";
   $("ads-ad-edit-text").value = ad.text || "";
   $("ads-ad-edit-url").value = ad.promote_url || "";
+  const contentLocked = adsContentLocked(ad);
+  state.adsEditContentLocked = contentLocked;
+  for (const field of ["ads-ad-edit-text", "ads-ad-edit-url"]) {
+    $(field).disabled = contentLocked;
+    $(field).required = !contentLocked;
+  }
+  $("ads-ad-edit-note").textContent = contentLocked
+    ? "审核通过后仅支持修改标题、CPM 和每日展示次数；文案、推广链接、图片和目标频道已锁定。"
+    : "图片、目标频道等参数创建后不能修改；保存修改后再提交审核。";
   $("ads-ad-edit-cpm").value = ad.cpm ? String(ad.cpm / factor) : "";
   $("ads-ad-edit-frequency").value =
     ad.impression_frequency ? String(ad.impression_frequency) : "";
@@ -5426,19 +5584,25 @@ async function submitAdEdit(event) {
   const promoteUrl = $("ads-ad-edit-url").value.trim();
   const cpm = Number($("ads-ad-edit-cpm").value);
   const frequency = $("ads-ad-edit-frequency").value;
-  if (!title || !text || !promoteUrl) {
-    toast("请填写标题、文案和推广链接", "error");
+  const contentLocked = state.adsEditContentLocked;
+  if (!title || (!contentLocked && (!text || !promoteUrl))) {
+    toast(
+      contentLocked
+        ? "请填写广告标题"
+        : "请填写标题、文案和推广链接",
+      "error"
+    );
     return;
   }
   if (/[\r\n]/.test(title)) {
     toast("广告标题不能包含换行", "error");
     return;
   }
-  if (/[\r\n]/.test(text)) {
+  if (!contentLocked && /[\r\n]/.test(text)) {
     toast("广告文案不能包含换行，请使用空格代替", "error");
     return;
   }
-  if (!/^(https?:\/\/|tg:\/\/)/i.test(promoteUrl)) {
+  if (!contentLocked && !/^(https?:\/\/|tg:\/\/)/i.test(promoteUrl)) {
     toast("推广链接必须以 https://、http:// 或 tg:// 开头", "error");
     return;
   }
@@ -5450,22 +5614,29 @@ async function submitAdEdit(event) {
   const button = form.querySelector('button[type="submit"]');
   setBusyButton(button, true, "保存中…");
   try {
+    const payload = {
+      title,
+      cpm,
+      pricing_scale: "user",
+      impression_frequency: frequency ? Number(frequency) : null,
+    };
+    if (!contentLocked) {
+      payload.text = text;
+      payload.promote_url = promoteUrl;
+    }
     const updated = await api(
       `/api/ads/accounts/${encodeURIComponent(ad.account_id)}/ads/${ad.ad_id}/edit`,
       {
         method: "POST",
         headers: JSON_HEADERS,
-        body: JSON.stringify({
-          title,
-          text,
-          promote_url: promoteUrl,
-          cpm,
-          pricing_scale: "user",
-          impression_frequency: frequency ? Number(frequency) : null,
-        }),
+        body: JSON.stringify(payload),
       }
     );
-    toast("广告已更新，可重新提交审核");
+    toast(
+      contentLocked
+        ? "广告已更新"
+        : "广告已更新，可重新提交审核"
+    );
     $("ads-ad-edit-form").hidden = true;
     await loadAds(true);
     openAdDetail(updated);
@@ -6138,6 +6309,19 @@ function renderTrafficConfig() {
         `${site.base_url}${site.api_path} · Token ${site.token_set ? "已配置" : "未配置"}`
       )
     );
+    if (site.balance_error) {
+      info.append(
+        makeEl("span", "muted small-text danger-text", `余额：${site.balance_error}`)
+      );
+    } else if (site.balance !== null && site.balance !== undefined) {
+      info.append(
+        makeEl(
+          "span",
+          "muted small-text",
+          `余额：${site.balance}${site.balance_currency ? ` ${site.balance_currency}` : ""}`
+        )
+      );
+    }
     const remove = makeEl("button", "ghost danger-text small", "删除");
     remove.type = "button";
     remove.addEventListener("click", () =>
@@ -6192,7 +6376,39 @@ function renderTrafficConfig() {
   }
 }
 
+function renderTrafficBalance() {
+  const box = $("traffic-balance");
+  if (!state.trafficSites.length) {
+    box.hidden = true;
+    box.textContent = "";
+    return;
+  }
+  const parts = [];
+  const errors = [];
+  for (const site of state.trafficSites) {
+    if (site.balance_error || site.balance === null || site.balance === undefined) {
+      parts.push(`${site.name} 余额查询失败`);
+      if (site.balance_error) errors.push(`${site.name}：${site.balance_error}`);
+      continue;
+    }
+    const balance = Number(site.balance);
+    const value = Number.isFinite(balance)
+      ? balance.toLocaleString("zh-CN", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })
+      : String(site.balance);
+    parts.push(
+      `${site.name} 余额 ${value}${site.balance_currency ? ` ${site.balance_currency}` : ""}`
+    );
+  }
+  box.hidden = false;
+  box.textContent = parts.join(" · ");
+  box.title = errors.join("\n");
+}
+
 function renderTraffic() {
+  renderTrafficBalance();
   renderTrafficServiceOptions();
   renderTrafficOrders();
   renderTrafficConfig();
@@ -8015,14 +8231,25 @@ if (adsAdPanel && $("view-ads")) {
   $("view-ads").append(adsAdPanel);
 }
 
-for (const button of document.querySelectorAll(".ads-tab")) {
+for (const button of document.querySelectorAll(
+  ".ads-tab[data-ads-tab]"
+)) {
   button.addEventListener("click", () => {
     showAdsTab(button.dataset.adsTab);
     if (!state.adsOverview) void loadAds();
   });
 }
+for (const button of document.querySelectorAll("[data-ads-status-filter]")) {
+  button.addEventListener("click", () => {
+    state.adsStatusFilter = button.dataset.adsStatusFilter || "";
+    renderAdsTable();
+  });
+}
 $("ads-ad-edit-form").addEventListener("submit", submitAdEdit);
 $("ads-ad-edit-cancel").addEventListener("click", closeAdEditForm);
+$("ads-budget-form").addEventListener("submit", submitAdsBudget);
+$("ads-budget-close").addEventListener("click", closeAdsBudgetDialog);
+$("ads-budget-cancel").addEventListener("click", closeAdsBudgetDialog);
 
 $("ads-refresh").addEventListener("click", () => void loadAds(true));
 $("ads-add-token-open").addEventListener("click", () => openAdsTokenDialog());
@@ -8032,10 +8259,6 @@ $("ads-token-form").addEventListener("submit", submitAdsToken);
 $("ads-account-filter").addEventListener("change", (event) => {
   state.adsAccountFilter = event.currentTarget.value;
   void loadAds();
-});
-$("ads-status-filter").addEventListener("change", (event) => {
-  state.adsStatusFilter = event.currentTarget.value;
-  renderAdsTable();
 });
 $("ads-account-tab-filter").addEventListener("change", (event) => {
   state.adsAccountTabFilter = event.currentTarget.value;
@@ -8298,6 +8521,17 @@ function transferredUserLabel(value) {
   return /^\d+$/.test(text) ? `ID ${text}` : `@${text}`;
 }
 
+function showPortalAdminTab(tab) {
+  state.portalAdminTab = tab === "links" ? "links" : "users";
+  for (const button of document.querySelectorAll("[data-portal-admin-tab]")) {
+    const active = button.dataset.portalAdminTab === state.portalAdminTab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", active ? "true" : "false");
+  }
+  $("portal-admin-panel-users").hidden = state.portalAdminTab !== "users";
+  $("portal-admin-panel-links").hidden = state.portalAdminTab !== "links";
+}
+
 function renderPortalAdmin() {
   const data = state.portalAdmin;
   if (!data) return;
@@ -8329,6 +8563,7 @@ function renderPortalAdmin() {
   renderPortalAdminLinks();
   renderPortalAdminUsers();
   renderPortalAdminOrders();
+  showPortalAdminTab(state.portalAdminTab);
 }
 
 function renderPortalAdminLinks() {
@@ -8397,9 +8632,32 @@ function renderPortalAdminLinks() {
 function renderPortalAdminUsers() {
   const container = $("portal-user-list");
   container.replaceChildren();
-  if (!state.portalAdminUsers.length) {
+  const query = state.portalUserSearch
+    .trim()
+    .replace(/^@/, "")
+    .toLowerCase();
+  const users = query
+    ? state.portalAdminUsers.filter((user) => {
+        const haystack = [
+          user.username,
+          user.display_name,
+          user.first_name,
+          user.last_name,
+        ]
+          .map((value) => String(value || "").toLowerCase())
+          .join(" ");
+        return haystack.includes(query);
+      })
+    : state.portalAdminUsers;
+  if (!users.length) {
     container.append(
-      makeEl("p", "muted", "还没有用户通过 Telegram 登录。把用户中心地址发给客户即可。")
+      makeEl(
+        "p",
+        "muted",
+        query
+          ? "没有匹配的用户。"
+          : "还没有用户通过 Telegram 登录。把用户中心地址发给客户即可。"
+      )
     );
     return;
   }
@@ -8412,7 +8670,7 @@ function renderPortalAdminUsers() {
   }
   thead.append(headRow);
   const tbody = document.createElement("tbody");
-  for (const user of state.portalAdminUsers) {
+  for (const user of users) {
     const row = document.createElement("tr");
     const userCell = document.createElement("td");
     userCell.dataset.label = "用户";
@@ -9131,6 +9389,15 @@ async function submitPortalTransfer(event) {
   }
 }
 
+for (const button of document.querySelectorAll("[data-portal-admin-tab]")) {
+  button.addEventListener("click", () =>
+    showPortalAdminTab(button.dataset.portalAdminTab)
+  );
+}
+$("portal-user-search").addEventListener("input", (event) => {
+  state.portalUserSearch = event.currentTarget.value;
+  renderPortalAdminUsers();
+});
 $("portal-admin-refresh").addEventListener("click", () => {
   state.portalAdminLoaded = false;
   void loadPortalAdmin(true);
