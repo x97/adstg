@@ -459,13 +459,18 @@
 
             <div id="order-page-status-actions" class="order-page-actions">
               <button type="button" id="order-page-pause" class="portal-btn ghost" hidden>暂停投放</button>
-              <button type="button" id="order-page-resume" class="portal-btn primary" hidden>恢复投放</button>
               <button type="button" id="order-page-submit" class="portal-btn primary" hidden>提交审核</button>
               <button type="button" id="order-page-copy" class="portal-btn ghost" hidden>复制投放</button>
             </div>
 
-            <button type="submit" id="order-page-save" class="portal-btn primary block">保存修改</button>
-            <button type="button" id="order-page-delete" class="portal-btn danger block">删除投流</button>
+            <div id="order-page-resume-row" class="order-page-resume-row" hidden>
+              <button type="button" id="order-page-resume" class="portal-btn soft block">恢复投放</button>
+            </div>
+
+            <div id="order-page-save-row" class="order-page-save-row">
+              <button type="button" id="order-page-delete" class="portal-btn danger">删除投流</button>
+              <button type="submit" id="order-page-save" class="portal-btn primary">保存修改</button>
+            </div>
             <p id="order-page-lock-note" class="submit-note" hidden></p>
             <div id="order-page-result" class="portal-result" hidden></div>
           </section>

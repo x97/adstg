@@ -518,6 +518,15 @@ button { cursor: pointer; }
 .order-budget-button:disabled { cursor: not-allowed; opacity: 0.58; }
 .order-page-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; }
 .order-page-actions:empty { display: none; }
+.order-page-resume-row { margin-top: 16px; }
+.order-page-resume-row .portal-btn { min-height: 48px; }
+.order-page-save-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 16px;
+}
+.order-page-save-row .portal-btn { min-height: 48px; }
 .budget-calc { display: flex; flex-direction: column; gap: 12px; }
 .budget-calc-row {
   display: flex;

@@ -1909,14 +1909,20 @@
     $("order-page-pause").hidden = !(
       permissions.status && order.status === "active"
     );
-    $("order-page-resume").hidden = !(
+    $("order-page-resume-row").hidden = !(
       permissions.status &&
       ["paused", "on_hold", "stopped"].includes(order.status)
     );
     $("order-page-submit").hidden = !permissions.submit;
     $("order-page-copy").hidden = !permissions.copy;
+    $("order-page-status-actions").hidden =
+      $("order-page-pause").hidden &&
+      $("order-page-submit").hidden &&
+      $("order-page-copy").hidden;
     $("order-page-save").hidden = !permissions.basics;
     $("order-page-delete").hidden = !permissions.delete;
+    $("order-page-save-row").hidden =
+      !permissions.basics && !permissions.delete;
     $("order-page-budget").disabled = !permissions.budget;
     $("order-page-budget").title = permissions.budget
       ? "点击追加预算"
