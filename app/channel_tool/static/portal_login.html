@@ -31,7 +31,12 @@
     <h1>登录用户中心</h1>
     <p class="portal-muted">使用 Telegram 授权登录，自动创建账户，查看余额、创建投流并管理订单。</p>
 
-    <a class="portal-tg-btn" href="/portal/api/auth/telegram/start">
+    <div id="portal-webapp-login" class="portal-webapp-login" hidden>
+      <span class="portal-webapp-spinner" aria-hidden="true"></span>
+      正在通过 Telegram 自动登录…
+    </div>
+
+    <a id="portal-tg-login" class="portal-tg-btn" href="/portal/api/auth/telegram/start">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M21.94 3.2 2.6 10.66c-1.05.4-1.02 1.87.04 2.23l4.85 1.64 1.87 5.82c.28.87 1.4 1.08 1.97.37l2.67-3.34 4.78 3.5c.75.55 1.82.14 2-.77l3.1-15.4c.18-.9-.7-1.67-1.94-1.5Zm-4.2 4.02-7.36 7.02-.3 3.1-1.37-4.27 9.03-5.85Z"/>
       </svg>
@@ -50,6 +55,7 @@
     <a class="portal-back-home" href="/">← 返回官网首页</a>
   </main>
 
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="/portal-login.js"></script>
 </body>
 </html>

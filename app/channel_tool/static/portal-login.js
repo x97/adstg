@@ -20,6 +20,61 @@
   }
 
   const configBox = document.getElementById("portal-auth-config");
+  const webappBox = document.getElementById("portal-webapp-login");
+  const loginButton = document.getElementById("portal-tg-login");
+
+  const showAuthError = (message) => {
+    if (!errorBox) return;
+    errorBox.textContent = message;
+    errorBox.hidden = false;
+  };
+
+  const telegram = window.Telegram && window.Telegram.WebApp;
+  const initData =
+    telegram && typeof telegram.initData === "string"
+      ? telegram.initData.trim()
+      : "";
+  if (telegram) {
+    try {
+      telegram.ready();
+      telegram.expand();
+    } catch (error) {
+      /* Older Telegram clients may not expose these helpers. */
+    }
+  }
+
+  const loginWithWebApp = async () => {
+    if (!webappBox || !loginButton) return;
+    webappBox.hidden = false;
+    loginButton.hidden = true;
+    try {
+      const response = await fetch("/portal/api/auth/telegram/webapp", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ init_data: initData }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (response.ok && payload?.ok === true) {
+        window.location.replace("/portal");
+        return;
+      }
+      const code = payload?.error?.code || "";
+      showAuthError(
+        MESSAGES[code] ||
+          payload?.error?.message ||
+          "Telegram 自动登录失败，请点击下方按钮重试。"
+      );
+    } catch (error) {
+      showAuthError("网络异常，Telegram 自动登录失败，请点击下方按钮重试。");
+    }
+    webappBox.hidden = true;
+    loginButton.hidden = false;
+  };
+
   const checkStatus = async () => {
     try {
       const response = await fetch("/portal/api/auth/status", {
@@ -42,5 +97,9 @@
       /* The login page still works if the status probe fails. */
     }
   };
-  void checkStatus();
+  if (initData) {
+    void loginWithWebApp();
+  } else {
+    void checkStatus();
+  }
 })();

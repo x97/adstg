@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import time
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 
@@ -62,6 +64,37 @@ def _signed_query(
         secret, check_string.encode("utf-8"), hashlib.sha256
     ).hexdigest()
     return data
+
+
+def _signed_init_data(
+    *,
+    token: str = BOT_TOKEN,
+    auth_date: int | None = None,
+    user_id: int = 42,
+) -> str:
+    data = {
+        "query_id": "AAH-test-query",
+        "user": json.dumps(
+            {
+                "id": user_id,
+                "first_name": "Ada",
+                "last_name": "Lovelace",
+                "username": "ada",
+            },
+            separators=(",", ":"),
+        ),
+        "auth_date": str(
+            auth_date if auth_date is not None else int(time.time())
+        ),
+    }
+    check_string = "\n".join(f"{key}={data[key]}" for key in sorted(data))
+    secret = hmac.new(
+        b"WebAppData", token.encode("utf-8"), hashlib.sha256
+    ).digest()
+    data["hash"] = hmac.new(
+        secret, check_string.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    return urlencode(data)
 
 
 class _FakeBotApi:
@@ -174,6 +207,48 @@ async def test_telegram_login_verifies_hash_and_rejects_bad_input(
         with pytest.raises(ToolError) as exc_info:
             await service.verify(_signed_query(id="43"))
         assert exc_info.value.code == "TELEGRAM_LOGIN_FORBIDDEN"
+    finally:
+        await store.close()
+
+
+async def test_telegram_webapp_verifies_init_data(tmp_path: Any) -> None:
+    settings = _settings(tmp_path)
+    store = ChannelStore(settings.channel_tool_db_path)
+    await store.init()
+    try:
+        service = _service(store, settings)
+        await service.set_config(bot_token=BOT_TOKEN, allowed_ids="42")
+
+        user = await service.verify_webapp(_signed_init_data())
+        assert user["id"] == 42
+        assert user["username"] == "ada"
+        assert user["first_name"] == "Ada"
+        assert user["last_name"] == "Lovelace"
+
+        with pytest.raises(ToolError) as exc_info:
+            await service.verify_webapp(
+                _signed_init_data(token="999999:other-token")
+            )
+        assert exc_info.value.code == "TELEGRAM_LOGIN_INVALID"
+
+        with pytest.raises(ToolError) as exc_info:
+            await service.verify_webapp(
+                _signed_init_data(auth_date=int(time.time()) - 86400 - 60)
+            )
+        assert exc_info.value.code == "TELEGRAM_LOGIN_EXPIRED"
+
+        with pytest.raises(ToolError) as exc_info:
+            await service.verify_webapp(_signed_init_data(user_id=43))
+        assert exc_info.value.code == "TELEGRAM_LOGIN_FORBIDDEN"
+
+        with pytest.raises(ToolError) as exc_info:
+            await service.verify_webapp("")
+        assert exc_info.value.code == "TELEGRAM_LOGIN_INVALID"
+
+        open_user = await service.verify_webapp(
+            _signed_init_data(user_id=99), require_allowed=False
+        )
+        assert open_user["id"] == 99
     finally:
         await store.close()
 

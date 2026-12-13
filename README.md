@@ -90,6 +90,11 @@ SUPPORT_USERNAME=adstgkf   # 充值客服，不带 @
 预扣 TON 余额。删除订单后，上游未消耗预算会按比例退回用户余额。在线充值暂未开放，
 点击「充值」会引导用户到 `https://t.me/<SUPPORT_USERNAME>` 联系客服手动充值。
 
+在 Telegram 内以 Mini App（小程序）方式打开用户中心时，页面会用
+Telegram WebApp 的 `initData` 自动验证并直接登录，无需再次点击授权；普通浏览器
+仍使用 Telegram 授权登录。Mini App 入口需通过登录机器人的菜单按钮或 `web_app`
+按钮指向 `/portal`。
+
 管理员在「用户管理」中分配投流链接：输入频道/机器人链接 → 解析 → 确认添加。
 链接以 Telegram 实体 ID 唯一标识，优先复用本地频道库和机器人库，本地不存在时再调用
 Ads API 或已连接的 Telegram 账号解析并保存。用户可以同时拥有多个投流链接；管理员也可以

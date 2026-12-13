@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import time
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from fastapi import Request
 
@@ -307,5 +308,120 @@ class TelegramLoginService:
             "last_name": str(data.get("last_name") or ""),
             "username": str(data.get("username") or ""),
             "photo_url": str(data.get("photo_url") or ""),
+            "auth_date": auth_date,
+        }
+
+    async def verify_webapp(
+        self, init_data: str, *, require_allowed: bool = True
+    ) -> dict[str, Any]:
+        """Validate Telegram Mini App ``initData`` and return its user.
+
+        Telegram signs WebApp initData with a secret key derived from the bot
+        token: ``HMAC_SHA256(bot_token, key="WebAppData")``.  The check string
+        is the sorted ``key=value`` list excluding ``hash``.
+        """
+        bot = await self._bot()
+        if bot is None:
+            raise ToolError(
+                "TELEGRAM_LOGIN_NOT_CONFIGURED",
+                "尚未配置 Telegram 登录机器人",
+                status=409,
+            )
+        raw = (init_data or "").strip()
+        if not raw:
+            raise ToolError(
+                "TELEGRAM_LOGIN_INVALID",
+                "Telegram Mini App 登录数据为空",
+                status=400,
+            )
+        if len(raw) > 8192:
+            raise ToolError(
+                "TELEGRAM_LOGIN_INVALID",
+                "Telegram Mini App 登录数据过大",
+                status=400,
+            )
+        try:
+            pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True)
+        except ValueError:
+            raise ToolError(
+                "TELEGRAM_LOGIN_INVALID",
+                "Telegram Mini App 登录数据不合法",
+                status=400,
+            ) from None
+        data: dict[str, str] = {}
+        for key, value in pairs:
+            if key in data:
+                raise ToolError(
+                    "TELEGRAM_LOGIN_INVALID",
+                    "Telegram Mini App 登录数据不合法",
+                    status=400,
+                )
+            data[key] = value
+        received_hash = str(data.pop("hash", "")).strip()
+        if not received_hash:
+            raise ToolError(
+                "TELEGRAM_LOGIN_INVALID",
+                "Telegram Mini App 登录缺少签名",
+                status=400,
+            )
+        check_string = "\n".join(f"{key}={data[key]}" for key in sorted(data))
+        token = str(bot.get("token") or "")
+        secret = hmac.new(
+            b"WebAppData", token.encode("utf-8"), hashlib.sha256
+        ).digest()
+        expected = hmac.new(
+            secret, check_string.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(expected, received_hash):
+            raise ToolError(
+                "TELEGRAM_LOGIN_INVALID",
+                "Telegram Mini App 登录签名校验失败",
+                status=400,
+            )
+        try:
+            auth_date = int(data.get("auth_date") or "0")
+        except ValueError:
+            auth_date = 0
+        now = int(time.time())
+        if auth_date <= 0 or now - auth_date > _MAX_AUTH_AGE or auth_date > now + 300:
+            raise ToolError(
+                "TELEGRAM_LOGIN_EXPIRED",
+                "Telegram Mini App 登录已过期，请重新打开",
+                status=400,
+            )
+        try:
+            profile = json.loads(str(data.get("user") or ""))
+        except (TypeError, ValueError):
+            profile = None
+        if not isinstance(profile, dict):
+            raise ToolError(
+                "TELEGRAM_LOGIN_INVALID",
+                "Telegram Mini App 登录用户信息不完整",
+                status=400,
+            )
+        try:
+            tg_user_id = int(profile.get("id") or 0)
+        except (TypeError, ValueError):
+            tg_user_id = 0
+        if tg_user_id <= 0:
+            raise ToolError(
+                "TELEGRAM_LOGIN_INVALID",
+                "Telegram Mini App 登录用户信息不完整",
+                status=400,
+            )
+        if require_allowed:
+            allowed_ids = await self._allowed_ids()
+            if not allowed_ids or tg_user_id not in allowed_ids:
+                raise ToolError(
+                    "TELEGRAM_LOGIN_FORBIDDEN",
+                    "该 Telegram 用户未被允许登录",
+                    status=403,
+                )
+        return {
+            "id": tg_user_id,
+            "first_name": str(profile.get("first_name") or ""),
+            "last_name": str(profile.get("last_name") or ""),
+            "username": str(profile.get("username") or ""),
+            "photo_url": str(profile.get("photo_url") or ""),
             "auth_date": auth_date,
         }

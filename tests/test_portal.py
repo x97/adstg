@@ -4,8 +4,10 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import json
 import time
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 from fastapi.testclient import TestClient
@@ -65,6 +67,32 @@ def _signed_query(
         secret, check_string.encode("utf-8"), hashlib.sha256
     ).hexdigest()
     return data
+
+
+def _signed_webapp_init_data(
+    *, token: str = BOT_TOKEN, tg_id: int = 42
+) -> str:
+    data = {
+        "query_id": "AAH-test-query",
+        "user": json.dumps(
+            {
+                "id": tg_id,
+                "first_name": "Ada",
+                "last_name": "Lovelace",
+                "username": f"user{tg_id}",
+            },
+            separators=(",", ":"),
+        ),
+        "auth_date": str(int(time.time())),
+    }
+    check_string = "\n".join(f"{key}={data[key]}" for key in sorted(data))
+    secret = hmac.new(
+        b"WebAppData", token.encode("utf-8"), hashlib.sha256
+    ).digest()
+    data["hash"] = hmac.new(
+        secret, check_string.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    return urlencode(data)
 
 
 class _Manager:
@@ -475,6 +503,43 @@ async def test_portal_prefers_account_that_already_advertises_channel(
         assert third_row["ads_account_id"] == "acc-b"
     finally:
         await store.close()
+
+
+def test_portal_webapp_login(tmp_path: Any) -> None:
+    settings = _settings(tmp_path)
+    store = ChannelStore(settings.channel_tool_db_path)
+    ads = _FakeAds()
+    ai = _FakeAI()
+
+    async def setup() -> None:
+        await store.init()
+        await store.set_web_secret(LOGIN_TOKEN_SETTING, BOT_TOKEN)
+
+    asyncio.run(setup())
+    app = _app(settings, store, ads, ai)
+    try:
+        with TestClient(app, base_url="https://testserver") as client:
+            response = client.post(
+                "/portal/api/auth/telegram/webapp",
+                json={"init_data": _signed_webapp_init_data(tg_id=42)},
+            )
+            assert response.status_code == 200
+            assert response.json()["data"]["user"]["tg_user_id"] == 42
+            assert client.get("/portal").status_code == 200
+
+        with TestClient(app, base_url="https://testserver") as client:
+            bad = client.post(
+                "/portal/api/auth/telegram/webapp",
+                json={
+                    "init_data": _signed_webapp_init_data(
+                        token="999999:other-token"
+                    )
+                },
+            )
+            assert bad.status_code == 400
+            assert bad.json()["error"]["code"] == "TELEGRAM_LOGIN_INVALID"
+    finally:
+        asyncio.run(store.close())
 
 
 def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:

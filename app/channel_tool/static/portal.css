@@ -911,6 +911,28 @@ button { cursor: pointer; }
 }
 .portal-tg-btn:hover { filter: brightness(1.04); }
 .portal-tg-btn svg { width: 21px; height: 21px; fill: currentColor; }
+.portal-webapp-login {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 50px;
+  border: 1px solid rgba(47, 143, 245, 0.24);
+  border-radius: 14px;
+  background: var(--p-mint-soft);
+  color: #1d5fa8;
+  font-size: 13px;
+  font-weight: 650;
+}
+.portal-webapp-spinner {
+  width: 17px;
+  height: 17px;
+  border: 2px solid rgba(47, 143, 245, 0.22);
+  border-top-color: var(--p-mint);
+  border-radius: 50%;
+  animation: portal-webapp-spin 0.8s linear infinite;
+}
+@keyframes portal-webapp-spin { to { transform: rotate(360deg); } }
 .portal-auth-trust { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 20px; color: var(--p-muted); font-size: 10.5px; }
 .portal-auth-trust span { display: inline-flex; align-items: center; gap: 4px; }
 .portal-auth-trust svg { width: 12px; height: 12px; fill: none; stroke: var(--p-mint); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }

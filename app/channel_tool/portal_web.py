@@ -62,6 +62,10 @@ _PORTAL_CALLBACK_HTML = """<!doctype html>
 """
 
 
+class PortalWebAppAuthBody(BaseModel):
+    init_data: str = Field(min_length=1, max_length=8192)
+
+
 class PortalAIGenerateBody(BaseModel):
     title: str = Field(default="", max_length=30)
     subtitle: str = Field(default="", max_length=60)
@@ -360,6 +364,26 @@ def register_portal_routes(app: FastAPI) -> None:
             photo_url=str(tg_user.get("photo_url") or ""),
         )
         response = RedirectResponse("/portal", status_code=303)
+        await _set_portal_session(request, response, user)
+        return response
+
+    @app.post("/portal/api/auth/telegram/webapp")
+    async def portal_telegram_webapp(
+        request: Request, body: PortalWebAppAuthBody
+    ) -> Response:
+        tg_user = await request.app.state.telegram_login.verify_webapp(
+            body.init_data, require_allowed=False
+        )
+        user = await _store(request).upsert_portal_user(
+            tg_user_id=int(tg_user["id"]),
+            username=str(tg_user.get("username") or ""),
+            first_name=str(tg_user.get("first_name") or ""),
+            last_name=str(tg_user.get("last_name") or ""),
+            photo_url=str(tg_user.get("photo_url") or ""),
+        )
+        response = JSONResponse(
+            {"ok": True, "data": {"user": _portal_stats(user)}}
+        )
         await _set_portal_session(request, response, user)
         return response
 
