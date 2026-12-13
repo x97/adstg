@@ -274,6 +274,16 @@
               </select>
             </label>
 
+            <label class="portal-field">
+              <span class="portal-label">创建后状态
+                <button type="button" class="info-dot" data-tip="Active 会立即提交 Telegram 审核并开始投放；On Hold 只创建广告、不提交审核，之后可在订单中手动提交。">?</button>
+              </span>
+              <select id="create-status">
+                <option value="active" selected>Active（提交审核并开始投放）</option>
+                <option value="on_hold">On Hold（暂不提交审核）</option>
+              </select>
+            </label>
+
             <div class="cost-box">
               <div class="cost-row"><span>初始预算</span><strong id="cost-budget">— TON</strong></div>
               <div class="cost-row"><span>AI 图片费</span><strong id="cost-image">0 TON</strong></div>
@@ -285,7 +295,7 @@
             <button type="submit" id="create-submit" class="portal-btn primary block">
               提交投流
             </button>
-            <p class="submit-note">提交后将自动进入 Telegram 审核。审核通过后开始投放。</p>
+            <p id="create-status-note" class="submit-note">提交后将自动进入 Telegram 审核。审核通过后开始投放。</p>
             <div id="create-result" class="portal-result" hidden></div>
           </section>
         </form>

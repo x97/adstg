@@ -952,6 +952,18 @@
     }
   }
 
+  function updateCreateStatus() {
+    const onHold = $("create-status").value === "on_hold";
+    const note = $("create-status-note");
+    if (note) {
+      note.textContent = onHold
+        ? "将创建为 On Hold，不会提交审核；之后可在订单中手动提交。"
+        : "提交后将自动进入 Telegram 审核。审核通过后开始投放。";
+    }
+    const submit = $("create-submit");
+    if (submit) submit.textContent = onHold ? "创建 On Hold 投流" : "提交投流";
+  }
+
   async function submitOrder(event) {
     event.preventDefault();
     const button = $("create-submit");
@@ -961,6 +973,7 @@
     const text = $("create-text").value.trim();
     const cpm = Number($("create-cpm").value);
     const budget = Number($("create-budget").value);
+    const isPaused = $("create-status").value === "on_hold";
     const config = state.config || {};
     if (!link) {
       showResult($("create-result"), "请先选择一个推广链接", true);
@@ -972,6 +985,30 @@
     }
     if (!text) {
       showResult($("create-result"), "请填写广告文案", true);
+      return;
+    }
+    if (/[\r\n]/.test(title)) {
+      showResult(
+        $("create-result"),
+        "订单名称/广告标题不能包含换行",
+        true
+      );
+      return;
+    }
+    if (/[\r\n]/.test(text)) {
+      showResult(
+        $("create-result"),
+        "广告文案不能包含换行，请使用空格代替",
+        true
+      );
+      return;
+    }
+    if (!/^(https?:\/\/|tg:\/\/)/i.test(String(link.url || "").trim())) {
+      showResult(
+        $("create-result"),
+        "推广链接必须以 https://、http:// 或 tg:// 开头，请联系客服检查链接",
+        true
+      );
       return;
     }
     if (!Number.isFinite(cpm) || cpm < Number(config.min_cpm_gram || 0.1)) {
@@ -1011,6 +1048,7 @@
         cpm: String(cpm),
         budget: String(budget),
         target_channels: targets.join("\n"),
+        is_paused: isPaused,
       };
       const frequency = $("create-frequency").value;
       if (frequency) body.impression_frequency = Number(frequency);
@@ -1022,10 +1060,15 @@
         );
         showResult(
           $("create-result"),
-          `复制投流已创建：${data.order.title}。广告文案和图片沿用官方样板，已提交审核。`,
+          isPaused
+            ? `复制投流已创建：${data.order.title}。已保存为 On Hold，未提交审核，可在订单中手动提交。`
+            : `复制投流已创建：${data.order.title}。广告文案和图片沿用官方样板，已提交审核。`,
           false
         );
-        toast("复制投流创建成功，已提交审核", "success");
+        toast(
+          isPaused ? "复制投流已创建为 On Hold" : "复制投流创建成功，已提交审核",
+          "success"
+        );
         setBalance(data.balance_ton || state.balance);
         state.copySource = null;
         resetCopyControls();
@@ -1049,6 +1092,7 @@
     payload.append("budget", String(budget));
     payload.append("target_channels", targets.join("\n"));
     payload.append("show_userpic", $("create-show-userpic").checked ? "true" : "false");
+    payload.append("is_paused", isPaused ? "true" : "false");
     const frequency = $("create-frequency").value;
     if (frequency) payload.append("impression_frequency", frequency);
     if (state.photoFile) payload.append("photo", state.photoFile);
@@ -1061,10 +1105,15 @@
       });
       showResult(
         $("create-result"),
-        `投流已创建：${data.order.title}。系统已自动分配投放账号并提交 Telegram 审核。`,
+        isPaused
+          ? `投流已创建：${data.order.title}。已保存为 On Hold，未提交审核，可在订单中手动提交。`
+          : `投流已创建：${data.order.title}。系统已自动分配投放账号并提交 Telegram 审核。`,
         false
       );
-      toast("投流创建成功，已提交审核", "success");
+      toast(
+        isPaused ? "投流创建成功，状态为 On Hold" : "投流创建成功，已提交审核",
+        "success"
+      );
       setBalance(data.balance_ton || state.balance);
       clearCreateForm();
       await loadDashboard(false);
@@ -1089,6 +1138,8 @@
     $("create-cpm").value = "";
     $("create-budget").value = "";
     $("create-frequency").value = "";
+    $("create-status").value = "active";
+    updateCreateStatus();
     clearPhoto();
     resetTargets();
     updatePreview();
@@ -1144,6 +1195,7 @@
       targets_text: $("create-targets").value,
       targets: state.resolvedTargets,
       frequency: $("create-frequency").value,
+      status: $("create-status").value,
       show_userpic: $("create-show-userpic").checked,
       photo: state.draftPhotoDataUrl || "",
       photo_skipped: state.draftPhotoSkipped,
@@ -1252,6 +1304,8 @@
       $("create-budget").value = draft.budget || "";
       $("create-targets").value = draft.targets_text || "";
       $("create-frequency").value = draft.frequency || "";
+      $("create-status").value = draft.status === "on_hold" ? "on_hold" : "active";
+      updateCreateStatus();
       $("create-show-userpic").checked = draft.show_userpic !== false;
       state.resolvedTargets = Array.isArray(draft.targets)
         ? draft.targets
@@ -1390,7 +1444,13 @@
       el(
         "p",
         null,
-        `${order.link_title || "推广链接"}${order.shared ? " · 官方共享" : ""} · ${order.promote_url || ""}`
+        `${order.link_title || "推广链接"}${
+          order.shared
+            ? " · 官方共享"
+            : order.transferred
+              ? " · 管理员转让"
+              : ""
+        } · ${order.promote_url || ""}`
       )
     );
     const status = el("span", `order-status ${statusClass(order.status)}`, order.status_label);
@@ -1602,7 +1662,20 @@
           "官方共享投流：你可以查看和复制。广告的编辑、暂停和删除由创建者操作。"
         )
       );
-    } else if (order.status === "active") {
+    } else if (order.transferred) {
+      banner.append(
+        el(
+          "p",
+          null,
+          `管理员转让：本次仅支付剩余预算 ${fmtMoney(
+            order.transfer_price_ton
+          )} TON；已消耗 ${fmtMoney(
+            order.platform_subsidy_ton
+          )} TON 由平台承担。`
+        )
+      );
+    }
+    if (order.status === "active") {
       banner.append(el("p", null, "广告正在 Telegram 广告位投放，数据会定期同步。"));
     } else if (order.status === "paused") {
       banner.append(el("p", null, "广告已暂停。恢复后将重新进入投放；删除前请保持暂停至少 10 分钟。"));
@@ -1639,6 +1712,18 @@
     grid.append(detailItem("点击", fmtInt(order.clicks)));
     grid.append(detailItem("创建时间", fmtTime(order.created_at)));
     grid.append(detailItem("最近同步", fmtTime(order.last_synced_at)));
+    if (order.transferred) {
+      grid.append(
+        detailItem("转让价（仅剩余）", `${fmtMoney(order.transfer_price_ton)} TON`)
+      );
+      grid.append(
+        detailItem(
+          "平台承担已消耗",
+          `${fmtMoney(order.platform_subsidy_ton)} TON`
+        )
+      );
+      grid.append(detailItem("转让时间", fmtTime(order.transferred_at)));
+    }
     body.append(grid);
 
     if (order.promote_url) {
@@ -1823,13 +1908,23 @@
       form.append(gridBox, submit);
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
+        const titleValue = titleInput.value.trim();
+        const textValue = textInput ? textInput.value.trim() : "";
+        if (/[\r\n]/.test(titleValue)) {
+          toast("订单名称/广告标题不能包含换行", "error");
+          return;
+        }
+        if (/[\r\n]/.test(textValue)) {
+          toast("广告文案不能包含换行，请使用空格代替", "error");
+          return;
+        }
         setBusyButton(submit, true, "保存中…");
         try {
           const payload = {
-            title: titleInput.value.trim(),
+            title: titleValue,
             cpm: cpmInput.value.trim(),
           };
-          if (textInput) payload.text = textInput.value.trim();
+          if (textInput) payload.text = textValue;
           await api(`/portal/api/orders/${order.id}/edit`, {
             method: "POST",
             body: payload,
@@ -2066,6 +2161,11 @@
       scheduleSaveDraft();
     });
     $("create-frequency").addEventListener("change", scheduleSaveDraft);
+    $("create-status").addEventListener("change", () => {
+      updateCreateStatus();
+      scheduleSaveDraft();
+    });
+    updateCreateStatus();
     $("create-show-userpic").addEventListener("change", () => {
       updatePreview();
       scheduleSaveDraft();

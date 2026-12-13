@@ -720,6 +720,42 @@ async def test_ads_service_create_ad(tmp_path: Any) -> None:
                 photo_data=_jpeg(800, 600),
             )
         assert error.value.code == "ADS_PHOTO_SIZE"
+
+        with pytest.raises(ToolError) as error:
+            await service.create_ad(
+                "acc-main",
+                title="Bad",
+                text="Hello\nWorld",
+                promote_url="https://t.me/one_channel",
+                cpm=1,
+                initial_budget=10,
+                channel_links="https://t.me/one_channel",
+            )
+        assert error.value.code == "ADS_TEXT_NEWLINES"
+
+        with pytest.raises(ToolError) as error:
+            await service.create_ad(
+                "acc-main",
+                title="Bad\nTitle",
+                text="Hello",
+                promote_url="https://t.me/one_channel",
+                cpm=1,
+                initial_budget=10,
+                channel_links="https://t.me/one_channel",
+            )
+        assert error.value.code == "ADS_TEXT_NEWLINES"
+
+        with pytest.raises(ToolError) as error:
+            await service.create_ad(
+                "acc-main",
+                title="Bad",
+                text="Hello",
+                promote_url="ftp://example.test/ad",
+                cpm=1,
+                initial_budget=10,
+                channel_links="https://t.me/one_channel",
+            )
+        assert error.value.code == "ADS_URL_INVALID"
     finally:
         await service.close()
         await store.close()

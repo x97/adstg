@@ -249,6 +249,7 @@ class AdsAdEditBody(BaseModel):
     promote_url: str | None = Field(default=None, min_length=1, max_length=256)
     cpm: float | None = Field(default=None, gt=0)
     impression_frequency: int | None = Field(default=None, ge=1, le=4)
+    pricing_scale: str = Field(default="upstream", max_length=16)
 
 
 class AIConfigBody(BaseModel):
@@ -1623,6 +1624,26 @@ def create_app(
                 account_ids=account_ids,
             )
         )
+        portal = getattr(request.app.state, "portal_service", None)
+        if portal is not None:
+            transfers = await portal.admin_transfer_index()
+            for ad in data.get("ads", []):
+                info = transfers.get(
+                    (
+                        str(ad.get("account_id") or ""),
+                        int(ad.get("ad_id") or 0),
+                    )
+                )
+                if info is None:
+                    continue
+                ad["transferred"] = True
+                ad["transferred_order_id"] = info.get("id")
+                ad["transferred_user"] = (
+                    info.get("owner_username")
+                    or info.get("owner_tg_user_id")
+                    or ""
+                )
+                ad["transferred_at"] = info.get("transferred_at")
         return {"ok": True, "data": data}
 
     @app.post("/api/ads/channels/resolve")
@@ -1666,9 +1687,24 @@ def create_app(
             headers={"Cache-Control": "private, max-age=3600"},
         )
 
+    async def _ensure_ad_not_transferred(
+        request: Request, account_id: str, ad_id: int
+    ) -> None:
+        portal = getattr(request.app.state, "portal_service", None)
+        if portal is None:
+            return
+        order = await portal.admin_transferred_order(account_id, int(ad_id))
+        if order is not None:
+            raise ToolError(
+                "ADS_TRANSFERRED",
+                "该广告已转让给用户，请先在用户中心收回",
+                status=409,
+            )
+
     async def _ads_action(
         request: Request, account_id: str, ad_id: int, action: str
     ) -> dict[str, Any]:
+        await _ensure_ad_not_transferred(request, account_id, ad_id)
         data = await _call(
             _ads_service(request).ad_action(account_id, ad_id, action)
         )
@@ -1688,6 +1724,7 @@ def create_app(
         impression_frequency: Annotated[int | None, Form()] = None,
         is_paused: Annotated[bool, Form()] = False,
         submit_for_review: Annotated[bool, Form()] = True,
+        pricing_scale: Annotated[str, Form()] = "upstream",
         photo: Annotated[UploadFile | None, File()] = None,
     ) -> dict[str, Any]:
         photo_data = (
@@ -1695,6 +1732,12 @@ def create_app(
             if photo is not None
             else None
         )
+        if pricing_scale == "user":
+            factor = settings.portal_order_factor
+            if factor <= 0:
+                factor = 1
+            cpm = cpm * float(factor)
+            initial_budget = initial_budget * float(factor)
         data = await _call(
             _ads_service(request).create_ad(
                 account_id,
@@ -1735,6 +1778,7 @@ def create_app(
     async def ads_delete(
         request: Request, account_id: str, ad_id: int
     ) -> dict[str, Any]:
+        await _ensure_ad_not_transferred(request, account_id, ad_id)
         data = await _call(
             _ads_service(request).delete_ad(account_id, ad_id)
         )
@@ -1747,6 +1791,7 @@ def create_app(
         ad_id: int,
         body: AdsAdTitleBody,
     ) -> dict[str, Any]:
+        await _ensure_ad_not_transferred(request, account_id, ad_id)
         data = await _call(
             _ads_service(request).edit_ad_title(
                 account_id, ad_id, body.title
@@ -1761,6 +1806,13 @@ def create_app(
         ad_id: int,
         body: AdsAdEditBody,
     ) -> dict[str, Any]:
+        await _ensure_ad_not_transferred(request, account_id, ad_id)
+        cpm = body.cpm
+        if cpm is not None and body.pricing_scale == "user":
+            factor = settings.portal_order_factor
+            if factor <= 0:
+                factor = 1
+            cpm = cpm * float(factor)
         data = await _call(
             _ads_service(request).edit_ad(
                 account_id,
@@ -1768,7 +1820,7 @@ def create_app(
                 title=body.title,
                 text=body.text,
                 promote_url=body.promote_url,
-                cpm=body.cpm,
+                cpm=cpm,
                 impression_frequency=body.impression_frequency,
             )
         )

@@ -288,6 +288,12 @@ CREATE TABLE IF NOT EXISTS portal_orders (
     decline_reason TEXT NOT NULL DEFAULT '',
     error TEXT NOT NULL DEFAULT '',
     shared_note TEXT NOT NULL DEFAULT '',
+    pricing_factor TEXT NOT NULL DEFAULT '',
+    transfer_price_ton TEXT NOT NULL DEFAULT '0',
+    transfer_spent_ton TEXT NOT NULL DEFAULT '0',
+    transfer_remaining_ton TEXT NOT NULL DEFAULT '0',
+    platform_subsidy_ton TEXT NOT NULL DEFAULT '0',
+    transferred_at TEXT,
     revoked_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -301,7 +307,8 @@ CREATE INDEX IF NOT EXISTS idx_portal_orders_account
     ON portal_orders (ads_account_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_portal_orders_shared_ad
     ON portal_orders (ads_account_id, ad_id)
-    WHERE source = 'admin_share' AND revoked_at IS NULL;
+    WHERE source IN ('admin_share', 'admin_transfer')
+      AND revoked_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS portal_transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -607,7 +614,24 @@ class ChannelStore:
         _ensure_columns(
             conn,
             "portal_orders",
-            (("copy_of_order_id", "INTEGER"),),
+            (
+                ("copy_of_order_id", "INTEGER"),
+                ("pricing_factor", "TEXT NOT NULL DEFAULT ''"),
+                ("transfer_price_ton", "TEXT NOT NULL DEFAULT '0'"),
+                ("transfer_spent_ton", "TEXT NOT NULL DEFAULT '0'"),
+                ("transfer_remaining_ton", "TEXT NOT NULL DEFAULT '0'"),
+                ("platform_subsidy_ton", "TEXT NOT NULL DEFAULT '0'"),
+                ("transferred_at", "TEXT"),
+            ),
+        )
+        # The old index only covered admin_share; recreate it so a transferred
+        # ad cannot also be shared (or transferred twice).
+        conn.execute("DROP INDEX IF EXISTS idx_portal_orders_shared_ad")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_portal_orders_shared_ad "
+            "ON portal_orders (ads_account_id, ad_id) "
+            "WHERE source IN ('admin_share', 'admin_transfer') "
+            "AND revoked_at IS NULL"
         )
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_portal_links_entity "
@@ -2475,6 +2499,7 @@ class ChannelStore:
         kind: str,
         description: str,
         order_id: int | None = None,
+        allow_negative: bool = False,
     ) -> tuple[Decimal, dict[str, Any]]:
         row = conn.execute(
             "SELECT balance_ton FROM portal_users WHERE id = ?",
@@ -2484,7 +2509,7 @@ class ChannelStore:
             raise StoreError("portal user not found")
         balance = to_money(row["balance_ton"])
         new_balance = to_money(balance + amount)
-        if new_balance < 0:
+        if new_balance < 0 and not allow_negative:
             raise InsufficientPortalBalance(balance, -amount)
         now = _now()
         conn.execute(
@@ -2525,6 +2550,7 @@ class ChannelStore:
         *,
         kind: str,
         description: str,
+        allow_negative: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Atomically change a user's TON balance and write the ledger row."""
         parsed = to_money(amount)
@@ -2541,6 +2567,7 @@ class ChannelStore:
                     amount=parsed,
                     kind=kind,
                     description=description,
+                    allow_negative=allow_negative,
                 )
                 row = self._conn.execute(
                     "SELECT * FROM portal_users WHERE id = ?", (int(user_id),)
@@ -3022,6 +3049,7 @@ class ChannelStore:
         ads_account_id: str,
         ads_token_id: int | None,
         ads_account_title: str,
+        ad_id: int | None = None,
         the_title: str,
         text: str,
         promote_url: str,
@@ -3035,8 +3063,15 @@ class ChannelStore:
         status: str,
         upstream_status: str = "",
         shared_note: str = "",
+        pricing_factor: object = "",
+        transfer_price_ton: object = "0",
+        transfer_spent_ton: object = "0",
+        transfer_remaining_ton: object = "0",
+        platform_subsidy_ton: object = "0",
+        transferred_at: str | None = None,
         debit_amount: object = "0",
         debit_description: str = "",
+        allow_negative: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Create an order; when ``debit_amount`` > 0 debit the wallet atomically."""
         debit = to_money(debit_amount)
@@ -3046,43 +3081,76 @@ class ChannelStore:
             now = _now()
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                columns = (
+                    "user_id",
+                    "source",
+                    "copy_of_order_id",
+                    "link_id",
+                    "link_title",
+                    "link_url",
+                    "ads_account_id",
+                    "ads_token_id",
+                    "ads_account_title",
+                    "ad_id",
+                    "title",
+                    "text",
+                    "promote_url",
+                    "target_channels",
+                    "photo_asset_id",
+                    "photo_url",
+                    "cpm_input",
+                    "budget_input",
+                    "cpm_ordered",
+                    "budget_ordered",
+                    "status",
+                    "upstream_status",
+                    "shared_note",
+                    "pricing_factor",
+                    "transfer_price_ton",
+                    "transfer_spent_ton",
+                    "transfer_remaining_ton",
+                    "platform_subsidy_ton",
+                    "transferred_at",
+                    "created_at",
+                    "updated_at",
+                )
+                values = (
+                    int(user_id),
+                    source,
+                    int(copy_of_order_id) if copy_of_order_id else None,
+                    link_id,
+                    link_title,
+                    link_url,
+                    ads_account_id,
+                    ads_token_id,
+                    ads_account_title,
+                    int(ad_id) if ad_id else None,
+                    the_title,
+                    text,
+                    promote_url,
+                    target_channels,
+                    photo_asset_id,
+                    photo_url,
+                    money_str(cpm_input),
+                    money_str(budget_input),
+                    money_str(cpm_ordered),
+                    money_str(budget_ordered),
+                    status,
+                    upstream_status,
+                    shared_note,
+                    money_str(pricing_factor) if pricing_factor != "" else "",
+                    money_str(transfer_price_ton),
+                    money_str(transfer_spent_ton),
+                    money_str(transfer_remaining_ton),
+                    money_str(platform_subsidy_ton),
+                    transferred_at,
+                    now,
+                    now,
+                )
                 cursor = self._conn.execute(
-                    "INSERT INTO portal_orders ("
-                    "user_id, source, copy_of_order_id, link_id, "
-                    "link_title, link_url, "
-                    "ads_account_id, ads_token_id, ads_account_title, "
-                    "title, text, promote_url, target_channels, "
-                    "photo_asset_id, photo_url, cpm_input, budget_input, "
-                    "cpm_ordered, budget_ordered, status, upstream_status, "
-                    "shared_note, created_at, updated_at"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                    "?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        int(user_id),
-                        source,
-                        int(copy_of_order_id) if copy_of_order_id else None,
-                        link_id,
-                        link_title,
-                        link_url,
-                        ads_account_id,
-                        ads_token_id,
-                        ads_account_title,
-                        the_title,
-                        text,
-                        promote_url,
-                        target_channels,
-                        photo_asset_id,
-                        photo_url,
-                        money_str(cpm_input),
-                        money_str(budget_input),
-                        money_str(cpm_ordered),
-                        money_str(budget_ordered),
-                        status,
-                        upstream_status,
-                        shared_note,
-                        now,
-                        now,
-                    ),
+                    f"INSERT INTO portal_orders ({', '.join(columns)}) "
+                    f"VALUES ({', '.join('?' for _ in columns)})",
+                    values,
                 )
                 order_id = int(cursor.lastrowid or 0)
                 transaction: dict[str, Any] | None = None
@@ -3094,6 +3162,7 @@ class ChannelStore:
                         kind="order",
                         description=debit_description or f"投流订单 #{order_id}",
                         order_id=order_id,
+                        allow_negative=allow_negative,
                     )
                 row = self._conn.execute(
                     "SELECT * FROM portal_orders WHERE id = ?", (order_id,)
@@ -3130,6 +3199,12 @@ class ChannelStore:
             "cpm_ordered",
             "budget_input",
             "budget_ordered",
+            "pricing_factor",
+            "transfer_price_ton",
+            "transfer_spent_ton",
+            "transfer_remaining_ton",
+            "platform_subsidy_ton",
+            "transferred_at",
             "last_synced_at",
             "deleted_at",
             "revoked_at",
@@ -3166,6 +3241,8 @@ class ChannelStore:
         refund: object = "0",
         upstream_status: str = "deleted",
         reason: str = "",
+        final_status: str = "deleted",
+        revoked: bool = False,
     ) -> tuple[
         dict[str, Any] | None,
         dict[str, Any] | None,
@@ -3175,9 +3252,8 @@ class ChannelStore:
         """Mark an order deleted and refund it at most once.
 
         The conditional ``UPDATE`` is the idempotency anchor: concurrent sync
-        workers or a user delete race can only let one caller through.  Only
-        ``source == "portal"`` orders can be refunded, and the amount is capped
-        at the order's ``budget_input``.
+        workers or a user delete race can only let one caller through.  Portal
+        and admin-transfer orders can be refunded, capped at ``budget_input``.
         """
         parsed = max(to_money(refund), Decimal("0"))
 
@@ -3212,14 +3288,18 @@ class ChannelStore:
                 )
                 if not closed:
                     cursor = self._conn.execute(
-                        "UPDATE portal_orders SET status = 'deleted', "
+                        "UPDATE portal_orders SET status = ?, "
                         "upstream_status = ?, deleted_at = ?, "
+                        "revoked_at = CASE WHEN ? THEN ? ELSE revoked_at END, "
                         "remaining_budget = '0', last_synced_at = ?, "
                         "updated_at = ? "
                         "WHERE id = ? AND deleted_at IS NULL "
                         "AND revoked_at IS NULL AND status <> 'deleted'",
                         (
+                            str(final_status or "deleted"),
                             str(upstream_status or "deleted"),
+                            now,
+                            1 if revoked else 0,
                             now,
                             now,
                             now,
@@ -3228,7 +3308,8 @@ class ChannelStore:
                     )
                     if cursor.rowcount == 1:
                         if (
-                            str(order.get("source") or "") == "portal"
+                            str(order.get("source") or "")
+                            in {"portal", "admin_transfer"}
                             and parsed > 0
                         ):
                             cap = to_money(order.get("budget_input") or "0")
@@ -3393,7 +3474,43 @@ class ChannelStore:
                 "u.username AS owner_username "
                 "FROM portal_orders o JOIN portal_users u ON u.id = o.user_id "
                 "WHERE o.ads_account_id = ? AND o.ad_id = ? AND "
-                "o.source = 'admin_share' AND o.revoked_at IS NULL",
+                "o.source IN ('admin_share', 'admin_transfer') "
+                "AND o.revoked_at IS NULL",
+                (account_id, int(ad_id)),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def list_active_transfer_orders(self) -> list[dict[str, Any]]:
+        """Return every ad currently transferred to a user."""
+
+        def do() -> list[dict[str, Any]]:
+            assert self._conn is not None
+            rows = self._conn.execute(
+                "SELECT o.*, u.tg_user_id AS owner_tg_user_id, "
+                "u.username AS owner_username, "
+                "u.first_name AS owner_first_name, "
+                "u.last_name AS owner_last_name "
+                "FROM portal_orders o JOIN portal_users u ON u.id = o.user_id "
+                "WHERE o.source = 'admin_transfer' "
+                "AND o.revoked_at IS NULL ORDER BY o.id DESC"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._call(do)
+
+    async def get_active_transfer_order(
+        self, account_id: str, ad_id: int
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT o.*, u.tg_user_id AS owner_tg_user_id, "
+                "u.username AS owner_username "
+                "FROM portal_orders o JOIN portal_users u ON u.id = o.user_id "
+                "WHERE o.ads_account_id = ? AND o.ad_id = ? AND "
+                "o.source = 'admin_transfer' AND o.revoked_at IS NULL",
                 (account_id, int(ad_id)),
             ).fetchone()
             return dict(row) if row else None

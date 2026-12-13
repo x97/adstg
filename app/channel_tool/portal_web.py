@@ -91,6 +91,7 @@ class PortalOrderCopyBody(BaseModel):
     budget: str = Field(min_length=1, max_length=32)
     target_channels: str = Field(default="", max_length=20000)
     impression_frequency: int | None = Field(default=None, ge=1, le=4)
+    is_paused: bool = False
 
 
 class PortalOrderBudgetBody(BaseModel):
@@ -137,6 +138,10 @@ class AdminShareBody(BaseModel):
     ad_id: int = Field(gt=0)
     user_id: int = Field(gt=0)
     note: str = Field(default="", max_length=500)
+
+
+class AdminTransferBody(AdminShareBody):
+    pass
 
 
 def _store(request: Request) -> ChannelStore:
@@ -560,6 +565,7 @@ def register_portal_routes(app: FastAPI) -> None:
         impression_frequency: Annotated[int | None, Form()] = None,
         photo_asset_id: Annotated[int | None, Form()] = None,
         show_userpic: Annotated[bool, Form()] = True,
+        is_paused: Annotated[bool, Form()] = False,
         photo: Annotated[UploadFile | None, File()] = None,
         user: dict[str, Any] = Depends(_logged_in_user)  # noqa: B008,
     ) -> dict[str, Any]:
@@ -578,6 +584,7 @@ def register_portal_routes(app: FastAPI) -> None:
             photo_asset_id=photo_asset_id,
             photo_data=photo_data,
             show_userpic=show_userpic,
+            is_paused=is_paused,
         )
         return {"ok": True, "data": data}
 
@@ -597,6 +604,7 @@ def register_portal_routes(app: FastAPI) -> None:
             budget=body.budget,
             target_channels=body.target_channels,
             impression_frequency=body.impression_frequency,
+            is_paused=body.is_paused,
         )
         return {"ok": True, "data": data}
 
@@ -826,6 +834,30 @@ def register_portal_routes(app: FastAPI) -> None:
         request: Request, body: AdminShareBody
     ) -> dict[str, Any]:
         data = await _service(request).admin_share_ad(
+            account_id=body.account_id,
+            ad_id=body.ad_id,
+            user_id=body.user_id,
+            note=body.note,
+        )
+        return {"ok": True, "data": data}
+
+    @app.get("/api/admin/portal/orders/transfer-quote")
+    async def admin_portal_transfer_quote(
+        request: Request,
+        account_id: str = Query(min_length=1, max_length=128),
+        ad_id: int = Query(gt=0),
+        user_id: int = Query(gt=0),
+    ) -> dict[str, Any]:
+        data = await _service(request).admin_transfer_quote(
+            account_id, ad_id, user_id
+        )
+        return {"ok": True, "data": data}
+
+    @app.post("/api/admin/portal/orders/transfer")
+    async def admin_portal_transfer_order(
+        request: Request, body: AdminTransferBody
+    ) -> dict[str, Any]:
+        data = await _service(request).admin_transfer_ad(
             account_id=body.account_id,
             ad_id=body.ad_id,
             user_id=body.user_id,

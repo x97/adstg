@@ -67,6 +67,9 @@ const state = {
   portalAdminLinks: [],
   portalAdminOrders: [],
   portalShareAd: null,
+  portalTransferAd: null,
+  portalTransferQuote: null,
+  portalTransferRequest: 0,
   portalBalanceUser: null,
   portalLinksUser: null,
   portalLinkPreview: null,
@@ -4914,6 +4917,15 @@ function renderAdsTable() {
     adCell.dataset.label = "广告";
     adCell.append(makeEl("div", "cell-title", ad.title || "未命名广告"));
     adCell.append(makeEl("div", "cell-sub", `#${ad.ad_id}`));
+    if (ad.transferred) {
+      adCell.append(
+        makeEl(
+          "div",
+          "cell-sub",
+          `已转让给 ${transferredUserLabel(ad.transferred_user)}`
+        )
+      );
+    }
     row.append(adCell);
 
     const statusCell = document.createElement("td");
@@ -5189,6 +5201,15 @@ function openAdDetail(ad) {
   const head = makeEl("div", "row between wrap");
   head.append(makeEl("span", "muted", `#${ad.ad_id}`));
   head.append(adsStatusBadge(ad));
+  if (ad.transferred) {
+    head.append(
+      makeEl(
+        "span",
+        "muted",
+        `已转让给 ${transferredUserLabel(ad.transferred_user)}`
+      )
+    );
+  }
   detail.append(head);
 
   const grid = makeEl("div", "ads-ad-grid");
@@ -5246,6 +5267,19 @@ function openAdDetail(ad) {
 
   const actions = $("ads-ad-actions");
   actions.replaceChildren();
+  if (ad.transferred_order_id) {
+    actions.append(
+      makeEl(
+        "span",
+        "muted",
+        `已转让给 ${transferredUserLabel(
+          ad.transferred_user
+        )}，请让用户在用户中心操作；如需收回请到共享/转让订单列表操作。`
+      )
+    );
+    $("ads-ad-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
   if (ad.status === "active" && !ad.is_paused) {
     const pause = makeEl("button", "ghost danger-text", "暂停投放");
     pause.type = "button";
@@ -5270,10 +5304,18 @@ function openAdDetail(ad) {
     );
     actions.append(submit);
   }
-  const share = makeEl("button", "ghost", "共享给用户");
+  const share = makeEl("button", "ghost", "共享（只读）");
   share.type = "button";
   share.addEventListener("click", () => void openPortalShareDialog(ad));
   actions.append(share);
+  if (ad.status !== "active" || ad.is_paused) {
+    const transfer = makeEl("button", "primary", "转让给用户");
+    transfer.type = "button";
+    transfer.addEventListener("click", () => void openPortalTransferDialog(ad));
+    actions.append(transfer);
+  } else {
+    actions.append(makeEl("span", "muted small-text", "暂停投放后可转让给用户"));
+  }
   const similar = makeEl("button", "ghost", "创建相似广告");
   similar.type = "button";
   similar.addEventListener("click", () =>
@@ -5302,7 +5344,9 @@ function openAdDetail(ad) {
   $("ads-ad-panel").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-function openAdEditForm(ad) {
+async function openAdEditForm(ad) {
+  await ensurePortalAdminLoaded();
+  const factor = portalOrderFactor();
   $("ads-ad-edit-form").hidden = false;
   $("ads-ad-actions").hidden = true;
   $("ads-ad-detail").hidden = true;
@@ -5310,7 +5354,7 @@ function openAdEditForm(ad) {
   $("ads-ad-edit-title").value = ad.title || "";
   $("ads-ad-edit-text").value = ad.text || "";
   $("ads-ad-edit-url").value = ad.promote_url || "";
-  $("ads-ad-edit-cpm").value = ad.cpm ? String(ad.cpm) : "";
+  $("ads-ad-edit-cpm").value = ad.cpm ? String(ad.cpm / factor) : "";
   $("ads-ad-edit-frequency").value =
     ad.impression_frequency ? String(ad.impression_frequency) : "";
   const photo = $("ads-ad-edit-photo");
@@ -5358,6 +5402,18 @@ async function submitAdEdit(event) {
     toast("请填写标题、文案和推广链接", "error");
     return;
   }
+  if (/[\r\n]/.test(title)) {
+    toast("广告标题不能包含换行", "error");
+    return;
+  }
+  if (/[\r\n]/.test(text)) {
+    toast("广告文案不能包含换行，请使用空格代替", "error");
+    return;
+  }
+  if (!/^(https?:\/\/|tg:\/\/)/i.test(promoteUrl)) {
+    toast("推广链接必须以 https://、http:// 或 tg:// 开头", "error");
+    return;
+  }
   if (!Number.isFinite(cpm) || cpm <= 0) {
     toast("CPM 必须大于 0", "error");
     return;
@@ -5376,6 +5432,7 @@ async function submitAdEdit(event) {
           text,
           promote_url: promoteUrl,
           cpm,
+          pricing_scale: "user",
           impression_frequency: frequency ? Number(frequency) : null,
         }),
       }
@@ -5394,6 +5451,8 @@ async function submitAdEdit(event) {
 async function openAdsCreateFromAd(ad) {
   closeAdDetailPanel();
   await openAdsCreateDialog();
+  await ensurePortalAdminLoaded();
+  const factor = portalOrderFactor();
   const select = $("ads-create-account");
   if (
     Array.from(select.options).some(
@@ -5406,7 +5465,9 @@ async function openAdsCreateFromAd(ad) {
   $("ads-create-title").value = ad.title || "";
   $("ads-create-text").value = ad.text || "";
   $("ads-create-url").value = ad.promote_url || "";
-  $("ads-create-cpm").value = ad.cpm ? String(ad.cpm) : "";
+  $("ads-create-cpm").value = ad.cpm
+    ? String(ad.cpm / factor)
+    : "";
   $("ads-create-status").value = "on_hold";
   updateAdsCreateTextCount();
   updateAdsCreatePreview();
@@ -6683,6 +6744,8 @@ async function openAdsCreateDialog() {
   if (!state.adsOverview) {
     await loadAds();
   }
+  await ensurePortalAdminLoaded();
+  updateAdsCreateFactorHint();
   const accounts = (state.adsOverview && state.adsOverview.accounts) || [];
   if (!accounts.length) {
     toast("请先添加有效的 Ads API token，或先刷新投流账号", "error");
@@ -6781,6 +6844,18 @@ async function submitAdsCreate(event) {
     toast("请填写标题、文案、推广链接和目标频道", "error");
     return;
   }
+  if (/[\r\n]/.test(title)) {
+    toast("广告标题不能包含换行", "error");
+    return;
+  }
+  if (/[\r\n]/.test(text)) {
+    toast("广告文案不能包含换行，请使用空格代替", "error");
+    return;
+  }
+  if (!/^(https?:\/\/|tg:\/\/)/i.test(url)) {
+    toast("推广链接必须以 https://、http:// 或 tg:// 开头", "error");
+    return;
+  }
   if (new TextEncoder().encode(title).length > 128) {
     toast("广告标题不能超过 128 字节（约 42 个汉字）", "error");
     return;
@@ -6813,6 +6888,10 @@ async function submitAdsCreate(event) {
     toast("请填写并等待目标频道解析完成", "error");
     return;
   }
+  await ensurePortalAdminLoaded();
+  const factor = portalOrderFactor();
+  const upstreamCpm = cpm * factor;
+  const upstreamBudget = budget * factor;
   const actionText = isPaused
     ? "创建 On Hold 广告（不提交审核）"
     : submitForReview
@@ -6820,7 +6899,7 @@ async function submitAdsCreate(event) {
       : "创建广告（不自动提交审核）";
   if (
     !window.confirm(
-      `${actionText}？\n账号：${account.title}\n预算：${budget} ${account.currency || ""}\nCPM：${cpm}\n${
+      `${actionText}？\n账号：${account.title}\n用户价预算：${budget} → 实际下单：${upstreamBudget} ${account.currency || ""}\n用户价 CPM：${cpm} → 实际下单：${upstreamCpm}\n${
         state.adsCreatePhotoFile
           ? "图片：自定义 640×360 图片"
           : showUserpic
@@ -6838,6 +6917,7 @@ async function submitAdsCreate(event) {
   payload.append("channels", channels);
   payload.append("cpm", String(cpm));
   payload.append("initial_budget", String(budget));
+  payload.append("pricing_scale", "user");
   payload.append("is_paused", isPaused ? "true" : "false");
   payload.append("submit_for_review", submitForReview ? "true" : "false");
   payload.append("show_userpic", showUserpic ? "true" : "false");
@@ -8157,6 +8237,37 @@ async function loadPortalAdmin(force = false) {
   }
 }
 
+async function ensurePortalAdminLoaded() {
+  if (!state.portalAdminLoaded) await loadPortalAdmin();
+}
+
+function portalOrderFactor() {
+  const factor = Number(
+    (state.portalAdmin && state.portalAdmin.order_factor) || 1
+  );
+  return Number.isFinite(factor) && factor > 0 ? factor : 1;
+}
+
+function updateAdsCreateFactorHint() {
+  const hint = $("ads-create-factor-hint");
+  if (!hint) return;
+  hint.textContent = `实际下单金额 = 用户价 × ${fmtNumber(
+    portalOrderFactor()
+  )}（当前订单系数）`;
+}
+
+function portalSourceLabel(source) {
+  if (source === "admin_transfer") return "管理员转让";
+  if (source === "admin_share") return "管理员共享";
+  return "用户创建";
+}
+
+function transferredUserLabel(value) {
+  const text = String(value || "");
+  if (!text) return "用户";
+  return /^\d+$/.test(text) ? `ID ${text}` : `@${text}`;
+}
+
 function renderPortalAdmin() {
   const data = state.portalAdmin;
   if (!data) return;
@@ -8369,24 +8480,32 @@ function renderPortalAdminOrders() {
     accountCell.append(makeEl("div", "cell-sub", order.ads_account_title || order.ads_account_id || "—"));
     accountCell.append(makeEl("div", "cell-sub", order.ads_account_id || ""));
     row.append(accountCell);
-    row.append(makeEl("td", null, order.source === "admin_share" ? "管理员共享" : "用户创建"));
+    row.append(makeEl("td", null, portalSourceLabel(order.source)));
     const actionCell = document.createElement("td");
     actionCell.dataset.label = "操作";
     const detail = makeEl("button", "tg-edit-btn", "详情");
     detail.type = "button";
     detail.addEventListener("click", () => showPortalOrderDetail(order));
     actionCell.append(detail);
-    if (order.source === "admin_share") {
+    if (
+      order.source === "admin_share" ||
+      order.source === "admin_transfer"
+    ) {
       const revoke = makeEl("button", "tg-edit-btn danger-text", "收回");
       revoke.type = "button";
       revoke.addEventListener("click", async () => {
-        if (!window.confirm("收回该共享投流？用户将立即失去管理权限。")) return;
+        const message =
+          order.source === "admin_transfer"
+            ? "收回该转让广告？将退还用户剩余预算，已消耗部分不退。"
+            : "收回该共享投流？用户将立即失去查看权限。";
+        if (!window.confirm(message)) return;
         try {
           await api(`/api/admin/portal/orders/${order.id}/revoke`, {
             method: "POST",
           });
           await loadPortalAdmin(true);
-          toast("共享投流已收回");
+          await loadAds(true);
+          toast("订单已收回");
         } catch (error) {
           toast(error.message, "error");
         }
@@ -8626,7 +8745,7 @@ function renderAdminOrderCard(order) {
     makeEl(
       "span",
       "ads-token-meta",
-      `投放账号：${order.ads_account_title || "—"}（${order.ads_account_id || "—"}）· ${order.source === "admin_share" ? "管理员共享" : "用户创建"}`
+      `投放账号：${order.ads_account_title || "—"}（${order.ads_account_id || "—"}）· ${portalSourceLabel(order.source)}`
     )
   );
   const actions = makeEl("div", "row end wrap");
@@ -8635,16 +8754,24 @@ function renderAdminOrderCard(order) {
   detail.type = "button";
   detail.addEventListener("click", () => showPortalOrderDetail(order));
   actions.append(detail);
-  if (order.source === "admin_share") {
+  if (
+    order.source === "admin_share" ||
+    order.source === "admin_transfer"
+  ) {
     const revoke = makeEl("button", "tg-edit-btn danger-text", "收回");
     revoke.type = "button";
     revoke.addEventListener("click", async () => {
-      if (!window.confirm("收回该共享投流？")) return;
+      const message =
+        order.source === "admin_transfer"
+          ? "收回该转让广告？将退还用户剩余预算，已消耗部分不退。"
+          : "收回该共享投流？";
+      if (!window.confirm(message)) return;
       try {
         await api(`/api/admin/portal/orders/${order.id}/revoke`, { method: "POST" });
         await loadPortalAdmin(true);
+        await loadAds(true);
         $("portal-orders-dialog").close();
-        toast("共享投流已收回");
+        toast("订单已收回");
       } catch (error) {
         toast(error.message, "error");
       }
@@ -8668,8 +8795,43 @@ function showPortalOrderDetail(order) {
   addMetric(grid, "下单预算", `${fmtNumber(Number(order.budget_ordered || 0))} TON`);
   addMetric(grid, "用户输入 CPM", order.cpm_input);
   addMetric(grid, "下单 CPM", order.cpm_ordered);
-  addMetric(grid, "已消耗", `${fmtNumber(Number(order.spent_budget || 0))} TON`);
-  addMetric(grid, "剩余预算", `${fmtNumber(Number(order.remaining_budget || 0))} TON`);
+  const transferOrder = order.source === "admin_transfer";
+  const transferFactor = Number(order.pricing_factor || 1) || 1;
+  addMetric(
+    grid,
+    transferOrder ? "上游已消耗" : "已消耗",
+    `${fmtNumber(Number(order.spent_budget || 0))} TON`
+  );
+  addMetric(
+    grid,
+    transferOrder ? "上游剩余预算" : "剩余预算",
+    `${fmtNumber(Number(order.remaining_budget || 0))} TON`
+  );
+  addMetric(grid, "来源", portalSourceLabel(order.source));
+  if (transferOrder) {
+    addMetric(
+      grid,
+      "用户看到消耗",
+      `${fmtNumber(Number(order.spent_budget || 0) / transferFactor)} TON`
+    );
+    addMetric(
+      grid,
+      "用户看到剩余",
+      `${fmtNumber(Number(order.remaining_budget || 0) / transferFactor)} TON`
+    );
+    addMetric(
+      grid,
+      "转让价（仅剩余）",
+      `${fmtNumber(Number(order.transfer_price_ton || 0))} TON`
+    );
+    addMetric(
+      grid,
+      "平台承担已消耗",
+      `${fmtNumber(Number(order.platform_subsidy_ton || 0))} TON`
+    );
+    addMetric(grid, "转让系数", order.pricing_factor || "—");
+    addMetric(grid, "转让时间", fmtTime(order.transferred_at));
+  }
   addMetric(grid, "曝光", fmtNumber(order.views));
   addMetric(grid, "点击", fmtNumber(order.clicks));
   body.append(grid);
@@ -8733,11 +8895,186 @@ async function submitPortalShare(event) {
         note: $("portal-share-note").value.trim(),
       }),
     });
-    showResult($("portal-share-result"), "共享成功，用户已可在用户中心管理该投流", false);
+    showResult($("portal-share-result"), "共享成功，用户现在只能查看和复制该投流", false);
     await loadPortalAdmin(true);
     toast("投流已共享给用户");
   } catch (error) {
     showResult($("portal-share-result"), error.message, true);
+  } finally {
+    withBusy(form, false);
+  }
+}
+
+async function openPortalTransferDialog(ad) {
+  if (ad.status === "active" && !ad.is_paused) {
+    toast("广告正在投放，请先暂停后再转让", "error");
+    return;
+  }
+  await ensurePortalAdminLoaded();
+  const form = $("portal-transfer-form");
+  form.reset();
+  const select = $("portal-transfer-user");
+  select.replaceChildren();
+  for (const user of state.portalAdminUsers) {
+    if (user.is_blocked) continue;
+    select.append(
+      new Option(
+        `${portalUserLabel(user)} · ${fmtNumber(Number(user.balance_ton || 0))} TON`,
+        String(user.id)
+      )
+    );
+  }
+  if (!select.options.length) {
+    toast("还没有可用的 Telegram 用户，请让用户先登录用户中心", "error");
+    return;
+  }
+  state.portalTransferAd = ad;
+  state.portalTransferQuote = null;
+  state.portalTransferRequest += 1;
+  $("portal-transfer-ad").textContent =
+    `${ad.title || "未命名广告"} · #${ad.ad_id} · ${ad.status_label || ad.status}`;
+  $("portal-transfer-result").hidden = true;
+  const quoteBox = $("portal-transfer-quote");
+  quoteBox.hidden = true;
+  quoteBox.replaceChildren();
+  $("portal-transfer-submit").disabled = true;
+  setBusyButton($("portal-transfer-submit"), false);
+  $("portal-transfer-dialog").showModal();
+  await refreshPortalTransferQuote();
+}
+
+async function refreshPortalTransferQuote() {
+  const ad = state.portalTransferAd;
+  const userId = $("portal-transfer-user").value;
+  if (!ad || !userId) return;
+  const request = state.portalTransferRequest + 1;
+  state.portalTransferRequest = request;
+  const box = $("portal-transfer-quote");
+  box.hidden = false;
+  box.replaceChildren(makeEl("p", "muted", "正在计算转让价…"));
+  $("portal-transfer-submit").disabled = true;
+  try {
+    const quote = await api(
+      `/api/admin/portal/orders/transfer-quote?account_id=${encodeURIComponent(
+        ad.account_id
+      )}&ad_id=${ad.ad_id}&user_id=${userId}`
+    );
+    if (request !== state.portalTransferRequest) return;
+    state.portalTransferQuote = quote;
+    renderPortalTransferQuote(quote);
+    $("portal-transfer-submit").disabled = !quote.can_transfer;
+    $("portal-transfer-submit").textContent = quote.can_transfer
+      ? `确认转让并扣 ${fmtNumber(Number(quote.transfer_price))} TON`
+      : "当前不能转让";
+  } catch (error) {
+    if (request !== state.portalTransferRequest) return;
+    state.portalTransferQuote = null;
+    box.replaceChildren(makeEl("p", "danger-text", error.message));
+    $("portal-transfer-submit").disabled = true;
+    $("portal-transfer-submit").textContent = "当前不能转让";
+  }
+}
+
+function renderPortalTransferQuote(quote) {
+  const box = $("portal-transfer-quote");
+  box.replaceChildren();
+  const grid = makeEl("div", "metric-grid");
+  addMetric(grid, "用户价系数", quote.factor);
+  addMetric(
+    grid,
+    "已消耗（平台承担）",
+    `${fmtNumber(Number(quote.spent_user))} TON`
+  );
+  addMetric(
+    grid,
+    "剩余预算（用户支付）",
+    `${fmtNumber(Number(quote.transfer_price))} TON`
+  );
+  addMetric(
+    grid,
+    "广告总预算（用户价）",
+    `${fmtNumber(Number(quote.budget_user))} TON`
+  );
+  addMetric(
+    grid,
+    "用户当前余额",
+    `${fmtNumber(Number(quote.user_balance))} TON`
+  );
+  addMetric(
+    grid,
+    "转让后余额",
+    `${fmtNumber(Number(quote.balance_after))} TON`
+  );
+  box.append(grid);
+  if (Number(quote.balance_after) < 0) {
+    box.append(
+      makeEl(
+        "p",
+        "danger-text",
+        "用户余额不足，转让后余额会变成负数；确认后仍会扣费。"
+      )
+    );
+  }
+  box.append(
+    makeEl(
+      "p",
+      "muted small-text",
+      `上游已消耗 ${quote.spent_upstream}，上游剩余 ${quote.remaining_upstream}；转让只收取剩余预算。`
+    )
+  );
+}
+
+async function submitPortalTransfer(event) {
+  event.preventDefault();
+  const ad = state.portalTransferAd;
+  const quote = state.portalTransferQuote;
+  if (!ad || !quote || !quote.can_transfer) {
+    toast("当前不能转让", "error");
+    return;
+  }
+  const userId = Number($("portal-transfer-user").value);
+  if (
+    !window.confirm(
+      `确认转让该广告？\n用户支付剩余预算：${fmtNumber(
+        Number(quote.transfer_price)
+      )} TON\n已消耗 ${fmtNumber(
+        Number(quote.spent_user)
+      )} TON 由平台承担\n转让后用户余额：${fmtNumber(
+        Number(quote.balance_after)
+      )} TON\n${
+        Number(quote.balance_after) < 0 ? "注意：用户余额将为负数。\n" : ""
+      }`
+    )
+  ) {
+    return;
+  }
+  const form = $("portal-transfer-form");
+  withBusy(form, true);
+  try {
+    const order = await api("/api/admin/portal/orders/transfer", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        account_id: ad.account_id,
+        ad_id: ad.ad_id,
+        user_id: userId,
+        note: $("portal-transfer-note").value.trim(),
+      }),
+    });
+    showResult(
+      $("portal-transfer-result"),
+      `转让成功：订单 #${order.id}，已扣用户 ${fmtNumber(
+        Number(quote.transfer_price)
+      )} TON；已消耗 ${fmtNumber(
+        Number(quote.spent_user)
+      )} TON 由平台承担。`,
+      false
+    );
+    await loadPortalAdmin(true);
+    await loadAds(true);
+    toast("广告已转让给用户");
+  } catch (error) {
+    showResult($("portal-transfer-result"), error.message, true);
   } finally {
     withBusy(form, false);
   }
@@ -8775,9 +9112,15 @@ for (const [closeId, dialogId] of [
   ["portal-orders-close", "portal-orders-dialog"],
   ["portal-share-close", "portal-share-dialog"],
   ["portal-share-cancel", "portal-share-dialog"],
+  ["portal-transfer-close", "portal-transfer-dialog"],
+  ["portal-transfer-cancel", "portal-transfer-dialog"],
 ]) {
   $(closeId).addEventListener("click", () => $(dialogId).close());
 }
 $("portal-balance-form").addEventListener("submit", submitPortalBalance);
 $("portal-links-form").addEventListener("submit", submitPortalLinks);
 $("portal-share-form").addEventListener("submit", submitPortalShare);
+$("portal-transfer-user").addEventListener("change", () =>
+  void refreshPortalTransferQuote()
+);
+$("portal-transfer-form").addEventListener("submit", submitPortalTransfer);

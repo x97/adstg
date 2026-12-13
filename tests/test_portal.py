@@ -227,6 +227,7 @@ class _FakeAds:
         account = next(
             item for item in self._accounts if item.account_id == account_id
         )
+        is_paused = bool(kwargs.get("is_paused"))
         ad = {
             "ad_id": ad_id,
             "account_id": account_id,
@@ -235,8 +236,8 @@ class _FakeAds:
             "currency": "Gram",
             "title": kwargs["title"],
             "text": kwargs["text"],
-            "status": "active",
-            "is_paused": False,
+            "status": "on_hold" if is_paused else "active",
+            "is_paused": is_paused,
             "promote_url": kwargs["promote_url"],
             "cpm": kwargs["cpm"],
             "spent_budget": 0,
@@ -439,6 +440,7 @@ async def _create_portal_order(
     *,
     title: str = "测试广告",
     budget: str = "10",
+    is_paused: bool = False,
 ) -> dict[str, Any]:
     return await service.create_order(
         int(user["id"]),
@@ -449,6 +451,7 @@ async def _create_portal_order(
         budget=budget,
         target_channels="@target_one",
         show_userpic=False,
+        is_paused=is_paused,
     )
 
 
@@ -1468,3 +1471,279 @@ async def test_portal_add_budget_requires_balance(tmp_path: Any) -> None:
         assert str(row["budget_input"]) == "99"
     finally:
         await store.close()
+
+
+async def test_admin_transfer_charges_only_remaining_budget(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        ads.ads[("acc-a", 9101)] = {
+            **_shared_ad(9101),
+            "status": "paused",
+            "is_paused": True,
+            "spent_budget": 1.2,
+            "remaining_budget": 0.4,
+        }
+        quote = await service.admin_transfer_quote(
+            "acc-a", 9101, int(user["id"])
+        )
+        assert quote["factor"] == "0.8"
+        assert quote["spent_user"] == "1.5"
+        assert quote["remaining_user"] == "0.5"
+        assert quote["budget_user"] == "2"
+        assert quote["transfer_price"] == "0.5"
+        assert quote["platform_subsidy"] == "1.5"
+
+        transferred = await service.admin_transfer_ad(
+            account_id="acc-a",
+            ad_id=9101,
+            user_id=int(user["id"]),
+            note="客户接手",
+        )
+        order_id = int(transferred["id"])
+        assert transferred["source"] == "admin_transfer"
+        assert transferred["transferred"] is True
+        assert transferred["read_only"] is False
+        assert transferred["can_delete"] is True
+        assert transferred["can_add_budget"] is True
+        assert transferred["budget_input"] == "2"
+        assert transferred["spent_budget"] == "1.2"
+        assert transferred["remaining_budget"] == "0.4"
+        assert transferred["transfer_price_ton"] == "0.5"
+        assert transferred["platform_subsidy_ton"] == "1.5"
+        assert transferred["pricing_factor"] == "0.8"
+
+        user_view = await service.get_order(int(user["id"]), order_id)
+        assert user_view["transferred"] is True
+        assert user_view["budget_input"] == "2"
+        assert user_view["spent_budget"] == "1.5"
+        assert user_view["remaining_budget"] == "0.5"
+
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "99.5"
+        transactions = await store.list_portal_transactions(int(user["id"]))
+        orders = [
+            item for item in transactions if item["kind"] == "order"
+        ]
+        assert orders[-1]["amount_ton"] == "-0.5"
+
+        deleted = await service.order_action(
+            int(user["id"]), order_id, "delete"
+        )
+        assert deleted["refund_ton"] == "0.5"
+        assert deleted["balance_ton"] == "100"
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        assert row["status"] == "deleted"
+    finally:
+        await store.close()
+
+
+async def test_admin_transfer_rejects_active_ad(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        ads.ads[("acc-a", 9102)] = {
+            **_shared_ad(9102),
+            "status": "active",
+            "is_paused": False,
+        }
+        with pytest.raises(ToolError) as error:
+            await service.admin_transfer_quote(
+                "acc-a", 9102, int(user["id"])
+            )
+        assert error.value.code == "PORTAL_AD_ACTIVE"
+    finally:
+        await store.close()
+
+
+async def test_admin_transfer_allows_negative_balance(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        await store.adjust_portal_balance(
+            int(user["id"]),
+            "-99.9",
+            kind="adjust",
+            description="drain",
+        )
+        ads.ads[("acc-a", 9103)] = {
+            **_shared_ad(9103),
+            "status": "paused",
+            "is_paused": True,
+            "spent_budget": 1.2,
+            "remaining_budget": 0.4,
+        }
+        transferred = await service.admin_transfer_ad(
+            account_id="acc-a",
+            ad_id=9103,
+            user_id=int(user["id"]),
+        )
+        assert transferred["transferred"] is True
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "-0.4"
+    finally:
+        await store.close()
+
+
+async def test_admin_revoke_transfer_refunds_remaining(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        ads.ads[("acc-a", 9104)] = {
+            **_shared_ad(9104),
+            "status": "paused",
+            "is_paused": True,
+            "spent_budget": 1.2,
+            "remaining_budget": 0.4,
+        }
+        transferred = await service.admin_transfer_ad(
+            account_id="acc-a",
+            ad_id=9104,
+            user_id=int(user["id"]),
+        )
+        order_id = int(transferred["id"])
+        revoked = await service.admin_revoke_share(order_id)
+        assert revoked["status"] == "revoked"
+        assert revoked["transferred"] is True
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "100"
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        assert row["revoked_at"] is not None
+    finally:
+        await store.close()
+
+
+async def test_portal_order_can_be_created_on_hold(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        created = await _create_portal_order(
+            service, user, link, is_paused=True
+        )
+        assert created["order"]["status"] == "paused"
+        create_calls = [call for call in ads.calls if call[0] == "create_ad"]
+        assert create_calls
+        kwargs = create_calls[-1][2]
+        assert kwargs["is_paused"] is True
+        assert kwargs["submit_for_review"] is False
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "90"
+    finally:
+        await store.close()
+
+
+async def test_portal_create_validates_link_and_newlines(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        bad_link = await store.create_portal_link(
+            title="坏链接",
+            url="ftp://example.test/ad",
+            kind="channel",
+            entity_id=9999,
+            username="bad_link",
+            source="test",
+        )
+        await store.assign_portal_link(int(user["id"]), int(bad_link["id"]))
+        with pytest.raises(ToolError) as error:
+            await service.create_order(
+                int(user["id"]),
+                link_id=int(bad_link["id"]),
+                title="测试广告",
+                text="这是一条测试广告文案",
+                cpm="2",
+                budget="10",
+                target_channels="@target_one",
+                show_userpic=False,
+            )
+        assert error.value.code == "ADS_URL_INVALID"
+
+        with pytest.raises(ToolError) as error:
+            await service.create_order(
+                int(user["id"]),
+                link_id=int(link["id"]),
+                title="测试广告",
+                text="第一行\n第二行",
+                cpm="2",
+                budget="10",
+                target_channels="@target_one",
+                show_userpic=False,
+            )
+        assert error.value.code == "ADS_TEXT_NEWLINES"
+
+        user_row = await store.get_portal_user(int(user["id"]))
+        assert user_row is not None
+        assert user_row["balance_ton"] == "100"
+    finally:
+        await store.close()
+
+
+def test_admin_transfer_api(tmp_path: Any) -> None:
+    settings = _settings(tmp_path)
+    store = ChannelStore(settings.channel_tool_db_path)
+    ads = _FakeAds()
+    ai = _FakeAI()
+
+    async def setup() -> dict[str, Any]:
+        await store.init()
+        user = await store.upsert_portal_user(
+            tg_user_id=77, username="transfer77", first_name="T"
+        )
+        await store.adjust_portal_balance(
+            int(user["id"]), 10, kind="recharge", description="seed"
+        )
+        return user
+
+    user = asyncio.run(setup())
+    app = _app(settings, store, ads, ai)
+    try:
+        with TestClient(app, base_url="https://testserver") as client:
+            ads.ads[("acc-a", 9201)] = {
+                **_shared_ad(9201),
+                "status": "paused",
+                "is_paused": True,
+                "spent_budget": 1.2,
+                "remaining_budget": 0.4,
+            }
+            assert client.post(
+                "/api/auth/login", json={"password": "test-password"}
+            ).status_code == 200
+            quote = client.get(
+                "/api/admin/portal/orders/transfer-quote",
+                params={
+                    "account_id": "acc-a",
+                    "ad_id": 9201,
+                    "user_id": int(user["id"]),
+                },
+            )
+            assert quote.status_code == 200
+            data = quote.json()["data"]
+            assert data["transfer_price"] == "0.5"
+            assert data["platform_subsidy"] == "1.5"
+            transferred = client.post(
+                "/api/admin/portal/orders/transfer",
+                json={
+                    "account_id": "acc-a",
+                    "ad_id": 9201,
+                    "user_id": int(user["id"]),
+                },
+            )
+            assert transferred.status_code == 200
+            order = transferred.json()["data"]
+            assert order["source"] == "admin_transfer"
+            assert order["transferred"] is True
+            assert order["transfer_price_ton"] == "0.5"
+            overview = client.get("/api/admin/portal/overview")
+            assert overview.status_code == 200
+            assert any(
+                item["id"] == order["id"]
+                for item in overview.json()["data"]["recent_orders"]
+            )
+    finally:
+        asyncio.run(store.close())

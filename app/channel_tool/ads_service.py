@@ -723,9 +723,11 @@ class AdsService:
         submit_for_review: bool = True,
     ) -> dict[str, Any]:
         account = await self._resolve_account(account_id)
-        clean_title = (title or "").strip()
-        clean_text = (text or "").strip()
-        clean_url = (promote_url or "").strip()
+        clean_title = validate_single_line(
+            (title or "").strip(), "广告标题"
+        )
+        clean_text = validate_single_line((text or "").strip(), "广告文案")
+        clean_url = validate_ad_url(promote_url)
         if not clean_title:
             raise ToolError("ADS_TITLE_REQUIRED", "请填写广告标题", status=400)
         if len(clean_title.encode("utf-8")) > _AD_TITLE_MAX_BYTES:
@@ -740,18 +742,6 @@ class AdsService:
             raise ToolError(
                 "ADS_TEXT_TOO_LONG",
                 "广告文案不能超过 160 个字符",
-                status=400,
-            )
-        if not re.match(r"^(https?://|tg://)", clean_url, re.IGNORECASE):
-            raise ToolError(
-                "ADS_URL_INVALID",
-                "推广链接必须以 https://、http:// 或 tg:// 开头",
-                status=400,
-            )
-        if len(clean_url) > _AD_URL_MAX:
-            raise ToolError(
-                "ADS_URL_TOO_LONG",
-                "推广链接不能超过 256 个字符",
                 status=400,
             )
         channels = parse_target_channels(channel_links)
@@ -885,7 +875,9 @@ class AdsService:
     ) -> dict[str, Any]:
         if ad_id <= 0:
             raise ToolError("ADS_AD_INVALID", "广告 ID 不正确", status=400)
-        clean_title = (title or "").strip()
+        clean_title = validate_single_line(
+            (title or "").strip(), "广告标题"
+        )
         if not clean_title:
             raise ToolError("ADS_TITLE_REQUIRED", "请填写广告标题", status=400)
         if len(clean_title.encode("utf-8")) > _AD_TITLE_MAX_BYTES:
@@ -919,9 +911,21 @@ class AdsService:
     ) -> dict[str, Any]:
         if ad_id <= 0:
             raise ToolError("ADS_AD_INVALID", "广告 ID 不正确", status=400)
-        clean_title = title.strip() if title is not None else None
-        clean_text = text.strip() if text is not None else None
-        clean_url = promote_url.strip() if promote_url is not None else None
+        clean_title = (
+            validate_single_line(title.strip(), "广告标题")
+            if title is not None
+            else None
+        )
+        clean_text = (
+            validate_single_line(text.strip(), "广告文案")
+            if text is not None
+            else None
+        )
+        clean_url = (
+            validate_ad_url(promote_url)
+            if promote_url is not None
+            else None
+        )
         if clean_title is not None:
             if not clean_title:
                 raise ToolError("ADS_TITLE_REQUIRED", "请填写广告标题", status=400)
@@ -938,19 +942,6 @@ class AdsService:
                 raise ToolError(
                     "ADS_TEXT_TOO_LONG",
                     "广告文案不能超过 160 个字符",
-                    status=400,
-                )
-        if clean_url is not None:
-            if not re.match(r"^(https?://|tg://)", clean_url, re.IGNORECASE):
-                raise ToolError(
-                    "ADS_URL_INVALID",
-                    "推广链接必须以 https://、http:// 或 tg:// 开头",
-                    status=400,
-                )
-            if len(clean_url) > _AD_URL_MAX:
-                raise ToolError(
-                    "ADS_URL_TOO_LONG",
-                    "推广链接不能超过 256 个字符",
                     status=400,
                 )
         if cpm is not None:
@@ -1198,6 +1189,33 @@ def parse_target_channel(value: str) -> str:
             status=400,
         )
     return f"@{name}"
+
+
+def validate_single_line(value: str, label: str = "广告文案") -> str:
+    if "\r" in value or "\n" in value:
+        raise ToolError(
+            "ADS_TEXT_NEWLINES",
+            f"{label}不能包含换行，请使用空格代替",
+            status=400,
+        )
+    return value
+
+
+def validate_ad_url(value: str) -> str:
+    clean = (value or "").strip()
+    if not re.match(r"^(https?://|tg://)", clean, re.IGNORECASE):
+        raise ToolError(
+            "ADS_URL_INVALID",
+            "推广链接必须以 https://、http:// 或 tg:// 开头",
+            status=400,
+        )
+    if len(clean) > _AD_URL_MAX:
+        raise ToolError(
+            "ADS_URL_TOO_LONG",
+            "推广链接不能超过 256 个字符",
+            status=400,
+        )
+    return clean
 
 
 def parse_target_channels(value: str) -> list[str]:

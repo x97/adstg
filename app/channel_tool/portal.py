@@ -171,6 +171,22 @@ class PortalService:
         # Keep at least nine decimals for tiny CPM bids.
         return to_money(product)
 
+    def _factor_for(self, order: dict[str, Any]) -> Decimal:
+        """Return the pricing factor stored with an order.
+
+        Older portal orders have no stored factor and fall back to the global
+        setting. Admin-transfer orders record the factor at transfer time so
+        future setting changes never alter their display or refunds.
+        """
+        if str(order.get("source") or "") == "admin_share":
+            return Decimal("1")
+        raw = str(order.get("pricing_factor") or "").strip()
+        if raw:
+            factor = to_money(raw)
+            if factor > 0:
+                return factor
+        return self._factor()
+
     def _display_amount(
         self, order: dict[str, Any], value: object
     ) -> Decimal:
@@ -178,7 +194,7 @@ class PortalService:
         raw = to_money(value)
         if str(order.get("source") or "") == "admin_share":
             return raw
-        factor = self._factor()
+        factor = self._factor_for(order)
         if factor <= 0:
             return raw
         return to_money(raw / factor)
@@ -267,6 +283,7 @@ class PortalService:
         status = str(row.get("status") or "")
         source = str(row.get("source") or "")
         shared = source == "admin_share"
+        transferred = source == "admin_transfer"
         budget_input = to_money(row.get("budget_input") or "0")
         if admin:
             spent_display = to_money(row.get("spent_budget") or "0")
@@ -315,6 +332,20 @@ class PortalService:
             "read_only": shared,
             "locked_content": bool(row.get("copy_of_order_id")),
             "shared": shared,
+            "transferred": transferred,
+            "transfer_price_ton": money_str(
+                row.get("transfer_price_ton") or "0"
+            ),
+            "transfer_spent_ton": money_str(
+                row.get("transfer_spent_ton") or "0"
+            ),
+            "transfer_remaining_ton": money_str(
+                row.get("transfer_remaining_ton") or "0"
+            ),
+            "platform_subsidy_ton": money_str(
+                row.get("platform_subsidy_ton") or "0"
+            ),
+            "transferred_at": row.get("transferred_at"),
             "currency": self._currency(),
         }
         if admin:
@@ -333,6 +364,9 @@ class PortalService:
                     ),
                     "error": str(row.get("error") or ""),
                     "shared_note": str(row.get("shared_note") or ""),
+                    "pricing_factor": money_str(
+                        row.get("pricing_factor") or "0"
+                    ),
                     "owner_tg_user_id": row.get("owner_tg_user_id"),
                     "owner_username": str(row.get("owner_username") or ""),
                     "owner_first_name": str(
@@ -811,6 +845,7 @@ class PortalService:
         photo_data: bytes | None = None,
         show_userpic: bool = False,
         copy_of_order_id: int | None = None,
+        is_paused: bool = False,
     ) -> dict[str, Any]:
         user = await self._user(user_id)
         link = await self._store.get_portal_link(link_id)
@@ -829,11 +864,18 @@ class PortalService:
                 "请填写并解析至少一个目标频道",
                 status=400,
             )
-        from app.channel_tool.ads_service import parse_target_channels
+        from app.channel_tool.ads_service import (
+            parse_target_channels,
+            validate_ad_url,
+            validate_single_line,
+        )
 
         targets = parse_target_channels(raw_targets)
-        clean_title = (title or "").strip()
-        clean_text = (text or "").strip()
+        link_url = validate_ad_url(str(link.get("url") or ""))
+        clean_title = validate_single_line(
+            (title or "").strip(), "订单名称/广告标题"
+        )
+        clean_text = validate_single_line((text or "").strip(), "广告文案")
         if not clean_title:
             raise ToolError("PORTAL_TITLE_REQUIRED", "请填写订单名称", status=400)
         if len(clean_title.encode("utf-8")) > _PORTAL_AD_TITLE_MAX_BYTES:
@@ -938,14 +980,14 @@ class PortalService:
                 copy_of_order_id=copy_of_order_id,
                 link_id=int(link["id"]),
                 link_title=str(link.get("title") or ""),
-                link_url=str(link.get("url") or ""),
+                link_url=link_url,
                 ads_account_id=account_id,
                 ads_token_id=int(getattr(account, "token_row_id", 0) or 0)
                 or None,
                 ads_account_title=str(getattr(account, "title", "") or ""),
                 the_title=clean_title,
                 text=clean_text,
-                promote_url=str(link.get("url") or ""),
+                promote_url=link_url,
                 target_channels="\n".join(targets),
                 photo_asset_id=asset_id,
                 photo_url="",
@@ -954,6 +996,7 @@ class PortalService:
                 cpm_ordered=ordered_cpm,
                 budget_ordered=ordered_budget,
                 status="creating",
+                pricing_factor=self._factor(),
                 debit_amount=clean_budget,
                 debit_description=f"投流下单：{link.get('title') or '推广链接'}",
             )
@@ -981,15 +1024,15 @@ class PortalService:
                 account_id,
                 title=clean_title,
                 text=clean_text,
-                promote_url=str(link.get("url") or ""),
+                promote_url=link_url,
                 cpm=float(ordered_cpm),
                 initial_budget=float(ordered_budget),
                 channel_links="\n".join(targets),
                 photo_data=photo_data,
                 show_userpic=bool(show_userpic and not photo_data),
                 impression_frequency=impression_frequency,
-                is_paused=False,
-                submit_for_review=True,
+                is_paused=is_paused,
+                submit_for_review=not is_paused,
             )
         except Exception as exc:  # noqa: BLE001 - refund before re-raising
             await self._release_action(event)
@@ -1048,6 +1091,7 @@ class PortalService:
         budget: object,
         target_channels: str = "",
         impression_frequency: int | None = None,
+        is_paused: bool = False,
     ) -> dict[str, Any]:
         """Copy a shared official ad into a user-owned order.
 
@@ -1105,6 +1149,7 @@ class PortalService:
             photo_data=photo_data,
             show_userpic=not photo_data,
             copy_of_order_id=shared_order_id,
+            is_paused=is_paused,
         )
 
     async def add_order_budget(
@@ -1174,7 +1219,7 @@ class PortalService:
                 f"余额不足：追加预算需要 {money_str(delta)} TON",
                 status=400,
             )
-        factor = self._factor() or Decimal("1")
+        factor = self._factor_for(order) or Decimal("1")
         delta_ordered = to_money(delta * factor)
         try:
             before = await self._ads.get_ad(account_id, ad_id)
@@ -1339,8 +1384,8 @@ class PortalService:
         self, order: dict[str, Any], *, remaining: object = None
     ) -> dict[str, Any]:
         refund = Decimal("0")
-        if str(order.get("source") or "") == "portal":
-            factor = self._factor() or Decimal("1")
+        if str(order.get("source") or "") in {"portal", "admin_transfer"}:
+            factor = self._factor_for(order) or Decimal("1")
             raw_remaining = (
                 remaining
                 if remaining is not None
@@ -1515,8 +1560,8 @@ class PortalService:
                 )
             result = await self._ads.delete_ad(account_id, ad_id)
             refund = Decimal("0")
-            if str(order.get("source") or "") == "portal":
-                factor = self._factor() or Decimal("1")
+            if str(order.get("source") or "") in {"portal", "admin_transfer"}:
+                factor = self._factor_for(order) or Decimal("1")
                 returned = to_money(result.get("returned_budget") or "0")
                 refund = min(
                     to_money(order.get("budget_input") or "0"),
@@ -1584,8 +1629,16 @@ class PortalService:
             raise ToolError(
                 "PORTAL_ADS_UNAVAILABLE", "投流服务暂不可用", status=503
             )
+        from app.channel_tool.ads_service import validate_single_line
+
         clean_title = title.strip() if title is not None else None
         clean_text = text.strip() if text is not None else None
+        if clean_title is not None:
+            clean_title = validate_single_line(
+                clean_title, "订单名称/广告标题"
+            )
+        if clean_text is not None:
+            clean_text = validate_single_line(clean_text, "广告文案")
         clean_cpm: Decimal | None = None
         ordered_cpm: Decimal | None = None
         if cpm is not None:
@@ -1602,14 +1655,13 @@ class PortalService:
                 raise ToolError(
                     "PORTAL_CPM_TOO_HIGH", "CPM 超出允许范围", status=400
                 )
-            ordered_cpm = (
-                clean_cpm
-                if str(order.get("source") or "") == "admin_share"
-                else max(
-                    self._ordered(clean_cpm),
+            if str(order.get("source") or "") == "admin_share":
+                ordered_cpm = clean_cpm
+            else:
+                ordered_cpm = max(
+                    to_money(clean_cpm * self._factor_for(order)),
                     to_money(self._settings.portal_min_ordered_cpm_gram),
                 )
-            )
         if all(
             value is None
             for value in (clean_title, clean_text, clean_cpm, impression_frequency)
@@ -1690,6 +1742,7 @@ class PortalService:
             "stats": stats,
             "recent_orders": [self._public_order(row, admin=True) for row in orders],
             "config": await self.public_config(),
+            "order_factor": money_str(self._factor()),
         }
 
     async def admin_list_orders(
@@ -2175,18 +2228,274 @@ class PortalService:
         )
         return self._public_order(updated or order, admin=True)
 
+    async def _transfer_plan(
+        self, account_id: str, ad_id: int, user_id: int
+    ) -> dict[str, Any]:
+        """Validate a transfer and calculate the user-facing amounts."""
+        if self._ads is None:
+            raise ToolError(
+                "PORTAL_ADS_UNAVAILABLE", "投流服务暂不可用", status=503
+            )
+        user = await self._store.get_portal_user(user_id)
+        if user is None:
+            raise ToolError("PORTAL_USER_NOT_FOUND", "用户不存在", status=404)
+        if int(ad_id) <= 0 or not account_id:
+            raise ToolError("PORTAL_AD_INVALID", "广告参数不正确", status=400)
+        existing = await self._store.get_active_transfer_order(
+            account_id, int(ad_id)
+        )
+        if existing is not None:
+            owner = (
+                f"@{existing.get('owner_username')}"
+                if existing.get("owner_username")
+                else str(existing.get("owner_tg_user_id") or "")
+            )
+            raise ToolError(
+                "PORTAL_AD_ALREADY_TRANSFERRED",
+                f"该广告已转让给用户 {owner}",
+                status=409,
+            )
+        shared = await self._store.find_shared_portal_order(
+            account_id, int(ad_id)
+        )
+        if shared is not None:
+            owner = (
+                f"@{shared.get('owner_username')}"
+                if shared.get("owner_username")
+                else str(shared.get("owner_tg_user_id") or "")
+            )
+            raise ToolError(
+                "PORTAL_AD_ALREADY_SHARED",
+                f"该广告已共享或转让给用户 {owner}",
+                status=409,
+            )
+        ad = await self._ads.get_ad(account_id, int(ad_id))
+        if ad is None:
+            raise ToolError(
+                "PORTAL_AD_NOT_FOUND", "广告不存在或不属于该账号", status=404
+            )
+        status = self._local_status(ad)
+        if status == "active":
+            raise ToolError(
+                "PORTAL_AD_ACTIVE",
+                "广告正在投放，请先暂停后再转让",
+                status=409,
+            )
+        if status == "declined":
+            raise ToolError(
+                "PORTAL_AD_DECLINED",
+                "审核未通过的广告不能转让，请先修改或删除",
+                status=409,
+            )
+        if status not in {
+            "paused",
+            "in_review",
+            "ready_for_review",
+            "on_hold",
+            "stopped",
+        }:
+            raise ToolError(
+                "PORTAL_AD_STATUS_INVALID",
+                "当前状态的广告不能转让",
+                status=409,
+            )
+        factor = self._factor()
+        if factor <= 0:
+            factor = Decimal("1")
+        spent_up = to_money(ad.get("spent_budget") or "0")
+        remaining_up = to_money(ad.get("remaining_budget") or "0")
+        cpm_up = to_money(ad.get("cpm") or "0")
+        if remaining_up <= 0:
+            raise ToolError(
+                "PORTAL_AD_NO_REMAINING",
+                "广告没有可转让的剩余预算",
+                status=409,
+            )
+        spent_user = to_money(spent_up / factor)
+        remaining_user = to_money(remaining_up / factor)
+        total_user = to_money((spent_up + remaining_up) / factor)
+        cpm_user = to_money(cpm_up / factor)
+        price = remaining_user
+        balance = to_money(user.get("balance_ton") or "0")
+        return {
+            "account_id": account_id,
+            "ad_id": int(ad.get("ad_id") or ad_id),
+            "title": str(ad.get("title") or ""),
+            "status": status,
+            "status_label": _order_status_label(status),
+            "factor": money_str(factor),
+            "cpm_upstream": money_str(cpm_up),
+            "cpm_user": money_str(cpm_user),
+            "spent_upstream": money_str(spent_up),
+            "spent_user": money_str(spent_user),
+            "remaining_upstream": money_str(remaining_up),
+            "remaining_user": money_str(remaining_user),
+            "budget_user": money_str(total_user),
+            "budget_upstream": money_str(spent_up + remaining_up),
+            "transfer_price": money_str(price),
+            "platform_subsidy": money_str(spent_user),
+            "user_id": int(user_id),
+            "user_balance": money_str(balance),
+            "balance_after": money_str(balance - price),
+            "can_transfer": True,
+            "_ad": ad,
+            "_user": user,
+            "_factor": factor,
+            "_price": price,
+            "_spent_up": spent_up,
+            "_remaining_up": remaining_up,
+            "_spent_user": spent_user,
+            "_remaining_user": remaining_user,
+            "_total_user": total_user,
+            "_cpm_user": cpm_user,
+        }
+
+    async def admin_transfer_quote(
+        self, account_id: str, ad_id: int, user_id: int
+    ) -> dict[str, Any]:
+        plan = await self._transfer_plan(account_id, ad_id, user_id)
+        return {
+            key: value
+            for key, value in plan.items()
+            if not key.startswith("_")
+        }
+
+    async def admin_transfer_ad(
+        self,
+        *,
+        account_id: str,
+        ad_id: int,
+        user_id: int,
+        note: str = "",
+    ) -> dict[str, Any]:
+        plan = await self._transfer_plan(account_id, ad_id, user_id)
+        ad = plan["_ad"]
+        photo = ad.get("photo")
+        photo_url = (
+            str(photo.get("photo_url") or "") if isinstance(photo, dict) else ""
+        )
+        decline = ad.get("decline_reason")
+        decline_text = (
+            json.dumps(decline, ensure_ascii=False)
+            if isinstance(decline, dict)
+            else ""
+        )
+        price = plan["_price"]
+        try:
+            order, _ = await self._store.create_portal_order(
+                user_id=user_id,
+                source="admin_transfer",
+                link_id=None,
+                link_title="官方转让",
+                link_url=str(ad.get("promote_url") or ""),
+                ads_account_id=str(ad.get("account_id") or account_id),
+                ads_token_id=int(ad.get("token_id") or 0) or None,
+                ads_account_title=str(ad.get("account_title") or ""),
+                ad_id=int(ad.get("ad_id") or ad_id),
+                the_title=str(ad.get("title") or ""),
+                text=str(ad.get("text") or ""),
+                promote_url=str(ad.get("promote_url") or ""),
+                target_channels="",
+                photo_asset_id=None,
+                photo_url=photo_url,
+                cpm_input=plan["_cpm_user"],
+                budget_input=plan["_total_user"],
+                cpm_ordered=plan["cpm_upstream"],
+                budget_ordered=plan["budget_upstream"],
+                status=plan["status"],
+                upstream_status=str(ad.get("status") or ""),
+                shared_note=note[:500],
+                pricing_factor=plan["factor"],
+                transfer_price_ton=plan["transfer_price"],
+                transfer_spent_ton=plan["spent_user"],
+                transfer_remaining_ton=plan["remaining_user"],
+                platform_subsidy_ton=plan["platform_subsidy"],
+                transferred_at=_now(),
+                debit_amount=price,
+                debit_description=(
+                    f"管理员转让广告 #{plan['ad_id']}："
+                    f"已消耗 {plan['spent_user']} 由平台承担，"
+                    f"仅支付剩余 {plan['transfer_price']}"
+                ),
+                allow_negative=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - map the unique-index race
+            if "UNIQUE" in str(exc).upper():
+                raise ToolError(
+                    "PORTAL_AD_ALREADY_TRANSFERRED",
+                    "该广告已被转让",
+                    status=409,
+                ) from None
+            raise
+        updated = await self._store.update_portal_order(
+            int(order["id"]),
+            spent_budget=plan["spent_upstream"],
+            remaining_budget=plan["remaining_upstream"],
+            views=int(ad.get("views") or 0),
+            clicks=int(ad.get("clicks") or 0),
+            opens=int(ad.get("opens") or 0),
+            decline_reason=decline_text,
+            last_synced_at=_now(),
+        )
+        return self._public_order(updated or order, admin=True)
+
+    async def admin_transfer_index(self) -> dict[tuple[str, int], dict[str, Any]]:
+        rows = await self._store.list_active_transfer_orders()
+        index: dict[tuple[str, int], dict[str, Any]] = {}
+        for row in rows:
+            account_id = str(row.get("ads_account_id") or "")
+            ad_id = int(row.get("ad_id") or 0)
+            if account_id and ad_id:
+                index[(account_id, ad_id)] = self._public_order(row, admin=True)
+        return index
+
+    async def admin_transferred_order(
+        self, account_id: str, ad_id: int
+    ) -> dict[str, Any] | None:
+        row = await self._store.get_active_transfer_order(account_id, ad_id)
+        return self._public_order(row, admin=True) if row else None
+
     async def admin_revoke_share(self, order_id: int) -> dict[str, Any]:
         order = await self._store.get_portal_order(order_id)
         if order is None:
             raise ToolError("PORTAL_ORDER_NOT_FOUND", "投流订单不存在", status=404)
-        if str(order.get("source") or "") != "admin_share":
+        source = str(order.get("source") or "")
+        if source not in {"admin_share", "admin_transfer"}:
             raise ToolError(
-                "PORTAL_ORDER_NOT_SHARED", "该订单不是共享投流", status=400
+                "PORTAL_ORDER_NOT_SHARED", "该订单不是共享或转让投流", status=400
             )
-        updated = await self._store.update_portal_order(
-            order_id,
-            status="revoked",
-            revoked_at=_now(),
+        if source == "admin_share":
+            updated = await self._store.update_portal_order(
+                order_id,
+                status="revoked",
+                revoked_at=_now(),
+            )
+            return self._public_order(updated or order, admin=True)
+        remaining_up = to_money(order.get("remaining_budget") or "0")
+        if self._ads is not None:
+            account_id = str(order.get("ads_account_id") or "")
+            ad_id = int(order.get("ad_id") or 0)
+            if account_id and ad_id:
+                try:
+                    ad = await self._ads.get_ad(account_id, ad_id)
+                except Exception:  # noqa: BLE001 - keep the cached value
+                    ad = None
+                if ad is not None:
+                    remaining_up = to_money(ad.get("remaining_budget") or "0")
+        factor = self._factor_for(order) or Decimal("1")
+        refund = min(
+            to_money(order.get("budget_input") or "0"),
+            to_money(remaining_up / factor),
+        )
+        updated, _user, _transaction, _actual = (
+            await self._store.close_portal_order(
+                order_id,
+                refund=refund,
+                upstream_status="revoked",
+                reason=f"管理员收回转让 #{order_id}，退还剩余预算",
+                final_status="revoked",
+                revoked=True,
+            )
         )
         return self._public_order(updated or order, admin=True)
 
