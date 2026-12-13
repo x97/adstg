@@ -1,7 +1,6 @@
 "use strict";
 
 (() => {
-  const LOGOUT_FLAG = "adstg_portal_logged_out";
   const splash = document.getElementById("mini-login-splash");
   const splashStatus = document.getElementById("mini-login-status");
   const splashError = document.getElementById("mini-login-error");
@@ -11,30 +10,10 @@
     telegram && typeof telegram.initData === "string"
       ? telegram.initData.trim()
       : "";
-  const params = new URLSearchParams(window.location.search);
-  const urlLoggedOut = params.get("logout") === "1";
-  if (urlLoggedOut) {
-    try {
-      window.history.replaceState(
-        null,
-        "",
-        window.location.pathname + window.location.hash
-      );
-    } catch (error) {
-      /* Keep the current URL if the history API is unavailable. */
-    }
-  }
-  let storedLoggedOut = false;
-  try {
-    storedLoggedOut =
-      window.sessionStorage.getItem(LOGOUT_FLAG) === "1";
-  } catch (error) {
-    /* Private browsing may disable sessionStorage. */
-  }
-  const loggedOut = urlLoggedOut || storedLoggedOut;
+  let authenticated = false;
 
   function dismissSplash() {
-    document.documentElement.classList.remove("tg-mini-app");
+    document.body.classList.remove("mini-login-open");
     if (splash) splash.hidden = true;
   }
 
@@ -48,10 +27,14 @@
   }
 
   async function loginFromTelegram() {
-    if (splash) {
-      document.documentElement.classList.add("tg-mini-app");
-      splash.hidden = false;
+    document.body.classList.add("mini-login-open");
+    if (splashStatus) splashStatus.textContent = "正在通过 Telegram 安全登录…";
+    if (splashError) {
+      splashError.textContent = "";
+      splashError.hidden = true;
     }
+    if (splashContinue) splashContinue.hidden = true;
+    if (splash) splash.hidden = false;
     try {
       const response = await fetch("/portal/api/auth/telegram/webapp", {
         method: "POST",
@@ -64,11 +47,6 @@
       });
       const payload = await response.json().catch(() => null);
       if (response.ok && payload?.ok === true) {
-        try {
-          window.sessionStorage.removeItem(LOGOUT_FLAG);
-        } catch (error) {
-          /* Ignore storage failures after a successful login. */
-        }
         window.location.replace("/portal");
         return;
       }
@@ -90,15 +68,20 @@
     }
   }
 
-  const autoLogin = Boolean(initData) && !loggedOut;
-  if (autoLogin) {
-    void loginFromTelegram();
-  } else {
-    dismissSplash();
-  }
   if (splashContinue) {
     splashContinue.addEventListener("click", dismissSplash);
   }
+
+  // Mini App users browse the landing page first; clicking a portal CTA
+  // performs the Telegram login and shows the Mini App splash.
+  document.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const link = target.closest('a[href="/portal"]');
+    if (!link || authenticated || !initData) return;
+    event.preventDefault();
+    void loginFromTelegram();
+  });
 
   const actions = document.querySelector(".nav-actions");
   if (!actions) return;
@@ -153,6 +136,7 @@
       if (!payload || payload.ok !== true) return;
       const data = payload.data || {};
       const user = data.user;
+      authenticated = Boolean(data.authenticated);
       if (!data.authenticated || !user || !actions.isConnected) return;
 
       const enter = document.createElement("a");

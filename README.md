@@ -98,8 +98,9 @@ Telegram WebApp 的 `initData` 自动验证并直接登录，无需再次点击�
    URL 可填 `https://www.adstg.org/`（首页）或 `https://www.adstg.org/portal`；
 2. 或在 @BotFather 用 `/newapp` 创建 Mini App，Web App URL 同样可填
    `https://www.adstg.org/`，然后用 `t.me/<bot>/<shortname>` 打开；
-3. 从首页打开时，小程序会显示专属登录动画，自动登录后进入用户中心；用户主动
-   退出登录后会回到 `https://www.adstg.org/`；
+3. 小程序打开时默认停留在官网首页；点击「开始投放」等进入用户中心的按钮时才显示
+   专属登录动画、自动登录并进入用户中心；用户主动退出登录后会回到
+   `https://www.adstg.org/`；
 4. 必须通过机器人菜单按钮或小程序入口打开。聊天里的普通网页链接、外部浏览器不会
    注入 `initData`，会回退到授权登录；
 5. 该机器人的 Token 必须与后台「授权登录」里保存的登录机器人 Token 一致。

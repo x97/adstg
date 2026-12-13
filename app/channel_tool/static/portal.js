@@ -3,10 +3,35 @@
 (() => {
   const $ = (id) => document.getElementById(id);
 
-  try {
-    window.sessionStorage.removeItem("adstg_portal_logged_out");
-  } catch (error) {
-    /* Storage may be disabled in private browsing. */
+  const telegram = window.Telegram && window.Telegram.WebApp;
+  const telegramInApp = Boolean(
+    telegram &&
+      (String(telegram.initData || "").trim() ||
+        (telegram.platform && telegram.platform !== "unknown"))
+  );
+  if (telegram) {
+    try {
+      telegram.ready();
+      telegram.expand();
+    } catch (error) {
+      /* Older Telegram clients may not expose these helpers. */
+    }
+  }
+
+  function openTelegramLink(anchor) {
+    if (!anchor) return;
+    anchor.addEventListener("click", (event) => {
+      const url = anchor.href || "";
+      if (
+        !telegramInApp ||
+        typeof telegram.openTelegramLink !== "function" ||
+        !/^https:\/\/(?:t\.me|telegram\.me)\//i.test(url)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      telegram.openTelegramLink(url);
+    });
   }
 
   const STATUS_CLASS = {
@@ -547,6 +572,18 @@
     $("budget-hint").textContent = `最低 ${fmtMoney(config.min_budget_gram)} TON · 消耗完自动停止`;
     $("create-cpm").min = String(config.min_cpm_gram || "0.1");
     $("create-budget").min = String(config.min_budget_gram || "1");
+    const contact = $("create-links-contact");
+    if (contact) {
+      const username = String(config.support_username || "").replace(/^@/, "");
+      const url =
+        config.support_url || (username ? `https://t.me/${username}` : "");
+      if (url) {
+        contact.href = url;
+        contact.hidden = false;
+      } else {
+        contact.hidden = true;
+      }
+    }
     updateCost();
   }
 
@@ -1999,14 +2036,7 @@
       } catch (error) {
         /* The cookie is cleared locally either way. */
       }
-      let stored = false;
-      try {
-        window.sessionStorage.setItem("adstg_portal_logged_out", "1");
-        stored = true;
-      } catch (error) {
-        /* Fall back to a query flag when storage is unavailable. */
-      }
-      window.location.replace(stored ? "/" : "/?logout=1");
+      window.location.replace("/");
     });
 
     $("portal-user-chip").addEventListener("click", () => {
@@ -2049,6 +2079,8 @@
       scheduleSaveDraft();
     });
     $("create-ai-open").addEventListener("click", openAiDialog);
+    openTelegramLink($("create-links-contact"));
+    openTelegramLink($("recharge-contact"));
     $("create-form").addEventListener("submit", submitOrder);
     $("create-copy-exit").addEventListener("click", () => resetCopyMode(true));
     $("create-targets-parse").addEventListener("click", () => void parseTargets());

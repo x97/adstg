@@ -9,26 +9,6 @@
   <meta property="og:description" content="Telegram 官方合作伙伴，官方投放、官方审核。CPM 自主出价，预算透明可控，AI 一键生成广告素材。">
   <title>TG流量引擎 · Telegram Ads 增长平台</title>
   <link rel="icon" type="image/png" href="/favicon.png">
-  <script>
-    (function () {
-      var loggedOut = /[?&]logout=1(?:&|$)/.test(window.location.search);
-      if (!loggedOut) {
-        try {
-          loggedOut =
-            window.sessionStorage.getItem("adstg_portal_logged_out") === "1";
-        } catch (error) {
-          /* Ignore storage failures. */
-        }
-      }
-      if (
-        !loggedOut &&
-        (window.TelegramWebviewProxy ||
-          /(?:^|[#&])tgWebAppData=/.test(window.location.hash))
-      ) {
-        document.documentElement.classList.add("tg-mini-app");
-      }
-    })();
-  </script>
   <link rel="stylesheet" href="/landing.css">
 </head>
 <body class="landing">

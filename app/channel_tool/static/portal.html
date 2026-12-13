@@ -35,7 +35,7 @@
         <span>余额</span>
         <strong id="header-balance">— TON</strong>
       </div>
-      <button type="button" class="portal-recharge-chip" data-open-recharge>充值</button>
+      <button type="button" class="portal-recharge-chip" data-open-recharge>充值/客服</button>
       <button type="button" id="portal-user-chip" class="portal-user-chip" aria-label="账户信息">
         <span id="portal-avatar" class="portal-avatar">TG</span>
         <span class="portal-user-meta">
@@ -63,9 +63,11 @@
       <div class="portal-balance-card">
         <div class="balance-card-main">
           <span class="balance-label">可用余额</span>
-          <strong class="balance-value"><span id="dashboard-balance">—</span><small> TON</small></strong>
+          <div class="balance-value-row">
+            <strong class="balance-value"><span id="dashboard-balance">—</span><small> TON</small></strong>
+            <button type="button" class="portal-btn primary small balance-recharge" data-open-recharge>充值</button>
+          </div>
           <span class="balance-hint">Gram 与 TON 1:1 计价 · 在线充值暂未开放，请联系客服充值</span>
-          <button type="button" class="portal-btn primary small balance-recharge" data-open-recharge>充值</button>
         </div>
         <div class="balance-card-side">
           <div><span>累计消耗</span><strong id="dashboard-spent">—</strong></div>
@@ -148,35 +150,16 @@
             <div id="create-links" class="create-links"></div>
             <div id="create-link-detail" class="create-link-detail" hidden></div>
             <p id="create-links-empty" class="portal-empty" hidden>
-              暂无可用的推广链接。请联系客服为你分配投放链接。            </p>
+              暂无可用的推广链接，请联系客服为你分配投放链接：
+              <a id="create-links-contact" class="portal-inline-link"
+                 href="https://t.me/adstgkf" target="_blank"
+                 rel="noreferrer">私聊客服</a>
+            </p>
           </section>
 
           <section class="portal-form-card">
             <div class="form-card-head">
               <span class="form-step">02</span>
-              <div><h2>目标频道</h2><p>广告会展示在你填写的 Telegram 公开频道中</p></div>
-              <button type="button" class="info-dot" data-tip="目标频道是广告的展示位置。填写多个公开频道链接后点击“解析”，系统会一次性校验并生成可删除的气泡。">?</button>
-            </div>
-            <label class="portal-field">
-              <span class="portal-label">频道链接
-                <em>每行一个，支持 t.me 链接或 @username</em>
-              </span>
-              <textarea id="create-targets" rows="2" maxlength="20000"
-                        placeholder="https://t.me/channel_one&#10;@channel_two"></textarea>
-            </label>
-            <div class="target-parse-row">
-              <span class="target-parse-hint">填写后点击解析，确认频道有效</span>
-              <button type="button" id="create-targets-parse" class="portal-btn soft">
-                解析频道
-              </button>
-            </div>
-            <div id="create-target-chips" class="target-chips"></div>
-            <div id="create-target-error" class="portal-result error" hidden></div>
-          </section>
-
-          <section class="portal-form-card">
-            <div class="form-card-head">
-              <span class="form-step">03</span>
               <div><h2>广告内容</h2></div>
             </div>
             <label class="portal-field">
@@ -226,6 +209,29 @@
                 没有图片时显示推广对象头像
               </label>
             </div>
+          </section>
+
+          <section class="portal-form-card">
+            <div class="form-card-head">
+              <span class="form-step">03</span>
+              <div><h2>目标频道</h2><p>广告会展示在你填写的 Telegram 公开频道中</p></div>
+              <button type="button" class="info-dot" data-tip="目标频道是广告的展示位置。填写多个公开频道链接后点击“解析”，系统会一次性校验并生成可删除的气泡。">?</button>
+            </div>
+            <label class="portal-field">
+              <span class="portal-label">频道链接
+                <em>每行一个，支持 t.me 链接或 @username</em>
+              </span>
+              <textarea id="create-targets" rows="2" maxlength="20000"
+                        placeholder="https://t.me/channel_one&#10;@channel_two"></textarea>
+            </label>
+            <div class="target-parse-row">
+              <span class="target-parse-hint">填写后点击解析，确认频道有效</span>
+              <button type="button" id="create-targets-parse" class="portal-btn soft">
+                解析频道
+              </button>
+            </div>
+            <div id="create-target-chips" class="target-chips"></div>
+            <div id="create-target-error" class="portal-result error" hidden></div>
           </section>
 
           <section class="portal-form-card">
@@ -548,6 +554,7 @@
   <div id="portal-toast" class="portal-toast" role="status" aria-live="polite" hidden></div>
   <div id="portal-tooltip" class="portal-tooltip" role="tooltip" hidden></div>
 
+  <script src="/telegram-web-app.js" defer></script>
   <script src="/portal.js" defer></script>
 </body>
 </html>

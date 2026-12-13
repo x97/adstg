@@ -141,7 +141,9 @@ button { cursor: pointer; }
   font-weight: 650;
 }
 .portal-recharge-chip:hover { border-color: rgba(47, 143, 245, 0.5); background: rgba(47, 143, 245, 0.16); }
-.balance-recharge { margin-top: 10px; align-self: flex-start; }
+.balance-value-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.balance-value-row .balance-value { min-width: 0; }
+.balance-recharge { flex: 0 0 auto; }
 
 .portal-user-chip { display: flex; align-items: center; gap: 9px; padding: 3px 8px 3px 3px; border: 0; border-radius: 12px; background: transparent; color: inherit; text-align: left; }
 .portal-user-chip:hover { background: rgba(47, 128, 237, 0.06); }
@@ -704,6 +706,8 @@ button { cursor: pointer; }
 .portal-empty-card h2 { margin: 0 0 8px; font-size: 18px; }
 .portal-empty-card p { margin: 0 0 20px; color: var(--p-muted); font-size: 12.5px; }
 .portal-empty { color: var(--p-muted); font-size: 12px; line-height: 1.6; }
+.portal-inline-link { color: var(--p-mint); font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
+.portal-inline-link:hover { color: #1d5fa8; }
 
 .transactions-balance { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .transactions-balance span { color: var(--p-muted); font-size: 10.5px; }
@@ -1006,8 +1010,11 @@ button { cursor: pointer; }
   .ads-create-preview-chat { padding: 18px 62px 18px 14px; }
   .ads-create-preview-message { width: 100%; }
   .ads-create-preview-chrome { right: 9px; width: 38px; font-size: 20px; }
-  .portal-welcome { flex-direction: column; align-items: flex-start; gap: 14px; }
-  .portal-welcome.compact { align-items: flex-start; }
+  .portal-welcome { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: nowrap; }
+  .portal-welcome > div { min-width: 0; }
+  .portal-welcome h1 { overflow-wrap: anywhere; }
+  .portal-welcome .portal-btn { flex: 0 0 auto; min-height: 38px; padding: 0 13px; font-size: 12px; white-space: nowrap; }
+  .portal-welcome.compact { flex-direction: column; align-items: flex-start; gap: 14px; }
   .portal-balance-card { grid-template-columns: 1fr; gap: 20px; padding: 24px; }
   .balance-card-side { grid-template-columns: repeat(3, 1fr); }
   .portal-stat-grid { grid-template-columns: 1fr 1fr; }
