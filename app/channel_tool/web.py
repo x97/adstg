@@ -22,7 +22,15 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import structlog
-from fastapi import FastAPI, File, Form, Query, Request, UploadFile
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import (
     FileResponse,
@@ -55,7 +63,11 @@ from app.channel_tool.service import (
     ToolError,
     translate_exception,
 )
-from app.channel_tool.static_assets import asset_version, render_page
+from app.channel_tool.static_assets import (
+    asset_version,
+    render_page,
+    versioned_asset_name,
+)
 from app.channel_tool.telegram_app_browser import BrowserTelegramAppService
 from app.channel_tool.telegram_login import TelegramLoginService
 from app.channel_tool.traffic import TrafficScheduler, TrafficService
@@ -131,19 +143,6 @@ _SECURITY_HEADERS = {
         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     ),
 }
-# Versioned asset URLs (``?v=<asset_version>``) never change under the same
-# URL, so browsers and the CDN may keep them for a long time.
-_IMMUTABLE_ASSET_PATHS = frozenset(
-    {
-        "/landing.css",
-        "/landing.js",
-        "/portal.css",
-        "/portal.js",
-        "/portal-login.js",
-        "/telegram-web-app.js",
-        "/version-check.js",
-    }
-)
 
 
 class LoginBody(BaseModel):
@@ -707,10 +706,8 @@ def create_app(
             response = await call_next(request)
         for key, value in _SECURITY_HEADERS.items():
             response.headers[key] = value
-        if (
-            request.url.path in _IMMUTABLE_ASSET_PATHS
-            and request.query_params.get("v") == asset_version()
-        ):
+        if versioned_asset_name(request.url.path):
+            # /assets/<current version>/... never changes under that URL.
             response.headers["Cache-Control"] = (
                 "public, max-age=31536000, immutable"
             )
@@ -792,6 +789,18 @@ def create_app(
     @app.get("/version", include_in_schema=False)
     async def frontend_version() -> dict[str, Any]:
         return {"ok": True, "version": asset_version()}
+
+    @app.get("/assets/{version}/{filename}", include_in_schema=False)
+    async def versioned_asset(version: str, filename: str) -> Response:
+        name = versioned_asset_name(f"/assets/{version}/{filename}")
+        if name is None:
+            raise HTTPException(status_code=404)
+        media_type = (
+            "text/css; charset=utf-8"
+            if name.endswith(".css")
+            else "application/javascript; charset=utf-8"
+        )
+        return FileResponse(_STATIC_DIR / name, media_type=media_type)
 
     @app.get("/readyz", include_in_schema=False)
     async def readyz(request: Request) -> JSONResponse:

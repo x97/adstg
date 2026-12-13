@@ -575,20 +575,29 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             assert "mini-login-splash" in landing.text
             assert "/telegram-web-app.js" in landing.text
 
-            version = client.get("/version")
-            assert version.status_code == 200
-            assert version.json() == {
+            current = asset_version()
+            version_response = client.get("/version")
+            assert version_response.status_code == 200
+            assert version_response.json() == {
                 "ok": True,
-                "version": asset_version(),
+                "version": current,
             }
-            assert version.headers["cache-control"] == "no-store"
+            assert version_response.headers["cache-control"] == "no-store"
             assert 'name="app-version"' in landing.text
-            assert f"/landing.js?v={asset_version()}" in landing.text
-            assert "/version-check.js" in landing.text
+            assert f"/assets/{current}/landing.js" in landing.text
+            assert f"/assets/{current}/version-check.js" in landing.text
 
-            versioned = client.get(f"/landing.js?v={asset_version()}")
+            versioned = client.get(f"/assets/{current}/landing.js")
             assert versioned.status_code == 200
             assert "immutable" in versioned.headers["cache-control"]
+            assert (
+                client.get(f"/assets/{current}/version-check.js").status_code
+                == 200
+            )
+            assert (
+                client.get("/assets/000000000000/landing.js").status_code
+                == 404
+            )
             unversioned = client.get("/landing.js")
             assert unversioned.headers["cache-control"] == "no-store"
 
