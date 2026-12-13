@@ -22,6 +22,7 @@
   const configBox = document.getElementById("portal-auth-config");
   const webappBox = document.getElementById("portal-webapp-login");
   const loginButton = document.getElementById("portal-tg-login");
+  const webappHint = document.getElementById("portal-webapp-hint");
 
   const showAuthError = (message) => {
     if (!errorBox) return;
@@ -41,6 +42,18 @@
     } catch (error) {
       /* Older Telegram clients may not expose these helpers. */
     }
+  }
+  if (
+    !initData &&
+    telegram &&
+    telegram.platform &&
+    telegram.platform !== "unknown" &&
+    webappHint
+  ) {
+    webappHint.textContent =
+      "已检测到 Telegram 环境，但没有收到小程序登录数据。" +
+      "请从机器人菜单按钮或小程序入口打开，而不是聊天里的普通链接。";
+    webappHint.hidden = false;
   }
 
   const loginWithWebApp = async () => {

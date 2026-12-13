@@ -255,7 +255,17 @@ def register_portal_routes(app: FastAPI) -> None:
     @app.get("/portal", include_in_schema=False)
     async def portal_home(request: Request) -> Response:
         if await _optional_portal_user(request) is None:
-            return RedirectResponse("/portal/login", status_code=303)
+            # Serve the login page directly at the Mini App URL.  A redirect
+            # to /portal/login can drop the WebApp hash/state on some clients,
+            # which makes initData unavailable and breaks direct login.
+            if not getattr(request.app.state, "portal_service", None):
+                return HTMLResponse(
+                    "<h1>用户中心暂未启用</h1>", status_code=503
+                )
+            return FileResponse(
+                _STATIC_DIR / "portal_login.html",
+                media_type="text/html; charset=utf-8",
+            )
         return FileResponse(
             _STATIC_DIR / "portal.html",
             media_type="text/html; charset=utf-8",
@@ -279,6 +289,13 @@ def register_portal_routes(app: FastAPI) -> None:
     async def portal_login_js() -> Response:
         return FileResponse(
             _STATIC_DIR / "portal-login.js",
+            media_type="application/javascript; charset=utf-8",
+        )
+
+    @app.get("/telegram-web-app.js", include_in_schema=False)
+    async def telegram_web_app_sdk() -> Response:
+        return FileResponse(
+            _STATIC_DIR / "telegram-web-app.js",
             media_type="application/javascript; charset=utf-8",
         )
 

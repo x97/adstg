@@ -92,8 +92,15 @@ SUPPORT_USERNAME=adstgkf   # 充值客服，不带 @
 
 在 Telegram 内以 Mini App（小程序）方式打开用户中心时，页面会用
 Telegram WebApp 的 `initData` 自动验证并直接登录，无需再次点击授权；普通浏览器
-仍使用 Telegram 授权登录。Mini App 入口需通过登录机器人的菜单按钮或 `web_app`
-按钮指向 `/portal`。
+仍使用 Telegram 授权登录。Mini App 入口必须由**后台配置的同一个登录机器人**提供：
+
+1. 在 @BotFather 用 `/setmenubutton` 选择登录机器人，按钮文字例如「用户中心」，
+   URL 填 `https://www.adstg.org/portal`；
+2. 或在 @BotFather 用 `/newapp` 创建 Mini App，Web App URL 同样填
+   `https://www.adstg.org/portal`，然后用 `t.me/<bot>/<shortname>` 打开；
+3. 必须通过机器人菜单按钮或小程序入口打开。聊天里的普通网页链接、外部浏览器不会
+   注入 `initData`，会回退到授权登录；
+4. 该机器人的 Token 必须与后台「授权登录」里保存的登录机器人 Token 一致。
 
 管理员在「用户管理」中分配投流链接：输入频道/机器人链接 → 解析 → 确认添加。
 链接以 Telegram 实体 ID 唯一标识，优先复用本地频道库和机器人库，本地不存在时再调用
