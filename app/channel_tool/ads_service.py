@@ -161,6 +161,55 @@ class AdsService:
         await self._invalidate()
         return self._public_token(row)
 
+    async def update_token(
+        self, token_row_id: int, token: str = "", label: str = ""
+    ) -> dict[str, Any]:
+        existing = await self._store.get_ads_token(token_row_id)
+        if existing is None:
+            raise ToolError("ADS_TOKEN_NOT_FOUND", "Ads token 不存在", status=404)
+        clean_token = (token or "").strip()
+        clean_label = (label or "").strip()[:64]
+        if not clean_token:
+            row = await self._store.update_ads_token(
+                token_row_id, label=clean_label
+            )
+            await self._invalidate()
+            assert row is not None
+            return self._public_token(row)
+        if len(clean_token) > 4096:
+            raise ToolError(
+                "ADS_TOKEN_INVALID",
+                "API token 长度不正确",
+                status=400,
+            )
+        current = await self._api.get_current_account(clean_token)
+        if not current:
+            raise ToolError(
+                "ADS_ACCOUNT_EMPTY",
+                "该 token 没有返回广告账号信息",
+                status=502,
+            )
+        try:
+            row = await self._store.update_ads_token(
+                token_row_id,
+                token=clean_token,
+                label=clean_label,
+                account_id=str(current.get("account_id") or ""),
+                account_title=str(current.get("title") or ""),
+                currency=str(current.get("currency") or ""),
+            )
+        except Exception as exc:  # noqa: BLE001 - map the unique-token race
+            if "UNIQUE" in str(exc).upper():
+                raise ToolError(
+                    "ADS_TOKEN_EXISTS",
+                    "该 token 已存在于其他投流账号",
+                    status=409,
+                ) from None
+            raise
+        await self._invalidate()
+        assert row is not None
+        return self._public_token(row)
+
     async def delete_token(self, token_row_id: int) -> None:
         row = await self._store.get_ads_token(token_row_id)
         if row is None:

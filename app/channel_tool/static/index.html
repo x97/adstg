@@ -1237,7 +1237,7 @@
 
         <dialog id="ads-token-dialog" class="tg-dialog">
           <div class="tg-dialog-head">
-            <h3>添加 Telegram Ads API Token</h3>
+            <h3 id="ads-token-title">添加 Telegram Ads API Token</h3>
             <button type="button" id="ads-token-dialog-close" class="ghost">关闭</button>
           </div>
           <form id="ads-token-form" class="stack">
@@ -1251,12 +1251,12 @@
             <label>备注名称（可选）
               <input id="ads-token-label" type="text" maxlength="64" placeholder="例如：主账号">
             </label>
-            <label>API Token
+            <label><span id="ads-token-value-label">API Token</span>
               <input id="ads-token-value" type="password" autocomplete="off" required>
             </label>
             <div class="row end">
               <button type="button" id="ads-token-cancel" class="ghost">取消</button>
-              <button type="submit" class="primary">验证并保存</button>
+              <button type="submit" id="ads-token-submit" class="primary">验证并保存</button>
             </div>
           </form>
           <div id="ads-token-result" class="result" hidden></div>
@@ -1851,7 +1851,7 @@
             <div id="portal-transfer-quote" class="stack" hidden></div>
             <label>备注（仅管理员可见）
               <input id="portal-transfer-note" type="text" maxlength="500"
-                     placeholder="例如：客户接手，已消耗部分由平台承担">
+                     placeholder="例如：管理员转让广告：广告价值 2.5 TON，删除广告自动退费">
             </label>
             <p class="muted small-text">
               转让只收取剩余预算；已消耗部分由平台承担。转让后用户可编辑、暂停、删除和追加预算。

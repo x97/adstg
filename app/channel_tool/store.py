@@ -1917,6 +1917,50 @@ class ChannelStore:
 
         return await self._call(do)
 
+    async def update_ads_token(
+        self,
+        token_row_id: int,
+        *,
+        token: str | None = None,
+        label: str | None = None,
+        account_id: str | None = None,
+        account_title: str | None = None,
+        currency: str | None = None,
+    ) -> dict[str, Any] | None:
+        updates: dict[str, Any] = {
+            "last_error": None,
+            "updated_at": _now(),
+        }
+        if token is not None:
+            updates["token"] = self._encrypt(token)
+            updates["last_checked_at"] = _now()
+        if label is not None:
+            updates["label"] = label
+        if account_id is not None:
+            updates["account_id"] = account_id
+        if account_title is not None:
+            updates["account_title"] = account_title
+        if currency is not None:
+            updates["currency"] = currency
+
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            assignments = ", ".join(f"{key} = ?" for key in updates)
+            values = list(updates.values())
+            values.append(int(token_row_id))
+            with self._conn:
+                self._conn.execute(
+                    f"UPDATE ads_tokens SET {assignments} WHERE id = ?",
+                    tuple(values),
+                )
+                row = self._conn.execute(
+                    "SELECT * FROM ads_tokens WHERE id = ?",
+                    (int(token_row_id),),
+                ).fetchone()
+                return self._decrypt_item(dict(row)) if row else None
+
+        return await self._call(do)
+
     async def delete_ads_token(self, token_row_id: int) -> None:
         def do() -> None:
             assert self._conn is not None

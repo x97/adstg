@@ -1717,6 +1717,13 @@ tbody tr:hover {
   min-width: 0;
 }
 
+.ads-token-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .ads-token-name {
   display: block;
   font-weight: 700;

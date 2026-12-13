@@ -518,6 +518,16 @@ button { cursor: pointer; }
 .order-budget-button:disabled { cursor: not-allowed; opacity: 0.58; }
 .order-page-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; }
 .order-page-actions:empty { display: none; }
+.order-transfer-note {
+  margin: 0 0 18px;
+  padding: 12px 15px;
+  border: 1px solid rgba(47, 143, 245, 0.3);
+  border-radius: 12px;
+  background: var(--p-mint-soft);
+  color: #1d5fa8;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
 .order-page-resume-row { margin-top: 16px; }
 .order-page-resume-row .portal-btn { min-height: 48px; }
 .order-page-save-row {

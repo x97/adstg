@@ -70,6 +70,7 @@ const state = {
   portalTransferAd: null,
   portalTransferQuote: null,
   portalTransferRequest: 0,
+  portalTransferNoteAuto: "",
   portalBalanceUser: null,
   portalLinksUser: null,
   portalLinkPreview: null,
@@ -79,6 +80,7 @@ const state = {
   accountTypeLoaded: { telegram: true, ads: false, ai: false },
   adsTab: "list",
   adsDetailOpen: false,
+  adsTokenEditing: null,
   adsAccountTabFilter: "",
   adsAccountTabStatus: "",
   viewLoaded: {},
@@ -4640,10 +4642,15 @@ function renderAdsTokens() {
     if (token.last_error) {
       body.append(makeEl("span", "ads-token-meta ads-token-error", token.last_error));
     }
-    const remove = makeEl("button", "ghost danger-text", "删除");
+    const actions = makeEl("div", "ads-token-actions");
+    const edit = makeEl("button", "ghost small", "修改");
+    edit.type = "button";
+    edit.addEventListener("click", () => openAdsTokenDialog(token));
+    const remove = makeEl("button", "ghost small danger-text", "删除");
     remove.type = "button";
     remove.addEventListener("click", () => void deleteAdsToken(token));
-    item.append(body, remove);
+    actions.append(edit, remove);
+    item.append(body, actions);
     list.append(item);
   }
   accountTypeMeta();
@@ -5006,8 +5013,21 @@ function renderAdsDashboard() {
     : "";
 }
 
-function openAdsTokenDialog() {
-  $("ads-token-form").reset();
+function openAdsTokenDialog(token = null) {
+  const form = $("ads-token-form");
+  form.reset();
+  state.adsTokenEditing = token || null;
+  const editing = Boolean(token);
+  $("ads-token-title").textContent = editing
+    ? "修改 Telegram Ads API Token"
+    : "添加 Telegram Ads API Token";
+  $("ads-token-value-label").textContent = editing
+    ? "API Token（留空则保持不变）"
+    : "API Token";
+  const input = $("ads-token-value");
+  input.required = !editing;
+  input.placeholder = editing ? "留空则保持当前 Token" : "";
+  if (editing) $("ads-token-label").value = token.label || "";
   $("ads-token-result").hidden = true;
   $("ads-token-dialog").showModal();
   window.setTimeout(() => $("ads-token-value").focus(), 50);
@@ -5015,6 +5035,7 @@ function openAdsTokenDialog() {
 
 function closeAdsTokenDialog() {
   $("ads-token-value").value = "";
+  state.adsTokenEditing = null;
   $("ads-token-dialog").close();
 }
 
@@ -5023,21 +5044,26 @@ async function submitAdsToken(event) {
   const form = event.currentTarget;
   const token = $("ads-token-value").value.trim();
   const label = $("ads-token-label").value.trim();
-  if (!token) {
+  const editing = state.adsTokenEditing;
+  if (!token && !editing) {
     toast("请输入 Ads API token", "error");
     return;
   }
   withBusy(form, true);
   try {
-    await api("/api/ads/tokens", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ token, label }),
-    });
+    await api(
+      editing ? `/api/ads/tokens/${editing.id}` : "/api/ads/tokens",
+      {
+        method: editing ? "PUT" : "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ token, label }),
+      }
+    );
+    const wasEditing = Boolean(editing);
     closeAdsTokenDialog();
     state.adsOverview = null;
     state.viewLoaded.ads = false;
-    toast("投流账号已添加");
+    toast(wasEditing ? "投流账号已更新" : "投流账号已添加");
     await loadAdsTokens();
   } catch (error) {
     showResult($("ads-token-result"), error.message, true);
@@ -7999,7 +8025,7 @@ $("ads-ad-edit-form").addEventListener("submit", submitAdEdit);
 $("ads-ad-edit-cancel").addEventListener("click", closeAdEditForm);
 
 $("ads-refresh").addEventListener("click", () => void loadAds(true));
-$("ads-add-token-open").addEventListener("click", openAdsTokenDialog);
+$("ads-add-token-open").addEventListener("click", () => openAdsTokenDialog());
 $("ads-token-dialog-close").addEventListener("click", closeAdsTokenDialog);
 $("ads-token-cancel").addEventListener("click", closeAdsTokenDialog);
 $("ads-token-form").addEventListener("submit", submitAdsToken);
@@ -8929,6 +8955,7 @@ async function openPortalTransferDialog(ad) {
   await ensurePortalAdminLoaded();
   const form = $("portal-transfer-form");
   form.reset();
+  state.portalTransferNoteAuto = "";
   const select = $("portal-transfer-user");
   select.replaceChildren();
   for (const user of state.portalAdminUsers) {
@@ -8994,6 +9021,14 @@ async function refreshPortalTransferQuote() {
 function renderPortalTransferQuote(quote) {
   const box = $("portal-transfer-quote");
   box.replaceChildren();
+  const note = $("portal-transfer-note");
+  if (note && (!note.value.trim() || note.value === state.portalTransferNoteAuto)) {
+    const template =
+      `管理员转让广告：广告价值 ${quote.budget_user} TON，` +
+      "删除广告自动退费";
+    state.portalTransferNoteAuto = template;
+    note.value = template;
+  }
   const grid = makeEl("div", "metric-grid");
   addMetric(grid, "用户价系数", quote.factor);
   addMetric(

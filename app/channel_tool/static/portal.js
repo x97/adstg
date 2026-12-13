@@ -1824,6 +1824,15 @@
     const permissions = orderPagePermissions(order);
     $("order-page-title").textContent = order.title || "投流详情";
     $("order-page-subtitle").textContent = `${order.link_title || "推广链接"} · 订单 #${order.id}`;
+    const transferNote = $("order-page-transfer-note");
+    if (order.transferred) {
+      transferNote.hidden = false;
+      transferNote.textContent =
+        `管理员转让广告：广告价值 ${fmtMoney(order.budget_input)} TON，删除广告自动退费。`;
+    } else {
+      transferNote.hidden = true;
+      transferNote.textContent = "";
+    }
     const statusEl = $("order-page-status");
     statusEl.className = `order-status ${statusClass(order.status)}`;
     statusEl.textContent = order.status_label || order.status;

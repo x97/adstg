@@ -620,12 +620,37 @@ async def test_ads_service_tokens_accounts_and_overview(tmp_path: Any) -> None:
     service = AdsService(_settings(tmp_path), store, api, cache_seconds=0)
     try:
         token = await service.add_token("main", "Main token")
-        await service.add_token("second", "Second token")
+        second = await service.add_token("second", "Second token")
         assert token["account_id"] == "acc-main"
         assert "token" not in token
         tokens = await service.list_tokens()
         assert {item["label"] for item in tokens} == {"Main token", "Second token"}
         assert all("token" not in item for item in tokens)
+
+        api.current["updated"] = {
+            "account_id": "acc-two",
+            "title": "Updated",
+            "currency": "EUR",
+            "remaining_budget": 8,
+        }
+        updated = await service.update_token(
+            int(second["id"]), "updated", "Updated token"
+        )
+        assert updated["label"] == "Updated token"
+        assert updated["account_id"] == "acc-two"
+        stored = await store.get_ads_token(int(second["id"]))
+        assert stored is not None
+        assert stored["token"] == "updated"
+        renamed = await service.update_token(
+            int(second["id"]), "", "Renamed token"
+        )
+        assert renamed["label"] == "Renamed token"
+        stored = await store.get_ads_token(int(second["id"]))
+        assert stored is not None
+        assert stored["token"] == "updated"
+        with pytest.raises(ToolError) as error:
+            await service.update_token(int(second["id"]), "bad-token", "")
+        assert error.value.code == "ADS_TOKEN_INVALID"
 
         overview = await service.overview()
         assert overview["summary"]["account_count"] == 3
@@ -944,6 +969,12 @@ class FakeAdsService:
         self.calls.append(("add_token", token, label))
         return {"id": 2, "label": label, "account_id": "acc-2"}
 
+    async def update_token(
+        self, token_id: int, token: str = "", label: str = ""
+    ) -> dict[str, Any]:
+        self.calls.append(("update_token", token_id, token, label))
+        return {"id": token_id, "label": label, "account_id": "acc"}
+
     async def delete_token(self, token_id: int) -> None:
         self.calls.append(("delete_token", token_id))
 
@@ -1126,6 +1157,19 @@ def test_web_ads_routes(tmp_path: Any) -> None:
         )
         assert response.status_code == 200
         assert ("add_token", "secret-ads-token", "New") in service.calls
+
+        response = client.put(
+            "/api/ads/tokens/1",
+            json={"token": "replacement-token", "label": "Renamed"},
+        )
+        assert response.status_code == 200
+        assert response.json()["data"]["label"] == "Renamed"
+        assert (
+            "update_token",
+            1,
+            "replacement-token",
+            "Renamed",
+        ) in service.calls
 
         response = client.get("/api/ads/overview?refresh=true&accounts=acc")
         assert response.status_code == 200

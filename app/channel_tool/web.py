@@ -233,6 +233,11 @@ class AdsTokenBody(BaseModel):
     label: str = Field(default="", max_length=64)
 
 
+class AdsTokenUpdateBody(BaseModel):
+    token: str = Field(default="", max_length=4096)
+    label: str = Field(default="", max_length=64)
+
+
 class AdsResolveChannelsBody(BaseModel):
     account_id: str = Field(min_length=1, max_length=128)
     promote_url: str = Field(default="", max_length=512)
@@ -1556,6 +1561,17 @@ def create_app(
     ) -> dict[str, Any]:
         data = await _call(
             _ads_service(request).add_token(body.token, body.label)
+        )
+        return {"ok": True, "data": data}
+
+    @app.put("/api/ads/tokens/{token_id}")
+    async def update_ads_token(
+        request: Request, token_id: int, body: AdsTokenUpdateBody
+    ) -> dict[str, Any]:
+        data = await _call(
+            _ads_service(request).update_token(
+                token_id, body.token, body.label
+            )
         )
         return {"ok": True, "data": data}
 
