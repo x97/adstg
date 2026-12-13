@@ -1539,7 +1539,7 @@
         pause.addEventListener("click", () => void runOrderAction(order.id, "pause", pause));
         actions.append(pause);
       }
-      if (order.status === "paused") {
+      if (order.status === "paused" || order.status === "on_hold") {
         const resume = el("button", "portal-btn ghost small", "恢复投放");
         resume.type = "button";
         resume.addEventListener("click", () => void runOrderAction(order.id, "resume", resume));
@@ -1685,8 +1685,16 @@
     }
     if (order.status === "active") {
       banner.append(el("p", null, "广告正在 Telegram 广告位投放，数据会定期同步。"));
-    } else if (order.status === "paused") {
-      banner.append(el("p", null, "广告已暂停。恢复后将重新进入投放；删除前请保持暂停至少 10 分钟。"));
+    } else if (order.status === "paused" || order.status === "on_hold") {
+      banner.append(
+        el(
+          "p",
+          null,
+          order.status === "on_hold"
+            ? "广告处于 On Hold，点击恢复投放即可开始；如果仍在审核中，会等审核完成后再投放。"
+            : "广告已暂停。恢复后将重新进入投放；删除前请保持暂停至少 10 分钟。"
+        )
+      );
     } else if (order.status === "in_review" || order.status === "ready_for_review") {
       banner.append(el("p", null, "广告正在等待 Telegram 审核，审核通过后自动开始投放。"));
     } else if (order.status === "declined") {
@@ -1808,7 +1816,7 @@
         pause.addEventListener("click", () => void runOrderAction(order.id, "pause", pause));
         actions.append(pause);
       }
-      if (order.status === "paused") {
+      if (order.status === "paused" || order.status === "on_hold") {
         const resume = el("button", "portal-btn ghost small", "恢复投放");
         resume.type = "button";
         resume.addEventListener("click", () => void runOrderAction(order.id, "resume", resume));
