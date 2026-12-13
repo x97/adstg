@@ -1386,8 +1386,9 @@
               </label>
               <label>初始状态
                 <select id="ads-create-status">
-                  <option value="active">Active（创建后提交审核）</option>
-                  <option value="on_hold">On Hold（暂不提交）</option>
+                  <option value="active">Active（提交审核，审核后自动投放）</option>
+                  <option value="on_hold">On Hold（提交审核，审核通过后保持暂停）</option>
+                  <option value="draft">Draft（暂不提交审核）</option>
                 </select>
               </label>
             </div>

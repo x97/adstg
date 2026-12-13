@@ -377,12 +377,18 @@ class AdsApiClient:
     async def pause_ad(
         self, token: str, account_id: str, ad_id: int
     ) -> dict[str, Any]:
-        return await self._ad_action(token, "pauseAd", account_id, ad_id)
+        # Telegram Ads has no pauseAd/resumeAd methods; pause state is an
+        # editAd field (editAdStatus is deprecated).
+        return await self.edit_ad(
+            token, account_id, ad_id, is_paused=True
+        )
 
     async def resume_ad(
         self, token: str, account_id: str, ad_id: int
     ) -> dict[str, Any]:
-        return await self._ad_action(token, "resumeAd", account_id, ad_id)
+        return await self.edit_ad(
+            token, account_id, ad_id, is_paused=False
+        )
 
     async def submit_ad_for_review(
         self, token: str, account_id: str, ad_id: int
@@ -489,6 +495,7 @@ class AdsApiClient:
         promote_url: str | None = None,
         cpm: float | None = None,
         impression_frequency: int | None = None,
+        is_paused: bool | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {
             "account_id": account_id,
@@ -504,6 +511,8 @@ class AdsApiClient:
             params["cpm"] = cpm
         if impression_frequency is not None:
             params["impression_frequency"] = impression_frequency
+        if is_paused is not None:
+            params["is_paused"] = is_paused
         result = await self.call(token, "editAd", params)
         return result if isinstance(result, dict) else {}
 

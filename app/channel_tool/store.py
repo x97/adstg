@@ -294,6 +294,7 @@ CREATE TABLE IF NOT EXISTS portal_orders (
     transfer_remaining_ton TEXT NOT NULL DEFAULT '0',
     platform_subsidy_ton TEXT NOT NULL DEFAULT '0',
     transferred_at TEXT,
+    hold_after_review INTEGER NOT NULL DEFAULT 0,
     revoked_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -622,6 +623,7 @@ class ChannelStore:
                 ("transfer_remaining_ton", "TEXT NOT NULL DEFAULT '0'"),
                 ("platform_subsidy_ton", "TEXT NOT NULL DEFAULT '0'"),
                 ("transferred_at", "TEXT"),
+                ("hold_after_review", "INTEGER NOT NULL DEFAULT 0"),
             ),
         )
         # The old index only covered admin_share; recreate it so a transferred
@@ -3069,6 +3071,7 @@ class ChannelStore:
         transfer_remaining_ton: object = "0",
         platform_subsidy_ton: object = "0",
         transferred_at: str | None = None,
+        hold_after_review: bool = False,
         debit_amount: object = "0",
         debit_description: str = "",
         allow_negative: bool = False,
@@ -3111,6 +3114,7 @@ class ChannelStore:
                     "transfer_remaining_ton",
                     "platform_subsidy_ton",
                     "transferred_at",
+                    "hold_after_review",
                     "created_at",
                     "updated_at",
                 )
@@ -3144,6 +3148,7 @@ class ChannelStore:
                     money_str(transfer_remaining_ton),
                     money_str(platform_subsidy_ton),
                     transferred_at,
+                    1 if hold_after_review else 0,
                     now,
                     now,
                 )
@@ -3205,6 +3210,7 @@ class ChannelStore:
             "transfer_remaining_ton",
             "platform_subsidy_ton",
             "transferred_at",
+            "hold_after_review",
             "last_synced_at",
             "deleted_at",
             "revoked_at",

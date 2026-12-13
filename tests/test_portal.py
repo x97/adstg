@@ -1627,14 +1627,47 @@ async def test_portal_order_can_be_created_on_hold(tmp_path: Any) -> None:
             service, user, link, is_paused=True
         )
         assert created["order"]["status"] == "paused"
+        assert created["order"]["hold_after_review"] is True
         create_calls = [call for call in ads.calls if call[0] == "create_ad"]
         assert create_calls
         kwargs = create_calls[-1][2]
         assert kwargs["is_paused"] is True
-        assert kwargs["submit_for_review"] is False
+        assert kwargs["submit_for_review"] is True
         user_row = await store.get_portal_user(int(user["id"]))
         assert user_row is not None
         assert user_row["balance_ton"] == "90"
+    finally:
+        await store.close()
+
+
+async def test_on_hold_order_is_paused_after_approval(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        created = await _create_portal_order(
+            service, user, link, is_paused=True
+        )
+        order_id = int(created["order"]["id"])
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        account_id = str(row["ads_account_id"])
+        ad_id = int(row["ad_id"])
+        ad = ads.ads[(account_id, ad_id)]
+        # Simulate Telegram approving and activating the ad after review.
+        ad["status"] = "active"
+        ad["is_paused"] = False
+
+        synced = await service.get_order(int(user["id"]), order_id)
+        assert synced["status"] == "paused"
+        assert synced["hold_after_review"] is True
+        assert ("ad_action", account_id, ad_id, "pause") in ads.calls
+
+        resumed = await service.order_action(
+            int(user["id"]), order_id, "resume"
+        )
+        assert resumed["order"]["hold_after_review"] is False
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        assert int(row["hold_after_review"]) == 0
     finally:
         await store.close()
 

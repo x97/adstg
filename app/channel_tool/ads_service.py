@@ -832,7 +832,7 @@ class AdsService:
                 status=502,
             )
         status = str(raw.get("status") or "")
-        if submit_for_review and not is_paused and status == "ready_for_review":
+        if submit_for_review and status == "ready_for_review":
             raw = await self._api.submit_ad_for_review(
                 account.token, account.account_id, ad_id
             )

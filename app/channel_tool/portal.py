@@ -346,6 +346,7 @@ class PortalService:
                 row.get("platform_subsidy_ton") or "0"
             ),
             "transferred_at": row.get("transferred_at"),
+            "hold_after_review": bool(row.get("hold_after_review")),
             "currency": self._currency(),
         }
         if admin:
@@ -997,6 +998,7 @@ class PortalService:
                 budget_ordered=ordered_budget,
                 status="creating",
                 pricing_factor=self._factor(),
+                hold_after_review=is_paused,
                 debit_amount=clean_budget,
                 debit_description=f"投流下单：{link.get('title') or '推广链接'}",
             )
@@ -1032,7 +1034,7 @@ class PortalService:
                 show_userpic=bool(show_userpic and not photo_data),
                 impression_frequency=impression_frequency,
                 is_paused=is_paused,
-                submit_for_review=not is_paused,
+                submit_for_review=True,
             )
         except Exception as exc:  # noqa: BLE001 - refund before re-raising
             await self._release_action(event)
@@ -1313,7 +1315,9 @@ class PortalService:
     @staticmethod
     def _local_status(ad: dict[str, Any]) -> str:
         status = str(ad.get("status") or "")
-        if ad.get("is_paused") and status not in {"declined", "deleted"}:
+        if status in {"declined", "deleted", "in_review", "ready_for_review"}:
+            return status
+        if ad.get("is_paused"):
             return "paused"
         return status or "active"
 
@@ -1375,6 +1379,18 @@ class PortalService:
                     "cpm_ordered": money_str(ad.get("cpm") or "0"),
                 }
             )
+        if order.get("hold_after_review") and self._local_status(ad) == "active":
+            try:
+                ad = await self._ads.ad_action(account_id, ad_id, "pause")
+            except Exception:  # noqa: BLE001 - retry on the next sync
+                logger.warning(
+                    "portal_hold_pause_failed", order_id=order.get("id")
+                )
+            else:
+                logger.info(
+                    "portal_hold_pause_applied", order_id=order.get("id")
+                )
+                fields = self._ad_fields(ad)
         updated = await self._store.update_portal_order(
             int(order["id"]), **fields
         )
@@ -1539,18 +1555,22 @@ class PortalService:
             except Exception:
                 await self._release_action(event)
                 raise
-            updated = await self._store.update_portal_order(
-                order_id,
-                status=self._local_status(ad),
-                upstream_status=str(ad.get("status") or ""),
-                spent_budget=money_str(ad.get("spent_budget") or "0"),
-                remaining_budget=money_str(
+            fields = {
+                "status": self._local_status(ad),
+                "upstream_status": str(ad.get("status") or ""),
+                "spent_budget": money_str(ad.get("spent_budget") or "0"),
+                "remaining_budget": money_str(
                     ad.get("remaining_budget") or "0"
                 ),
-                views=int(ad.get("views") or 0),
-                clicks=int(ad.get("clicks") or 0),
-                opens=int(ad.get("opens") or 0),
-                last_synced_at=_now(),
+                "views": int(ad.get("views") or 0),
+                "clicks": int(ad.get("clicks") or 0),
+                "opens": int(ad.get("opens") or 0),
+                "last_synced_at": _now(),
+            }
+            if action == "resume":
+                fields["hold_after_review"] = 0
+            updated = await self._store.update_portal_order(
+                order_id, **fields
             )
             return {"order": self._public_order(updated or order)}
         if action == "delete":

@@ -5468,7 +5468,7 @@ async function openAdsCreateFromAd(ad) {
   $("ads-create-cpm").value = ad.cpm
     ? String(ad.cpm / factor)
     : "";
-  $("ads-create-status").value = "on_hold";
+  $("ads-create-status").value = "draft";
   updateAdsCreateTextCount();
   updateAdsCreatePreview();
   scheduleAdsCreateChannelResolve();
@@ -6834,8 +6834,9 @@ async function submitAdsCreate(event) {
   const channels = $("ads-create-channels").value.trim();
   const cpm = Number($("ads-create-cpm").value);
   const budget = Number($("ads-create-budget").value);
-  const isPaused = $("ads-create-status").value === "on_hold";
-  const submitForReview = !isPaused;
+  const createStatus = $("ads-create-status").value;
+  const isPaused = createStatus !== "active";
+  const submitForReview = createStatus !== "draft";
   const showUserpic =
     $("ads-create-picture-toggle").checked &&
     !state.adsCreatePhotoFile &&
@@ -6872,8 +6873,8 @@ async function submitAdsCreate(event) {
     toast("初始预算不能为负数", "error");
     return;
   }
-  if (!isPaused && submitForReview && budget <= 0) {
-    toast("要提交审核并开始投放，初始预算必须大于 0", "error");
+  if (submitForReview && budget <= 0) {
+    toast("要提交审核，初始预算必须大于 0", "error");
     return;
   }
   if (state.adsCreateChannelsLoading) {
@@ -6892,11 +6893,12 @@ async function submitAdsCreate(event) {
   const factor = portalOrderFactor();
   const upstreamCpm = cpm * factor;
   const upstreamBudget = budget * factor;
-  const actionText = isPaused
-    ? "创建 On Hold 广告（不提交审核）"
-    : submitForReview
+  const actionText =
+    createStatus === "active"
       ? "创建广告、划拨初始预算并提交 Telegram 审核"
-      : "创建广告（不自动提交审核）";
+      : createStatus === "on_hold"
+        ? "创建 On Hold 广告、提交审核（审核通过后保持暂停）"
+        : "创建广告（暂不提交审核）";
   if (
     !window.confirm(
       `${actionText}？\n账号：${account.title}\n用户价预算：${budget} → 实际下单：${upstreamBudget} ${account.currency || ""}\n用户价 CPM：${cpm} → 实际下单：${upstreamCpm}\n${

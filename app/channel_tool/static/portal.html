@@ -276,11 +276,11 @@
 
             <label class="portal-field">
               <span class="portal-label">创建后状态
-                <button type="button" class="info-dot" data-tip="Active 会立即提交 Telegram 审核并开始投放；On Hold 只创建广告、不提交审核，之后可在订单中手动提交。">?</button>
+                <button type="button" class="info-dot" data-tip="Active 会提交 Telegram 审核，审核通过后自动开始投放；On Hold 也会提交审核，但审核通过后保持暂停，不会自动投放，之后可在订单中恢复。">?</button>
               </span>
               <select id="create-status">
-                <option value="active" selected>Active（提交审核并开始投放）</option>
-                <option value="on_hold">On Hold（暂不提交审核）</option>
+                <option value="active" selected>Active（提交审核，审核后自动投放）</option>
+                <option value="on_hold">On Hold（提交审核，审核通过后保持暂停）</option>
               </select>
             </label>
 

@@ -957,11 +957,13 @@
     const note = $("create-status-note");
     if (note) {
       note.textContent = onHold
-        ? "将创建为 On Hold，不会提交审核；之后可在订单中手动提交。"
+        ? "提交后进入 Telegram 审核；审核通过后保持暂停，不会自动投放，可在订单中恢复。"
         : "提交后将自动进入 Telegram 审核。审核通过后开始投放。";
     }
     const submit = $("create-submit");
-    if (submit) submit.textContent = onHold ? "创建 On Hold 投流" : "提交投流";
+    if (submit) {
+      submit.textContent = onHold ? "提交审核（On Hold）" : "提交投流";
+    }
   }
 
   async function submitOrder(event) {
@@ -1061,12 +1063,14 @@
         showResult(
           $("create-result"),
           isPaused
-            ? `复制投流已创建：${data.order.title}。已保存为 On Hold，未提交审核，可在订单中手动提交。`
+            ? `复制投流已创建：${data.order.title}。已提交审核，审核通过后将保持暂停，不会自动投放。`
             : `复制投流已创建：${data.order.title}。广告文案和图片沿用官方样板，已提交审核。`,
           false
         );
         toast(
-          isPaused ? "复制投流已创建为 On Hold" : "复制投流创建成功，已提交审核",
+          isPaused
+            ? "复制投流已提交审核，审核通过后保持暂停"
+            : "复制投流创建成功，已提交审核",
           "success"
         );
         setBalance(data.balance_ton || state.balance);
@@ -1106,12 +1110,14 @@
       showResult(
         $("create-result"),
         isPaused
-          ? `投流已创建：${data.order.title}。已保存为 On Hold，未提交审核，可在订单中手动提交。`
+          ? `投流已创建：${data.order.title}。已提交审核，审核通过后将保持暂停，不会自动投放。`
           : `投流已创建：${data.order.title}。系统已自动分配投放账号并提交 Telegram 审核。`,
         false
       );
       toast(
-        isPaused ? "投流创建成功，状态为 On Hold" : "投流创建成功，已提交审核",
+        isPaused
+          ? "投流已提交审核，审核通过后保持暂停"
+          : "投流创建成功，已提交审核",
         "success"
       );
       setBalance(data.balance_ton || state.balance);
@@ -1450,7 +1456,9 @@
             : order.transferred
               ? " · 管理员转让"
               : ""
-        } · ${order.promote_url || ""}`
+        }${order.hold_after_review ? " · 审核后保持暂停" : ""} · ${
+          order.promote_url || ""
+        }`
       )
     );
     const status = el("span", `order-status ${statusClass(order.status)}`, order.status_label);
@@ -1687,6 +1695,17 @@
       banner.append(el("p", null, "订单创建失败，已自动退回预算。你可以重新创建投流。"));
     } else {
       banner.append(el("p", null, "该订单已结束。"));
+    }
+    if (order.hold_after_review) {
+      banner.append(
+        el(
+          "p",
+          null,
+          order.status === "in_review" || order.status === "ready_for_review"
+            ? "该订单为 On Hold：审核通过后将保持暂停，不会自动投放。"
+            : "该订单为 On Hold：审核通过后不会自动投放，点击恢复投放即可开始。"
+        )
+      );
     }
     if (!order.shared && order.locked_content) {
       banner.append(

@@ -278,6 +278,32 @@ async def test_ads_api_client_delete_and_budget_methods() -> None:
         await client.close()
 
 
+async def test_ads_api_client_pauses_and_resumes_with_edit_ad() -> None:
+    requests: list[str] = []
+    paused_values: list[Any] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        payload = json.loads(request.content)
+        paused_values.append(payload.get("is_paused"))
+        return httpx.Response(
+            200,
+            json={
+                "ok": True,
+                "result": {"ad_id": 5, "status": "active"},
+            },
+        )
+
+    client = _client(handler)
+    try:
+        await client.pause_ad("token", "acc", 5)
+        await client.resume_ad("token", "acc", 5)
+        assert requests == ["/editAd", "/editAd"]
+        assert paused_values == [True, False]
+    finally:
+        await client.close()
+
+
 async def test_ads_api_client_preserves_channel_error_code() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
