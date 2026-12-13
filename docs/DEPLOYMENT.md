@@ -180,6 +180,36 @@ Keep the app itself on `127.0.0.1:8090`; the proxy terminates TLS and forwards
 `X-Forwarded-Proto`. Session cookies are marked `Secure` whenever
 `CHANNEL_TOOL_PUBLIC_URL` starts with `https://`.
 
+### CDN origin (Bunny)
+
+A pull CDN can sit in front of Nginx. Enable the dedicated HTTPS origin
+listener once; it lives in its own file so `deploy-server.sh` never overwrites
+it:
+
+```bash
+sudo cp deploy/nginx/adstg-cdn-origin.conf /etc/nginx/sites-available/adstg-cdn
+sudo ln -sfn /etc/nginx/sites-available/adstg-cdn /etc/nginx/sites-enabled/adstg-cdn
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Open TCP 8443 in any upstream firewall; the deployment host has no local ufw
+rules by default. In the Bunny pull zone:
+
+- **Origin URL**: `https://104.160.39.154:8443`. Use the IP when the public
+  hostname also points at Bunny, otherwise the origin lookup loops back to the
+  CDN edge. A separate origin hostname (`origin.example.com` → origin IP) works
+  too.
+- **Origin Host Header**: `www.adstg.org`. Required for an IP origin: Bunny
+  otherwise sends the visitor hostname as SNI, and the origin certificate only
+  covers `adstg.org`/`www.adstg.org`.
+- **Verify Origin SSL**: on.
+
+Responses default to `Cache-Control: no-store`; only a few image routes opt
+into caching, so API, portal and login responses are not cached by the CDN.
+If the public hostname changes, also update `CHANNEL_TOOL_PUBLIC_URL`, the
+BotFather `/setdomain` value and the Mini App URL, or Telegram logins will
+return to the old domain.
+
 ## 4. Telegram OAuth login
 
 The optional “Login with Telegram” button needs a BotFather bot whose token is
