@@ -257,6 +257,11 @@ class _FakeAds:
         ad = self.ads.get((account_id, ad_id))
         return dict(ad) if ad else None
 
+    async def get_ad_target_channels(
+        self, account_id: str, ad_id: int
+    ) -> list[str]:
+        return ["@target_one"]
+
     async def ad_action(
         self, account_id: str, ad_id: int, action: str
     ) -> dict[str, Any]:
@@ -1513,6 +1518,7 @@ async def test_admin_transfer_charges_only_remaining_budget(
         assert transferred["transfer_price_ton"] == "0.5"
         assert transferred["platform_subsidy_ton"] == "1.5"
         assert transferred["pricing_factor"] == "0.8"
+        assert transferred["target_channels"] == ["@target_one"]
 
         user_view = await service.get_order(int(user["id"]), order_id)
         assert user_view["transferred"] is True

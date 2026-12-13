@@ -1234,3 +1234,45 @@ def test_web_ads_routes(tmp_path: Any) -> None:
         response = client.delete("/api/ads/tokens/1")
         assert response.status_code == 200
         assert ("delete_token", 1) in service.calls
+
+
+async def test_ads_api_client_reads_ad_target_channels() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/getAdsById"
+        payload = json.loads(request.content)
+        assert payload["return_target"] is True
+        return httpx.Response(
+            200,
+            json={
+                "ok": True,
+                "result": {
+                    "ads": [
+                        {
+                            "ad_id": 5,
+                            "target": {
+                                "channels": [
+                                    {
+                                        "channel_id": 7001,
+                                        "username": "target_one",
+                                        "title": "目标频道一",
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                },
+            },
+        )
+
+    client = _client(handler)
+    try:
+        channels = await client.get_ad_target_channels("token", "acc", 5)
+        assert channels == [
+            {
+                "channel_id": 7001,
+                "username": "target_one",
+                "title": "目标频道一",
+            }
+        ]
+    finally:
+        await client.close()

@@ -1403,6 +1403,14 @@ class PortalService:
                     "portal_hold_pause_applied", order_id=order.get("id")
                 )
                 fields = self._ad_fields(ad)
+        if (
+            str(order.get("source") or "")
+            in {"admin_share", "admin_transfer"}
+            and not str(order.get("target_channels") or "").strip()
+        ):
+            targets = await self._ad_target_channels(account_id, ad_id)
+            if targets:
+                fields["target_channels"] = targets
         updated = await self._store.update_portal_order(
             int(order["id"]), **fields
         )
@@ -2237,6 +2245,24 @@ class PortalService:
         await asyncio.gather(*(run(order) for order in targets[:200]))
         return synced
 
+    async def _ad_target_channels(
+        self, account_id: str, ad_id: int
+    ) -> str:
+        if self._ads is None:
+            return ""
+        getter = getattr(self._ads, "get_ad_target_channels", None)
+        if getter is None:
+            return ""
+        try:
+            targets = await getter(account_id, int(ad_id))
+        except Exception:  # noqa: BLE001 - targets are best effort
+            return ""
+        return "\n".join(
+            str(target).strip()
+            for target in targets
+            if str(target).strip()
+        )
+
     async def admin_share_ad(
         self,
         *,
@@ -2290,7 +2316,9 @@ class PortalService:
             the_title=str(ad.get("title") or ""),
             text=str(ad.get("text") or ""),
             promote_url=str(ad.get("promote_url") or ""),
-            target_channels="",
+            target_channels=await self._ad_target_channels(
+                account_id, int(ad_id)
+            ),
             photo_asset_id=None,
             photo_url=photo_url,
             cpm_input=money_str(ad.get("cpm") or "0"),
@@ -2480,6 +2508,10 @@ class PortalService:
             else ""
         )
         price = plan["_price"]
+        target_channels = await self._ad_target_channels(
+            str(ad.get("account_id") or account_id),
+            int(ad.get("ad_id") or ad_id),
+        )
         try:
             order, _ = await self._store.create_portal_order(
                 user_id=user_id,
@@ -2494,7 +2526,7 @@ class PortalService:
                 the_title=str(ad.get("title") or ""),
                 text=str(ad.get("text") or ""),
                 promote_url=str(ad.get("promote_url") or ""),
-                target_channels="",
+                target_channels=target_channels,
                 photo_asset_id=None,
                 photo_url=photo_url,
                 cpm_input=plan["_cpm_user"],

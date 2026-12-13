@@ -870,6 +870,28 @@ class AdsService:
             )
         return self._ad(raw, account)
 
+    async def get_ad_target_channels(
+        self, account_id: str, ad_id: int
+    ) -> list[str]:
+        account = await self._resolve_account(account_id)
+        channels = await self._api.get_ad_target_channels(
+            account.token, account.account_id, ad_id
+        )
+        labels: list[str] = []
+        for channel in channels:
+            username = str(channel.get("username") or "").strip().lstrip("@")
+            if username:
+                labels.append(f"@{username}")
+                continue
+            title = str(channel.get("title") or "").strip()
+            if title:
+                labels.append(title)
+                continue
+            channel_id = _as_int(channel.get("channel_id"))
+            if channel_id:
+                labels.append(str(channel_id))
+        return labels
+
     async def edit_ad_title(
         self, account_id: str, ad_id: int, title: str
     ) -> dict[str, Any]:

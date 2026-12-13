@@ -791,6 +791,102 @@ button { cursor: pointer; }
 }
 .portal-dialog::backdrop { background: rgba(15, 42, 74, 0.35); backdrop-filter: blur(6px); }
 .portal-dialog[open] { animation: dialog-in 0.2s ease; }
+
+.portal-confirm-dialog {
+  width: min(430px, calc(100% - 28px));
+  padding: 0;
+  overflow: hidden;
+  border-color: rgba(217, 45, 75, 0.22);
+  background:
+    radial-gradient(circle at 50% 0%, rgba(255, 143, 163, 0.18), transparent 52%),
+    linear-gradient(165deg, #ffffff, #f5f9ff 72%);
+}
+.portal-confirm-visual {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 118px;
+  background:
+    radial-gradient(circle at 50% 22%, rgba(47, 143, 245, 0.12), transparent 60%),
+    linear-gradient(180deg, rgba(232, 243, 255, 0.9), transparent);
+}
+.portal-confirm-glow {
+  position: absolute;
+  width: 116px;
+  height: 116px;
+  border: 1px solid rgba(217, 45, 75, 0.12);
+  border-radius: 50%;
+  box-shadow: 0 0 0 18px rgba(217, 45, 75, 0.035);
+}
+.portal-confirm-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 62px;
+  height: 62px;
+  border-radius: 20px;
+  background: linear-gradient(150deg, #ff8fa3, #d92d4b);
+  color: #fff;
+  font-size: 30px;
+  font-weight: 800;
+  box-shadow: 0 16px 34px rgba(217, 45, 75, 0.26);
+  animation: confirm-float 3s ease-in-out infinite;
+}
+@keyframes confirm-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+.portal-confirm-content {
+  padding: 0 26px 26px;
+  text-align: center;
+}
+.portal-confirm-content .portal-kicker { margin-bottom: 7px; }
+.portal-confirm-content h2 {
+  margin: 0 0 8px;
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+.portal-confirm-content > p {
+  margin: 0;
+  color: var(--p-muted);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+.portal-confirm-detail {
+  display: grid;
+  gap: 7px;
+  margin: 16px 0 0;
+  padding: 13px 15px;
+  border: 1px solid rgba(217, 45, 75, 0.16);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.68);
+  text-align: left;
+}
+.portal-confirm-detail-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--p-muted);
+  font-size: 11.5px;
+}
+.portal-confirm-detail-row strong {
+  color: var(--p-text);
+  font-size: 12.5px;
+  text-align: right;
+}
+.portal-confirm-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+.portal-confirm-actions .portal-btn { flex: 1; min-height: 42px; }
+.portal-confirm-actions .portal-btn.danger {
+  color: #fff;
+  border-color: #d92d4b;
+  background: linear-gradient(150deg, #e84a64, #c92340);
+  box-shadow: 0 10px 24px rgba(217, 45, 75, 0.24);
+}
 @keyframes dialog-in { from { opacity: 0; transform: translateY(10px) scale(0.99); } to { opacity: 1; transform: none; } }
 .dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
 .dialog-head h2 { margin: 0 0 5px; font-size: 18px; }

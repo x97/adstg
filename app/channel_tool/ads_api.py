@@ -427,6 +427,43 @@ class AdsApiClient:
                 return result
         return None
 
+    async def get_ad_target_channels(
+        self, token: str, account_id: str, ad_id: int
+    ) -> list[dict[str, Any]]:
+        """Return the channel objects targeted by an ad.
+
+        Telegram only includes the ``target`` field when ``return_target`` is
+        true, and channel targets carry full ``TargetChannel`` objects.
+        """
+        result = await self.call(
+            token,
+            "getAdsById",
+            {
+                "account_id": account_id,
+                "ad_ids": [ad_id],
+                "return_target": True,
+            },
+        )
+        ads: list[dict[str, Any]] = []
+        if isinstance(result, list):
+            ads = [item for item in result if isinstance(item, dict)]
+        elif isinstance(result, dict):
+            batch = result.get("ads")
+            if isinstance(batch, list):
+                ads = [item for item in batch if isinstance(item, dict)]
+            elif _as_int(result.get("ad_id")):
+                ads = [result]
+        item = next(
+            (ad for ad in ads if _as_int(ad.get("ad_id")) == ad_id), None
+        )
+        target = item.get("target") if isinstance(item, dict) else None
+        if not isinstance(target, dict):
+            return []
+        channels = target.get("channels")
+        if not isinstance(channels, list):
+            return []
+        return [channel for channel in channels if isinstance(channel, dict)]
+
     async def decrease_ad_budget(
         self,
         token: str,

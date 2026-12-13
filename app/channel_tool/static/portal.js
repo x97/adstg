@@ -102,6 +102,7 @@
     pendingAction: false,
     currentOrder: null,
     orderPageOrder: null,
+    confirmResolve: null,
     previewSticky: null,
     previewStickyOrigin: null,
     copySource: null,
@@ -1569,17 +1570,60 @@
     return card;
   }
 
+  function confirmPortalAction({ title, message, detail = [], confirmText }) {
+    return new Promise((resolve) => {
+      state.confirmResolve = resolve;
+      $("portal-confirm-title").textContent = title;
+      $("portal-confirm-message").textContent = message;
+      $("portal-confirm-ok").textContent = confirmText || "确认";
+      const detailBox = $("portal-confirm-detail");
+      detailBox.replaceChildren();
+      for (const [label, value] of detail) {
+        const row = el("div", "portal-confirm-detail-row");
+        row.append(el("span", null, label), el("strong", null, value));
+        detailBox.append(row);
+      }
+      detailBox.hidden = !detail.length;
+      const dialog = $("portal-confirm-dialog");
+      if (!dialog.open) dialog.showModal();
+    });
+  }
+
+  function resolvePortalConfirm(value) {
+    const resolve = state.confirmResolve;
+    state.confirmResolve = null;
+    const dialog = $("portal-confirm-dialog");
+    if (dialog && dialog.open) dialog.close();
+    if (resolve) resolve(Boolean(value));
+  }
+
   async function runOrderAction(orderId, action, button) {
     if (state.pendingAction) return;
     if (action === "remove_share") {
-      const ok = window.confirm(
-        "确认从你的列表中移除这条共享投流？\n\n广告本身不会被删除，也不会产生退款。"
-      );
+      const ok = await confirmPortalAction({
+        title: "移除共享投流？",
+        message: "移除后该投流会从你的列表中消失，广告本身不会被删除，也不会产生退款。",
+        confirmText: "确认移除",
+      });
       if (!ok) return;
     } else if (action === "delete") {
-      const ok = window.confirm(
-        "确认删除该投流？\n\n删除后未消耗预算会按比例退回余额。若广告仍在投放，请先暂停并等待至少 10 分钟。"
-      );
+      const order =
+        state.orderPageOrder && Number(state.orderPageOrder.id) === Number(orderId)
+          ? state.orderPageOrder
+          : state.orders.find((item) => Number(item.id) === Number(orderId));
+      const ok = await confirmPortalAction({
+        title: "删除这条投流？",
+        message:
+          "删除后，未消耗的预算会按比例退回你的余额。若广告仍在投放，请先暂停并等待至少 10 分钟再删除。",
+        detail: order
+          ? [
+              ["投流", order.title || `订单 #${orderId}`],
+              ["当前剩余预算", `${fmtMoney(order.remaining_budget)} TON`],
+              ["删除后", "剩余预算退回余额"],
+            ]
+          : [],
+        confirmText: "确认删除",
+      });
       if (!ok) return;
     }
     state.pendingAction = true;
@@ -2671,6 +2715,20 @@
     $("recharge-dialog-close").addEventListener("click", closeRechargeDialog);
     $("recharge-dialog").addEventListener("click", (event) => {
       if (event.target === $("recharge-dialog")) closeRechargeDialog();
+    });
+
+    $("portal-confirm-cancel").addEventListener("click", () =>
+      resolvePortalConfirm(false)
+    );
+    $("portal-confirm-ok").addEventListener("click", () =>
+      resolvePortalConfirm(true)
+    );
+    $("portal-confirm-dialog").addEventListener("cancel", (event) => {
+      event.preventDefault();
+      resolvePortalConfirm(false);
+    });
+    $("portal-confirm-dialog").addEventListener("close", () => {
+      if (state.confirmResolve) resolvePortalConfirm(false);
     });
 
     $("preview-fab").addEventListener("click", openPreviewDialog);
