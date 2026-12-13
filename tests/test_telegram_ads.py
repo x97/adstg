@@ -718,6 +718,10 @@ async def test_ads_service_create_ad(tmp_path: Any) -> None:
         assert create_call[2]["photo_id"] == "photo-1"
         assert create_call[2]["show_userpic"] is False
         assert ("submit", "acc-main", 99) in api.calls
+        assert (
+            await store.get_admin_ad_targets("acc-main", 99)
+            == "@one_channel\n@two_channel"
+        )
 
         await service.create_ad(
             "acc-main",

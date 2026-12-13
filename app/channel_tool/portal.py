@@ -17,6 +17,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import structlog
@@ -1403,14 +1404,26 @@ class PortalService:
                     "portal_hold_pause_applied", order_id=order.get("id")
                 )
                 fields = self._ad_fields(ad)
+        source = str(order.get("source") or "")
         if (
-            str(order.get("source") or "")
-            in {"admin_share", "admin_transfer"}
+            source in {"admin_share", "admin_transfer"}
             and not str(order.get("target_channels") or "").strip()
         ):
             targets = await self._ad_target_channels(account_id, ad_id)
             if targets:
                 fields["target_channels"] = targets
+        if source in {"admin_share", "admin_transfer"} and str(
+            order.get("link_title") or ""
+        ) in {"", "官方投流", "官方转让"}:
+            promote_title = await self._promote_title(
+                str(
+                    order.get("promote_url")
+                    or ad.get("promote_url")
+                    or ""
+                )
+            )
+            if promote_title:
+                fields["link_title"] = promote_title
         updated = await self._store.update_portal_order(
             int(order["id"]), **fields
         )
@@ -2248,6 +2261,14 @@ class PortalService:
     async def _ad_target_channels(
         self, account_id: str, ad_id: int
     ) -> str:
+        try:
+            local = await self._store.get_admin_ad_targets(
+                account_id, int(ad_id)
+            )
+        except Exception:  # noqa: BLE001 - fall back to the Ads API
+            local = ""
+        if local:
+            return local
         if self._ads is None:
             return ""
         getter = getattr(self._ads, "get_ad_target_channels", None)
@@ -2262,6 +2283,43 @@ class PortalService:
             for target in targets
             if str(target).strip()
         )
+
+    async def _promote_title(self, promote_url: str) -> str:
+        raw = (promote_url or "").strip()
+        if not raw:
+            return ""
+        username = ""
+        if raw.startswith("@"):
+            username = raw[1:]
+        else:
+            match = re.match(
+                r"^(?:https?://)?(?:www\.)?"
+                r"(?:t\.me|telegram\.me|telegram\.dog)/"
+                r"([A-Za-z][A-Za-z0-9_]{3,31})",
+                raw,
+                re.IGNORECASE,
+            )
+            if match:
+                username = match.group(1)
+        if username:
+            if self._ads is not None:
+                try:
+                    profile = await self._ads.resolve_profile(username)
+                except Exception:  # noqa: BLE001 - title is best effort
+                    profile = None
+                if isinstance(profile, dict):
+                    title = str(profile.get("title") or "").strip()
+                    if title:
+                        return title
+            return f"@{username}"
+        if raw.startswith(("http://", "https://")):
+            try:
+                host = urlsplit(raw).hostname or ""
+            except ValueError:
+                host = ""
+            if host:
+                return host
+        return raw
 
     async def admin_share_ad(
         self,
@@ -2308,7 +2366,10 @@ class PortalService:
             user_id=user_id,
             source="admin_share",
             link_id=None,
-            link_title="官方投流",
+            link_title=await self._promote_title(
+                str(ad.get("promote_url") or "")
+            )
+            or "官方共享",
             link_url=str(ad.get("promote_url") or ""),
             ads_account_id=str(ad.get("account_id") or account_id),
             ads_token_id=int(ad.get("token_id") or 0) or None,
@@ -2512,12 +2573,15 @@ class PortalService:
             str(ad.get("account_id") or account_id),
             int(ad.get("ad_id") or ad_id),
         )
+        promote_title = await self._promote_title(
+            str(ad.get("promote_url") or "")
+        )
         try:
             order, _ = await self._store.create_portal_order(
                 user_id=user_id,
                 source="admin_transfer",
                 link_id=None,
-                link_title="官方转让",
+                link_title=promote_title or "官方转让",
                 link_url=str(ad.get("promote_url") or ""),
                 ads_account_id=str(ad.get("account_id") or account_id),
                 ads_token_id=int(ad.get("token_id") or 0) or None,

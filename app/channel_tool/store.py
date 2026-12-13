@@ -312,6 +312,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_portal_orders_shared_ad
     WHERE source IN ('admin_share', 'admin_transfer')
       AND revoked_at IS NULL;
 
+CREATE TABLE IF NOT EXISTS admin_ad_targets (
+    account_id TEXT NOT NULL,
+    ad_id INTEGER NOT NULL,
+    target_channels TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, ad_id)
+);
+
 CREATE TABLE IF NOT EXISTS portal_transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -3531,6 +3540,45 @@ class ChannelStore:
                 (account_id, int(ad_id)),
             ).fetchone()
             return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def save_admin_ad_targets(
+        self, account_id: str, ad_id: int, target_channels: str
+    ) -> None:
+        def do() -> None:
+            assert self._conn is not None
+            now = _now()
+            self._conn.execute(
+                "INSERT INTO admin_ad_targets "
+                "(account_id, ad_id, target_channels, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(account_id, ad_id) DO UPDATE SET "
+                "target_channels = excluded.target_channels, "
+                "updated_at = excluded.updated_at",
+                (
+                    str(account_id),
+                    int(ad_id),
+                    str(target_channels)[:20000],
+                    now,
+                    now,
+                ),
+            )
+            self._conn.commit()
+
+        await self._call(do)
+
+    async def get_admin_ad_targets(
+        self, account_id: str, ad_id: int
+    ) -> str:
+        def do() -> str:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT target_channels FROM admin_ad_targets "
+                "WHERE account_id = ? AND ad_id = ?",
+                (str(account_id), int(ad_id)),
+            ).fetchone()
+            return str(row["target_channels"] or "") if row else ""
 
         return await self._call(do)
 

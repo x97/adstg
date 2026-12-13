@@ -11,11 +11,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+import structlog
+
 from app.channel_tool.ads_api import AdsApiClient
 from app.channel_tool.botfather import image_dimensions
 from app.channel_tool.service import ToolError
 from app.channel_tool.store import ChannelStore
 from app.config import Settings
+
+logger = structlog.get_logger(__name__)
 
 _STATUS_LABELS = {
     "active": "投放中",
@@ -830,6 +834,16 @@ class AdsService:
                 "ADS_CREATE_FAILED",
                 "Telegram Ads API 没有返回新广告 ID",
                 status=502,
+            )
+        try:
+            await self._store.save_admin_ad_targets(
+                account.account_id, ad_id, "\n".join(channels)
+            )
+        except Exception:  # noqa: BLE001 - target caching is best effort
+            logger.warning(
+                "ads_target_save_failed",
+                account_id=account.account_id,
+                ad_id=ad_id,
             )
         status = str(raw.get("status") or "")
         if submit_for_review and status == "ready_for_review":
