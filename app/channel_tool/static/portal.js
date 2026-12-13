@@ -49,11 +49,13 @@
     creating: "status-creating",
   };
 
-  const REVIEW_STATUSES = new Set(["in_review", "ready_for_review"]);
+  const REVIEW_STATUSES = new Set([
+    "in_review",
+    "ready_for_review",
+    "creating",
+  ]);
   const ENDED_STATUSES = new Set([
-    "declined",
     "failed",
-    "stopped",
     "deleted",
     "completed",
     "revoked",
@@ -102,6 +104,7 @@
     pendingAction: false,
     currentOrder: null,
     orderPageOrder: null,
+    orderBudgetOrder: null,
     confirmResolve: null,
     previewSticky: null,
     previewStickyOrigin: null,
@@ -1421,9 +1424,12 @@
     const filter = state.ordersFilter;
     return state.orders.filter((order) => {
       const status = order.status;
-      if (filter === "active") return status === "active" || status === "creating";
-      if (filter === "paused") return status === "paused" || status === "on_hold";
+      if (filter === "active") return status === "active";
+      if (filter === "paused") {
+        return status === "paused" || status === "on_hold" || status === "stopped";
+      }
       if (filter === "review") return REVIEW_STATUSES.has(status);
+      if (filter === "declined") return status === "declined";
       if (filter === "ended") return ENDED_STATUSES.has(status);
       return true;
     });
@@ -1465,6 +1471,17 @@
         }`
       )
     );
+    const needsBudget =
+      !order.shared &&
+      ["active", "paused", "on_hold", "stopped"].includes(order.status) &&
+      Boolean(order.can_add_budget) &&
+      Number(order.remaining_budget) <= 0.01;
+    if (needsBudget) {
+      card.classList.add("needs-budget");
+      titleBox.append(
+        el("span", "order-budget-flag", "预算已用完，请追加预算")
+      );
+    }
     const status = el("span", `order-status ${statusClass(order.status)}`, order.status_label);
     append(head, titleBox, status);
     card.append(head);
@@ -1537,6 +1554,14 @@
         actions.append(remove);
       }
     } else {
+      if (needsBudget) {
+        const addBudget = el("button", "portal-btn primary small", "增加预算");
+        addBudget.type = "button";
+        addBudget.addEventListener("click", () =>
+          openOrderBudgetDialog(order)
+        );
+        actions.append(addBudget);
+      }
       if (order.status === "active") {
         const pause = el("button", "portal-btn ghost small", "暂停投放");
         pause.type = "button";
@@ -1928,7 +1953,7 @@
   }
 
   function updateOrderBudgetCalc() {
-    const order = state.orderPageOrder;
+    const order = state.orderBudgetOrder;
     if (!order) return;
     const current = Number(order.budget_input || 0);
     const add = Number($("order-budget-add").value || 0);
@@ -1936,6 +1961,9 @@
     const cpm = Number(order.cpm_input || 0);
     const views = cpm > 0 && add > 0 ? (add / cpm) * 1000 : 0;
     $("order-budget-current").textContent = `${fmtMoney(current)} TON`;
+    $("order-budget-remaining").textContent = `${fmtMoney(
+      order.remaining_budget
+    )} TON`;
     $("order-budget-new").textContent =
       add > 0 ? `${fmtMoney(newTotal)} TON` : "—";
     $("order-budget-views").textContent =
@@ -1952,11 +1980,14 @@
     $("order-budget-submit").disabled = !(add > 0);
   }
 
-  function openOrderBudgetDialog() {
-    const order = state.orderPageOrder;
+  function openOrderBudgetDialog(order = state.orderPageOrder) {
     if (!order) return;
     const permissions = orderPagePermissions(order);
-    if (!permissions.budget) return;
+    if (!permissions.budget) {
+      toast("当前状态不能追加预算", "error");
+      return;
+    }
+    state.orderBudgetOrder = order;
     $("order-budget-form").reset();
     $("order-budget-result").hidden = true;
     $("order-budget-add").value = "";
@@ -1967,7 +1998,7 @@
 
   async function submitOrderBudget(event) {
     event.preventDefault();
-    const order = state.orderPageOrder;
+    const order = state.orderBudgetOrder;
     if (!order) return;
     const current = Number(order.budget_input || 0);
     const add = Number($("order-budget-add").value || 0);
@@ -1990,8 +2021,14 @@
       setBalance(data.balance_ton || state.balance);
       state.ordersLoaded = false;
       $("order-budget-dialog").close();
+      state.orderBudgetOrder = null;
       toast(`预算已追加 ${fmtMoney(data.added_ton, 4)} TON`, "success");
-      await loadOrderPage(order.id);
+      if (
+        state.orderPageOrder &&
+        Number(state.orderPageOrder.id) === Number(order.id)
+      ) {
+        await loadOrderPage(order.id);
+      }
       await loadOrders(true);
       await loadDashboard(false);
     } catch (error) {
@@ -2700,6 +2737,9 @@
     });
     $("order-budget-add").addEventListener("input", updateOrderBudgetCalc);
     $("order-budget-form").addEventListener("submit", submitOrderBudget);
+    $("order-budget-dialog").addEventListener("close", () => {
+      state.orderBudgetOrder = null;
+    });
     for (const id of ["order-budget-close", "order-budget-cancel"]) {
       $(id).addEventListener("click", () => $("order-budget-dialog").close());
     }

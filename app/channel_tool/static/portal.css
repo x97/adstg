@@ -727,6 +727,35 @@ button { cursor: pointer; }
 .orders-list { display: flex; flex-direction: column; gap: 10px; }
 .order-card { padding: 20px 22px; border: 1px solid var(--p-line); border-radius: 18px; background: var(--p-panel); transition: border-color 0.18s ease; }
 .order-card:hover { border-color: var(--p-line-strong); }
+.order-card.needs-budget {
+  border-color: rgba(242, 153, 74, 0.55);
+  box-shadow: 0 12px 30px rgba(242, 153, 74, 0.12);
+}
+.order-budget-flag {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(242, 153, 74, 0.15);
+  color: #a55a0a;
+  font-size: 10px;
+  font-weight: 700;
+}
+.order-budget-flag::before {
+  content: "!";
+  display: grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #f2994a;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 800;
+}
 .order-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .order-card-title { min-width: 0; }
 .order-card-title h3 { margin: 0 0 4px; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

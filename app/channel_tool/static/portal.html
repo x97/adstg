@@ -561,6 +561,7 @@
         <button type="button" class="orders-filter-btn" data-order-filter="active">投放中</button>
         <button type="button" class="orders-filter-btn" data-order-filter="paused">已暂停</button>
         <button type="button" class="orders-filter-btn" data-order-filter="review">审核中</button>
+        <button type="button" class="orders-filter-btn" data-order-filter="declined">未通过</button>
         <button type="button" class="orders-filter-btn" data-order-filter="ended">已结束</button>
       </div>
       <div id="orders-list" class="orders-list"></div>
@@ -721,7 +722,8 @@
       <button type="button" id="order-budget-close" class="dialog-close" aria-label="关闭">×</button>
     </div>
     <form id="order-budget-form" class="budget-calc" novalidate>
-      <div class="budget-calc-row"><span>当前预算</span><strong id="order-budget-current">—</strong></div>
+      <div class="budget-calc-row"><span>当前总预算</span><strong id="order-budget-current">—</strong></div>
+      <div class="budget-calc-row"><span>当前剩余预算</span><strong id="order-budget-remaining">—</strong></div>
       <label class="portal-field">
         <span class="portal-label">追加金额 <em>in Gram</em></span>
         <div class="input-unit">
