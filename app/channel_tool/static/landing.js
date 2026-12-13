@@ -77,6 +77,19 @@
   document.addEventListener("click", (event) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
+    const telegramLink = target.closest(
+      'a[href^="https://t.me/"], a[href^="https://telegram.me/"]'
+    );
+    if (
+      telegramLink &&
+      telegram &&
+      initData &&
+      typeof telegram.openTelegramLink === "function"
+    ) {
+      event.preventDefault();
+      telegram.openTelegramLink(telegramLink.href);
+      return;
+    }
     const link = target.closest('a[href="/portal"]');
     if (!link || authenticated || !initData) return;
     event.preventDefault();
