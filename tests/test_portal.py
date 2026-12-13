@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app.channel_tool.ads_service import AdsAccount
 from app.channel_tool.portal import PortalService
 from app.channel_tool.service import ToolError
+from app.channel_tool.static_assets import asset_version
 from app.channel_tool.store import ChannelStore
 from app.channel_tool.telegram_login import (
     LOGIN_TOKEN_SETTING,
@@ -573,6 +574,23 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             assert landing.status_code == 200
             assert "mini-login-splash" in landing.text
             assert "/telegram-web-app.js" in landing.text
+
+            version = client.get("/version")
+            assert version.status_code == 200
+            assert version.json() == {
+                "ok": True,
+                "version": asset_version(),
+            }
+            assert version.headers["cache-control"] == "no-store"
+            assert 'name="app-version"' in landing.text
+            assert f"/landing.js?v={asset_version()}" in landing.text
+            assert "/version-check.js" in landing.text
+
+            versioned = client.get(f"/landing.js?v={asset_version()}")
+            assert versioned.status_code == 200
+            assert "immutable" in versioned.headers["cache-control"]
+            unversioned = client.get("/landing.js")
+            assert unversioned.headers["cache-control"] == "no-store"
 
             dashboard = _login_as(client, 42)
             assert client.get("/portal").status_code == 200

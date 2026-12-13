@@ -297,6 +297,22 @@ curl -fsS http://127.0.0.1:8090/readyz
 Always back up before applying migrations. Migrations are idempotent but not
 automatically reversible.
 
+### Frontend version updates
+
+`/version` returns a content hash of the landing/portal HTML, CSS and JS
+files. HTML responses carry `<meta name="app-version">`, local CSS/JS URLs get
+a matching `?v=<version>` query, and the landing/portal pages load
+`/version-check.js`. Open pages check `/version` on load, on focus, when they
+become visible, when a Telegram Mini App is activated, and every 60 seconds.
+When the version changes the page reloads with `?_v=<version>` while keeping
+the Telegram WebApp hash (initData) intact.
+
+Versioned asset URLs are served as
+`public, max-age=31536000, immutable` (`CDN-Cache-Control` is set too), so a
+CDN can cache them safely; every other response stays `no-store`. The hash is
+computed when the service starts, so restart adstg after changing frontend
+files.
+
 ## 7. Logs and monitoring
 
 systemd captures stdout/stderr in journald:

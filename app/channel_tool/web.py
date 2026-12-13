@@ -55,6 +55,7 @@ from app.channel_tool.service import (
     ToolError,
     translate_exception,
 )
+from app.channel_tool.static_assets import asset_version, render_page
 from app.channel_tool.telegram_app_browser import BrowserTelegramAppService
 from app.channel_tool.telegram_login import TelegramLoginService
 from app.channel_tool.traffic import TrafficScheduler, TrafficService
@@ -121,6 +122,7 @@ _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
+    "CDN-Cache-Control": "no-store",
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
         "img-src 'self' data: blob: https://t.me https://*.telesco.pe; "
@@ -129,6 +131,19 @@ _SECURITY_HEADERS = {
         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     ),
 }
+# Versioned asset URLs (``?v=<asset_version>``) never change under the same
+# URL, so browsers and the CDN may keep them for a long time.
+_IMMUTABLE_ASSET_PATHS = frozenset(
+    {
+        "/landing.css",
+        "/landing.js",
+        "/portal.css",
+        "/portal.js",
+        "/portal-login.js",
+        "/telegram-web-app.js",
+        "/version-check.js",
+    }
+)
 
 
 class LoginBody(BaseModel):
@@ -692,6 +707,14 @@ def create_app(
             response = await call_next(request)
         for key, value in _SECURITY_HEADERS.items():
             response.headers[key] = value
+        if (
+            request.url.path in _IMMUTABLE_ASSET_PATHS
+            and request.query_params.get("v") == asset_version()
+        ):
+            response.headers["Cache-Control"] = (
+                "public, max-age=31536000, immutable"
+            )
+            response.headers["CDN-Cache-Control"] = "public, max-age=31536000"
         return response
 
     @app.exception_handler(ToolError)
@@ -766,6 +789,10 @@ def create_app(
     async def healthz() -> dict[str, str]:
         return {"status": "ok", "service": "autotg-channel-tool"}
 
+    @app.get("/version", include_in_schema=False)
+    async def frontend_version() -> dict[str, Any]:
+        return {"ok": True, "version": asset_version()}
+
     @app.get("/readyz", include_in_schema=False)
     async def readyz(request: Request) -> JSONResponse:
         checks: dict[str, bool] = {}
@@ -800,10 +827,7 @@ def create_app(
     @app.get("/", include_in_schema=False)
     async def index() -> Response:
         # Public marketing landing page.  The admin workspace lives at /tgadmin.
-        return FileResponse(
-            _STATIC_DIR / "landing.html",
-            media_type="text/html; charset=utf-8",
-        )
+        return render_page(_STATIC_DIR / "landing.html", watch_version=True)
 
     async def serve_admin_index(request: Request) -> Response:
         if not await _is_authenticated(request):

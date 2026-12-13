@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from app.channel_tool.portal import PortalService
 from app.channel_tool.service import ToolError
+from app.channel_tool.static_assets import render_page
 from app.channel_tool.store import ChannelStore
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -247,9 +248,8 @@ def register_portal_routes(app: FastAPI) -> None:
             return HTMLResponse(
                 "<h1>用户中心暂未启用</h1>", status_code=503
             )
-        return FileResponse(
-            _STATIC_DIR / "portal_login.html",
-            media_type="text/html; charset=utf-8",
+        return render_page(
+            _STATIC_DIR / "portal_login.html", watch_version=True
         )
 
     @app.get("/portal", include_in_schema=False)
@@ -262,14 +262,10 @@ def register_portal_routes(app: FastAPI) -> None:
                 return HTMLResponse(
                     "<h1>用户中心暂未启用</h1>", status_code=503
                 )
-            return FileResponse(
-                _STATIC_DIR / "portal_login.html",
-                media_type="text/html; charset=utf-8",
+            return render_page(
+                _STATIC_DIR / "portal_login.html", watch_version=True
             )
-        return FileResponse(
-            _STATIC_DIR / "portal.html",
-            media_type="text/html; charset=utf-8",
-        )
+        return render_page(_STATIC_DIR / "portal.html", watch_version=True)
 
     @app.get("/portal.css", include_in_schema=False)
     async def portal_css() -> Response:
@@ -296,6 +292,13 @@ def register_portal_routes(app: FastAPI) -> None:
     async def telegram_web_app_sdk() -> Response:
         return FileResponse(
             _STATIC_DIR / "telegram-web-app.js",
+            media_type="application/javascript; charset=utf-8",
+        )
+
+    @app.get("/version-check.js", include_in_schema=False)
+    async def frontend_version_check() -> Response:
+        return FileResponse(
+            _STATIC_DIR / "version-check.js",
             media_type="application/javascript; charset=utf-8",
         )
 
