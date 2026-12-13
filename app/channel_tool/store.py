@@ -2883,6 +2883,24 @@ class ChannelStore:
 
         return await self._call(do)
 
+    async def find_portal_link_by_url(
+        self, url: str
+    ) -> dict[str, Any] | None:
+        clean = (url or "").strip()
+        if not clean:
+            return None
+
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM portal_links WHERE lower(url) = lower(?) "
+                "ORDER BY is_active DESC, id LIMIT 1",
+                (clean,),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
+
     async def assign_portal_link(self, user_id: int, link_id: int) -> None:
         def do() -> None:
             assert self._conn is not None

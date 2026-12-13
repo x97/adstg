@@ -1780,7 +1780,11 @@
           <form id="portal-links-form" class="stack">
             <p id="portal-links-user" class="muted"></p>
             <div class="stack">
-              <strong>已分配链接</strong>
+              <div class="portal-links-head">
+                <strong>已分配链接</strong>
+                <span id="portal-links-count" class="portal-links-count">0</span>
+                <button type="button" id="portal-links-toggle" class="ghost small" hidden>展开全部</button>
+              </div>
               <div id="portal-links-assigned" class="stack"></div>
             </div>
             <div class="stack portal-link-add">

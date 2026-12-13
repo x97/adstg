@@ -73,6 +73,8 @@ const state = {
   portalBalanceUser: null,
   portalLinksUser: null,
   portalLinkPreview: null,
+  portalAssignedLinks: [],
+  portalLinksExpanded: false,
   accountType: "telegram",
   accountTypeLoaded: { telegram: true, ads: false, ai: false },
   adsTab: "list",
@@ -8574,12 +8576,23 @@ function portalLinkSourceLabel(source) {
 
 function renderPortalAssignedLinks(links) {
   const box = $("portal-links-assigned");
+  state.portalAssignedLinks = links;
+  const total = links.length;
+  const many = total > 4;
+  if (!many) state.portalLinksExpanded = false;
+  const visible = many && !state.portalLinksExpanded ? links.slice(0, 4) : links;
+  $("portal-links-count").textContent = String(total);
+  const toggle = $("portal-links-toggle");
+  toggle.hidden = !many;
+  toggle.textContent = state.portalLinksExpanded
+    ? "收起"
+    : `展开全部（${total}）`;
   box.replaceChildren();
-  if (!links.length) {
+  if (!visible.length) {
     box.append(makeEl("p", "muted small-text", "还没有分配投流链接。"));
     return;
   }
-  for (const link of links) {
+  for (const link of visible) {
     const row = makeEl("div", "portal-link-row");
     const body = makeEl("div", "portal-link-row-body");
     body.append(makeEl("strong", null, link.title || link.url || "投流链接"));
@@ -8612,6 +8625,7 @@ async function openPortalLinksDialog(user) {
     const detail = await api(`/api/admin/portal/users/${user.id}`);
     state.portalLinksUser = detail.user;
     state.portalLinkPreview = null;
+    state.portalLinksExpanded = false;
     $("portal-links-user").textContent = `${portalUserLabel(detail.user)} · 可分配多个投流链接`;
     $("portal-link-input").value = "";
     const preview = $("portal-link-preview");
@@ -9087,6 +9101,10 @@ $("portal-admin-refresh").addEventListener("click", () => {
   void loadPortalAdmin(true);
 });
 $("portal-link-parse").addEventListener("click", () => void parsePortalLink());
+$("portal-links-toggle").addEventListener("click", () => {
+  state.portalLinksExpanded = !state.portalLinksExpanded;
+  renderPortalAssignedLinks(state.portalAssignedLinks);
+});
 $("portal-link-input").addEventListener("input", () => {
   state.portalLinkPreview = null;
   $("portal-link-confirm").disabled = true;

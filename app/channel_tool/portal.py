@@ -2162,6 +2162,48 @@ class PortalService:
             return updated or row
         return row
 
+    async def _ensure_transfer_link(
+        self, user_id: int, promote_url: str, fallback_title: str = ""
+    ) -> dict[str, Any]:
+        """Make sure a transferred ad's promote link is usable by the user."""
+        try:
+            username = _parse_link_username(promote_url)
+        except ToolError:
+            username = ""
+        row: dict[str, Any] | None = None
+        try:
+            entity = await self._resolve_link_entity(promote_url)
+        except ToolError as exc:
+            logger.info(
+                "portal_transfer_link_resolve_failed",
+                user_id=user_id,
+                url=promote_url,
+                error=str(exc.message),
+            )
+        else:
+            row = await self._find_or_create_link(entity)
+        if row is None:
+            row = await self._store.find_portal_link_by_url(promote_url)
+        if row is None and username:
+            row = await self._store.find_portal_link_by_username(username)
+        if row is None:
+            row = await self._store.create_portal_link(
+                title=fallback_title or username or promote_url,
+                url=promote_url,
+                kind="channel",
+                username=username,
+                source="admin_transfer",
+            )
+        elif not row.get("is_active"):
+            row = (
+                await self._store.update_portal_link(
+                    int(row["id"]), is_active=True
+                )
+                or row
+            )
+        await self._store.assign_portal_link(user_id, int(row["id"]))
+        return row
+
     async def admin_create_link(self, payload: dict[str, Any]) -> dict[str, Any]:
         entity = await self._resolve_link_entity(
             str(payload.get("url") or "")
@@ -2633,6 +2675,30 @@ class PortalService:
             decline_reason=decline_text,
             last_synced_at=_now(),
         )
+        promote_url = str(ad.get("promote_url") or "").strip()
+        if promote_url:
+            try:
+                link = await self._ensure_transfer_link(
+                    user_id, promote_url, promote_title
+                )
+            except Exception as exc:  # noqa: BLE001 - keep the transfer intact
+                logger.warning(
+                    "portal_transfer_link_assign_failed",
+                    order_id=order.get("id"),
+                    user_id=user_id,
+                    url=promote_url,
+                    error=str(exc),
+                )
+            else:
+                updated = (
+                    await self._store.update_portal_order(
+                        int(order["id"]),
+                        link_id=int(link["id"]),
+                        link_title=str(link.get("title") or promote_title),
+                        link_url=str(link.get("url") or promote_url),
+                    )
+                    or updated
+                )
         return self._public_order(updated or order, admin=True)
 
     async def admin_transfer_index(self) -> dict[tuple[str, int], dict[str, Any]]:

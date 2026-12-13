@@ -1520,6 +1520,15 @@ async def test_admin_transfer_charges_only_remaining_budget(
         assert transferred["pricing_factor"] == "0.8"
         assert transferred["target_channels"] == ["@target_one"]
 
+        user_links = await service.list_links(int(user["id"]))
+        by_url = {str(item["url"]): item for item in user_links}
+        assert "https://t.me/official_channel" in by_url
+        assert by_url["https://t.me/official_channel"]["title"] == "官方频道"
+        assert transferred["link_id"] == by_url["https://t.me/official_channel"]["id"]
+        transferred_row = await store.get_portal_order(order_id)
+        assert transferred_row is not None
+        assert transferred_row["link_id"] == by_url["https://t.me/official_channel"]["id"]
+
         user_view = await service.get_order(int(user["id"]), order_id)
         assert user_view["transferred"] is True
         assert user_view["budget_input"] == "2"
@@ -1543,6 +1552,37 @@ async def test_admin_transfer_charges_only_remaining_budget(
         row = await store.get_portal_order(order_id)
         assert row is not None
         assert row["status"] == "deleted"
+    finally:
+        await store.close()
+
+
+async def test_admin_transfer_assigns_website_link_without_resolving(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        ads.ads[("acc-a", 9105)] = {
+            **_shared_ad(9105),
+            "promote_url": "https://shop.example.com/offer",
+            "status": "paused",
+            "is_paused": True,
+            "spent_budget": 0.4,
+            "remaining_budget": 0.4,
+        }
+        transferred = await service.admin_transfer_ad(
+            account_id="acc-a",
+            ad_id=9105,
+            user_id=int(user["id"]),
+        )
+        user_links = await service.list_links(int(user["id"]))
+        by_url = {str(item["url"]): item for item in user_links}
+        assert "https://shop.example.com/offer" in by_url
+        assert by_url["https://shop.example.com/offer"]["title"] == (
+            "shop.example.com"
+        )
+        assert transferred["link_id"] == by_url[
+            "https://shop.example.com/offer"
+        ]["id"]
     finally:
         await store.close()
 
