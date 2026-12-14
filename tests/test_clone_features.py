@@ -5,8 +5,10 @@ from pathlib import Path
 
 import pytest
 
+from app.domain.enums import CloneStatus
 from app.domain.errors import ValidationError
 from app.services.clone_catalog import ContentCatalog
+from app.services.clone_runtime import CloneRuntime
 from app.services.clone_tokens import CloneTokenCipher
 from app.services.clones import CloneService
 
@@ -88,3 +90,36 @@ def test_content_catalog_loads_flat_text_pack(tmp_path: Path) -> None:
     assert theme.title == "国际象棋"
     assert list(theme.subtopics) == ["开局", "残局"]
     assert theme.post_count == 2
+
+
+def test_clone_main_menu_has_no_about_button(tmp_path: Path) -> None:
+    pack = {
+        "topic": "游乐园",
+        "description": "测试主题",
+        "hashtags": ["#游乐园"],
+        "posts": [
+            {"text": "过山车要贴紧靠背。", "hashtags": ["#过山车"], "subtopic": "过山车"}
+        ],
+    }
+    (tmp_path / "amusement.json").write_text(
+        json.dumps(pack, ensure_ascii=False), encoding="utf-8"
+    )
+
+    async def on_status(status: CloneStatus, error: str | None) -> None:
+        return None
+
+    runtime = CloneRuntime(
+        clone_id=1,
+        token="123456:test-token",
+        bot_name="游乐园机器人",
+        theme_keys=["amusement"],
+        catalog=ContentCatalog.load(tmp_path),
+        proxy="",
+        on_status=on_status,
+    )
+    labels = [
+        button.text
+        for row in runtime._main_keyboard().inline_keyboard
+        for button in row
+    ]
+    assert labels == ["🎡 游乐园"]

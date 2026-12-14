@@ -242,7 +242,6 @@ class CloneRuntime:
                 row = []
         if row:
             rows.append(row)
-        rows.append([_button("ℹ️ 关于", "about")])
         return _markup(rows)
 
     def _about_text(self) -> str:
