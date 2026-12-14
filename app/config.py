@@ -111,6 +111,7 @@ class Settings(BaseSettings):
     portal_max_cpm_gram: Decimal = Field(default=Decimal("10000"), gt=0)
     portal_max_budget_gram: Decimal = Field(default=Decimal("1000000"), gt=0)
     portal_currency_label: str = "Gram"
+    portal_miniapp_url: str = "https://t.me/adstgorgbot/miniapp"
     portal_session_ttl_days: int = Field(default=30, ge=1, le=365)
     portal_sync_interval_seconds: int = Field(default=120, ge=0, le=3600)
     # Review-action limits for portal users. 0 disables each limit.

@@ -134,6 +134,8 @@ Telegram 频道工具已启动
 
 Token 会先通过 Bot API `getMe` 校验，再加密保存到 SQLite。只有允许列表中的用户 ID 能登录；未配置 Token 或允许列表为空时，Telegram 按钮不会显示，密码登录可用。两者都配置后，登录页只显示 Telegram 授权登录，密码登录自动关闭；清除 Token 或临时设置 `CHANNEL_TOOL_PASSWORD_LOGIN_ALWAYS=true` 可恢复密码登录。OAuth 返回的签名数据位于 URL fragment，由 `telegram-callback.js` 读取后提交到服务端做 HMAC-SHA256 校验。
 
+这个机器人同时负责用户端 `/start`：私聊收到 `/start` 后回复「你好：昵称 / 账户余额」，并提供「启动小程序」和「联系客服」按钮。小程序地址由 `PORTAL_MINIAPP_URL` 配置（默认 `https://t.me/adstgorgbot/miniapp`），客服地址由 `SUPPORT_USERNAME` 生成。机器人使用长轮询，不能与 webhook 同时使用；修改 Token 后服务会自动重启轮询。
+
 ### 1.2 自动注册 API 应用（可选）
 
 Telegram 账号 Tab 下方的「Telegram API 应用」可以免去手动打开 my.telegram.org：
@@ -392,6 +394,8 @@ key=<token>&action=add&service=<服务ID>&link=<目标链接>&quantity=<数量>
 - Telegram Ads 推广图（最终 640×360 JPG）
 
 生成时后端使用更高分辨率（头像 1024×1024，横图 1280×720），浏览器收到后自动按最终尺寸缩放/居中裁剪，最终上传文件固定为头像 512×512、落地页图和推广图 640×360。
+
+用户中心生成广告图时，场景元素可选「自动搭配」「金融数据」「体育经济」，以及城市夜景、高端建筑、机械与精密结构、居家场景、SPA、舞台与现场。选择「自动搭配」会按标题/小标题关键词自动匹配最合适的场景，未命中时使用城市夜景。
 
 ### 1. 配置 Token
 

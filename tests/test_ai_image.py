@@ -128,6 +128,50 @@ def test_build_prompt_for_avatar_and_banner() -> None:
     assert "城市夜景" in scene_banner
     assert "樱花粉" in scene_banner
 
+    finance_banner = build_prompt(
+        target="ad_photo",
+        title="金融数据周报",
+        subtitle="把握市场行情",
+        scene="finance_data",
+        show_text=False,
+    )
+    assert "场景元素" in finance_banner
+    assert "金融数据" in finance_banner
+
+    sports_banner = build_prompt(
+        target="ad_photo",
+        title="体育经济新机会",
+        subtitle="赛事商业化观察",
+        scene="sports_economy",
+        show_text=False,
+    )
+    assert "场景元素" in sports_banner
+    assert "体育经济" in sports_banner
+
+    auto_finance = build_prompt(
+        target="ad_photo",
+        title="股票行情解读",
+        scene="auto",
+        show_text=False,
+    )
+    assert "金融数据" in auto_finance
+
+    auto_sports = build_prompt(
+        target="ad_photo",
+        title="世界杯赛事前瞻",
+        scene="auto",
+        show_text=False,
+    )
+    assert "体育经济" in auto_sports
+
+    auto_default = build_prompt(
+        target="ad_photo",
+        title="城市生活指南",
+        scene="auto",
+        show_text=False,
+    )
+    assert "城市夜景" in auto_default
+
     with pytest.raises(ToolError):
         build_prompt(target="ad_photo", title="x", scene="unknown")
 

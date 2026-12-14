@@ -94,6 +94,10 @@ class TelegramLoginService:
         except ValueError:
             return 0
 
+    async def bot_credentials(self) -> dict[str, Any] | None:
+        """Return the active login bot token/username for the portal bot."""
+        return await self._bot()
+
     async def _allowed_ids(self) -> set[int]:
         store = self.store
         if store is None:

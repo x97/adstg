@@ -168,7 +168,67 @@ AD_PHOTO_SCENES: dict[str, str] = {
     "home": "居家场景，温馨室内、家居陈设与自然光",
     "spa": "SPA 水疗场景，石材、香薰、绿植与放松氛围",
     "stage": "舞台与现场，舞台灯光、演出现场与观众氛围",
+    "finance_data": "金融数据场景，K 线图、数据图表、交易终端与数字光效，专业克制",
+    "sports_economy": "体育经济场景，体育场馆、赛事转播、运动装备与商业赞助氛围，充满动感",
 }
+
+# "auto" lets the prompt pick a scene from the ad copy.  Keep the order:
+# finance and sports are the most specific new categories.
+_AUTO_SCENE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "finance_data",
+        (
+            "金融",
+            "股票",
+            "股市",
+            "基金",
+            "投资",
+            "理财",
+            "交易",
+            "行情",
+            "证券",
+            "期货",
+            "外汇",
+            "银行",
+            "保险",
+            "财经",
+            "k线",
+            "加密货币",
+            "比特币",
+            "区块链",
+        ),
+    ),
+    (
+        "sports_economy",
+        (
+            "体育",
+            "足球",
+            "篮球",
+            "赛事",
+            "比赛",
+            "联赛",
+            "运动",
+            "健身",
+            "球队",
+            "球员",
+            "球迷",
+            "奥运",
+            "世界杯",
+            "欧冠",
+            "赞助",
+            "电竞",
+        ),
+    ),
+    ("stage", ("舞台", "演出", "演唱会", "音乐节", "剧场", "表演", "直播")),
+    ("mechanical", ("机械", "汽车", "工业", "零件", "齿轮", "引擎", "维修")),
+    ("home", ("家居", "装修", "居家", "家具", "收纳")),
+    ("spa", ("spa", "水疗", "美容", "养生", "按摩", "放松")),
+    (
+        "luxury_architecture",
+        ("建筑", "地产", "豪宅", "楼盘", "酒店", "商业中心", "写字楼"),
+    ),
+    ("city_night", ("城市", "夜景", "同城", "出行", "商圈", "夜游", "导航")),
+)
 
 _TEXT_SAFE_AREAS: dict[str, str] = {
     "center": "在画面中部保留干净、低对比度的文字安全区",
@@ -195,6 +255,15 @@ _COLOR_NAMES: dict[str, str] = {
     "#eb5757": "中国红",
     "#1f1f1f": "黑金色",
 }
+
+
+def _match_auto_scene(*texts: str) -> str:
+    """Pick a concrete scene from the ad copy, defaulting to city night."""
+    haystack = " ".join(texts).casefold()
+    for scene, keywords in _AUTO_SCENE_KEYWORDS:
+        if any(keyword.casefold() in haystack for keyword in keywords):
+            return scene
+    return "city_night"
 
 
 def build_prompt(
@@ -230,12 +299,16 @@ def build_prompt(
         raise ToolError("AI_STYLE_INVALID", "不支持的图片风格", status=400)
     if layout not in layouts:
         raise ToolError("AI_LAYOUT_INVALID", "不支持的布局", status=400)
-    if clean_scene and clean_scene not in AD_PHOTO_SCENES:
+    if clean_scene == "auto" and not is_avatar:
+        clean_scene = _match_auto_scene(
+            clean_title, clean_subtitle, clean_extra
+        )
+    if clean_scene and clean_scene != "auto" and clean_scene not in AD_PHOTO_SCENES:
         raise ToolError("AI_SCENE_INVALID", "不支持的场景元素", status=400)
     color_text = _color_text(theme_color)
     scene_part = (
         f"场景元素：{AD_PHOTO_SCENES[clean_scene]}。"
-        if clean_scene and not is_avatar
+        if clean_scene and clean_scene != "auto" and not is_avatar
         else ""
     )
     extra_part = f"补充画面内容：{clean_extra}。" if clean_extra else ""

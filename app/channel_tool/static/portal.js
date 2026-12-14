@@ -952,7 +952,7 @@
           style: style ? style.value : "tech",
           theme_color: $("ai-theme-color").value,
           layout: $("ai-layout").value,
-          scene: scene ? scene.value : "city_night",
+          scene: scene ? scene.value : "auto",
           variation: Math.floor(Math.random() * 1000),
         },
       });

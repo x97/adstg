@@ -56,6 +56,7 @@ from app.channel_tool.content_web import (
     router as content_router,
 )
 from app.channel_tool.portal import PortalService
+from app.channel_tool.portal_bot import PortalBotRuntime
 from app.channel_tool.portal_web import register_portal_routes
 from app.channel_tool.posts import DEFAULT_POST_LIMIT, MAX_POST_LIMIT
 from app.channel_tool.service import (
@@ -581,6 +582,23 @@ def create_app(
                 portal = None
         app.state.portal_service = portal
 
+        portal_bot: PortalBotRuntime | None = None
+        if store is not None and settings.portal_enabled and enable_automation:
+            try:
+                portal_bot = PortalBotRuntime(
+                    telegram_login=app.state.telegram_login,
+                    store=store,
+                    settings=settings,
+                )
+                await portal_bot.start()
+            except Exception as exc:
+                logger.warning(
+                    "channel_tool_portal_bot_unavailable",
+                    error_type=type(exc).__name__,
+                )
+                portal_bot = None
+        app.state.portal_bot = portal_bot
+
         portal_sync_task: asyncio.Task[None] | None = None
         if (
             portal is not None
@@ -657,6 +675,9 @@ def create_app(
                 portal_sync_task.cancel()
                 with suppress(asyncio.CancelledError, Exception):
                     await portal_sync_task
+            if portal_bot is not None:
+                with suppress(Exception):
+                    await portal_bot.stop()
             telegram_app_service = getattr(app.state, "telegram_apps", None)
             if telegram_app_service is not None:
                 closer = getattr(telegram_app_service, "close", None)
@@ -1008,6 +1029,9 @@ def create_app(
             allowed_ids=body.allowed_ids,
             clear_token=body.clear_token,
         )
+        portal_bot = getattr(request.app.state, "portal_bot", None)
+        if portal_bot is not None:
+            await portal_bot.reload()
         return {"ok": True, "data": data}
 
     @app.get("/api/auth/telegram/start")
