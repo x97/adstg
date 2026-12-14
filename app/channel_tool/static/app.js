@@ -9188,9 +9188,17 @@ function showPortalOrderDetail(order) {
     if (Array.isArray(cfg.exclude_channel_ids) && cfg.exclude_channel_ids.length) {
       targetParts.push(`排除受众：${cfg.exclude_channel_ids.join("、")}`);
     }
-    if (cfg.device) targetParts.push(`设备：${cfg.device}`);
-    if (cfg.political_channels_only) targetParts.push("仅政治与事件频道");
-    if (cfg.exclude_political_channels) targetParts.push("排除政治与事件频道");
+    if (cfg.device) {
+      const deviceLabels = {
+        ios: "iOS",
+        android: "Android",
+        desktop: "桌面端",
+        mobile: "移动端",
+      };
+      targetParts.push(`设备：${deviceLabels[cfg.device] || cfg.device}`);
+    }
+    if (cfg.political_channels_only) targetParts.push("仅在政治与事件类频道展示");
+    if (cfg.exclude_political_channels) targetParts.push("不在政治与事件类频道展示");
     body.append(
       makeEl("p", "muted", `用户定向：${targetParts.join(" · ") || "已设置"}`)
     );

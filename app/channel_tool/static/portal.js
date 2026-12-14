@@ -837,22 +837,22 @@
       parts.push(`排除受众：${state.excludeAudienceTargets.length} 个`);
     }
     const deviceLabels = {
-      "": "All devices",
+      "": "全部设备",
       ios: "iOS",
       android: "Android",
-      desktop: "Desktop",
-      mobile: "Mobile",
+      desktop: "桌面端",
+      mobile: "移动端",
     };
     const device = $("create-user-device") ? $("create-user-device").value : "";
     if (device) parts.push(`设备：${deviceLabels[device] || device}`);
     if ($("create-political-only") && $("create-political-only").checked) {
-      parts.push("仅在政治与事件频道展示");
+      parts.push("仅在政治与事件类频道展示");
     }
     if (
       $("create-exclude-political") &&
       $("create-exclude-political").checked
     ) {
-      parts.push("排除政治与事件频道");
+      parts.push("不在政治与事件类频道展示");
     }
     return parts;
   }
@@ -1141,7 +1141,7 @@
       } else if (clean === "bots") {
         heading.textContent = "机器人定向";
         subtitle.textContent =
-          "广告会展示在你指定的机器人对话中（Banner in Bot 展示位）";
+          "广告会展示在你指定的机器人对话中（机器人内横幅展示位）";
       } else {
         heading.textContent = "目标频道";
         subtitle.textContent = "广告会展示在你填写的 Telegram 公开频道中";
@@ -3352,17 +3352,17 @@
       const deviceLabels = {
         ios: "iOS",
         android: "Android",
-        desktop: "Desktop",
-        mobile: "Mobile",
+        desktop: "桌面端",
+        mobile: "移动端",
       };
       if (config.device) {
         addTargetChip("设备类型", deviceLabels[config.device] || config.device);
       }
       if (config.political_channels_only) {
-        addTargetChip("频道限制", "仅在 Politics & Incidents 相关频道展示");
+        addTargetChip("频道限制", "仅在政治与事件类频道展示");
       }
       if (config.exclude_political_channels) {
-        addTargetChip("频道限制", "不在 Politics & Incidents 相关频道展示");
+        addTargetChip("频道限制", "不在政治与事件类频道展示");
       }
       if (!targets.children.length) {
         targets.append(el("span", "portal-muted small", "未记录用户定向"));

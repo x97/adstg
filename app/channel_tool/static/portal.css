@@ -523,6 +523,8 @@ button { cursor: pointer; }
 .portal-field { display: flex; flex-direction: column; gap: 7px; margin-bottom: 15px; }
 .portal-label { display: flex; align-items: center; gap: 6px; color: var(--p-muted-strong); font-size: 12px; font-weight: 600; }
 .portal-label em { color: var(--p-muted); font-style: normal; font-weight: 500; }
+.portal-label em.label-note-sm { font-size: 10px; line-height: 1.4; font-weight: 400; }
+.portal-label .info-dot { width: 15px; height: 15px; font-size: 9px; }
 .portal-field input[type="text"], .portal-field input[type="number"], .portal-field textarea, .portal-field select, .ai-dialog-form select {
   width: 100%;
   min-height: 42px;

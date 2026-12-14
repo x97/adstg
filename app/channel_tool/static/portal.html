@@ -218,19 +218,19 @@
                 <h2 id="create-target-heading">目标频道</h2>
                 <p id="create-target-subtitle">广告会展示在你填写的 Telegram 公开频道中</p>
               </div>
-              <button type="button" class="info-dot" data-tip="Channels 按频道投放；Users 按用户特征投放，广告会跟随目标用户出现在其他公开频道。一个广告只能选择一种目标类型。">?</button>
+              <button type="button" class="info-dot" data-tip="频道按频道位置投放；用户按用户特征投放，广告会跟随目标用户出现在其他公开频道。一个广告只能选择一种目标类型。">?</button>
             </div>
             <div class="target-tabs" role="tablist" aria-label="投放目标类型">
-              <button type="button" class="target-tab" data-target-tab="search" disabled title="即将支持">Search</button>
-              <button type="button" class="target-tab" data-target-tab="bots" role="tab" aria-selected="false">Bots</button>
-              <button type="button" class="target-tab" data-target-tab="users" role="tab" aria-selected="false">Users</button>
-              <button type="button" class="target-tab active" data-target-tab="channels" role="tab" aria-selected="true">Channels</button>
+              <button type="button" class="target-tab" data-target-tab="search" disabled title="即将支持">搜索</button>
+              <button type="button" class="target-tab" data-target-tab="bots" role="tab" aria-selected="false">机器人</button>
+              <button type="button" class="target-tab" data-target-tab="users" role="tab" aria-selected="false">用户</button>
+              <button type="button" class="target-tab active" data-target-tab="channels" role="tab" aria-selected="true">频道</button>
             </div>
 
             <div id="target-panel-channels" class="target-panel">
               <label class="portal-field">
                 <span class="portal-label">频道链接
-                  <em>每行一个，支持 t.me 链接或 @username，最多 20 个</em>
+                  <em class="label-note-sm">每行一个，支持 t.me 链接或 @username，最多 20 个</em>
                 </span>
                 <textarea id="create-targets" rows="2" maxlength="20000"
                           placeholder="https://t.me/channel_one&#10;@channel_two"></textarea>
@@ -247,14 +247,14 @@
 
             <div id="target-panel-bots" class="target-panel" hidden>
               <label class="portal-field">
-                <span class="portal-label">Target specific bots
-                  <em>每行一个，支持 t.me 机器人链接或 @username，最多 20 个</em>
+                <span class="portal-label">目标机器人
+                  <em class="label-note-sm">每行一个，支持 t.me 机器人链接或 @username，最多 20 个</em>
                 </span>
                 <textarea id="create-bots" rows="2" maxlength="20000"
                           placeholder="https://t.me/your_bot&#10;@another_bot"></textarea>
               </label>
               <div class="target-parse-row">
-                <span class="target-parse-hint">填写后点击解析，确认机器人有效；Bots 定向使用 Banner in Bot 展示位</span>
+                <span class="target-parse-hint">填写后点击解析，确认机器人有效；机器人定向使用机器人内横幅展示位</span>
                 <button type="button" id="create-bots-parse" class="portal-btn soft">
                   解析机器人
                 </button>
@@ -266,8 +266,8 @@
             <div id="target-panel-users" class="target-panel" hidden>
               <div class="user-target-grid">
                 <div class="portal-field">
-                  <span class="portal-label">Target countries
-                    <em>必选，最多 8 个</em>
+                  <span class="portal-label">目标国家/地区
+                    <button type="button" class="info-dot" data-tip="必选，最多 8 个；支持按国家/地区定向。">?</button>
                   </span>
                   <div class="multi-select" data-picker="countries">
                     <div class="multi-select-chips" id="ms-countries-chips"></div>
@@ -277,8 +277,8 @@
                   </div>
                 </div>
                 <div class="portal-field">
-                  <span class="portal-label">Target locations
-                    <em>可选，最多 20 个</em>
+                  <span class="portal-label">目标地区
+                    <button type="button" class="info-dot" data-tip="可选，最多 20 个；需先选择 1 个国家/地区，搜索使用英文地名。">?</button>
                   </span>
                   <div class="multi-select" data-picker="locations">
                     <div class="multi-select-chips" id="ms-locations-chips"></div>
@@ -289,8 +289,8 @@
                   <span id="ms-locations-hint" class="field-hint">先选择 1 个国家/地区后可搜索地区</span>
                 </div>
                 <div class="portal-field">
-                  <span class="portal-label">Target user languages
-                    <em>可选，最多 8 个</em>
+                  <span class="portal-label">用户语言
+                    <button type="button" class="info-dot" data-tip="可选，最多 8 个。">?</button>
                   </span>
                   <div class="multi-select" data-picker="languages">
                     <div class="multi-select-chips" id="ms-languages-chips"></div>
@@ -300,8 +300,8 @@
                   </div>
                 </div>
                 <div class="portal-field">
-                  <span class="portal-label">Target topics
-                    <em>可选，与排除兴趣合计最多 20 个</em>
+                  <span class="portal-label">兴趣主题
+                    <button type="button" class="info-dot" data-tip="可选，与排除兴趣合计最多 20 个。">?</button>
                   </span>
                   <div class="multi-select" data-picker="topics">
                     <div class="multi-select-chips" id="ms-topics-chips"></div>
@@ -314,11 +314,11 @@
 
               <div class="user-target-grid">
                 <div class="portal-field">
-                  <span class="portal-label">Target channel audiences
-                    <em>可选，频道受众与排除合计最多 100 个</em>
+                  <span class="portal-label">目标频道受众
+                    <em class="label-note-sm">可选，频道受众与排除合计最多 100 个</em>
                   </span>
                   <textarea id="create-audience-targets" rows="2" maxlength="20000"
-                            placeholder="t.me channel URL（可选）"></textarea>
+                            placeholder="t.me 频道链接（可选）"></textarea>
                   <div class="target-parse-row">
                     <span class="target-parse-hint">广告会展示给这些频道的订阅者</span>
                     <button type="button" id="create-audience-parse" class="portal-btn soft">
@@ -329,11 +329,11 @@
                   <div id="create-audience-error" class="portal-result error" hidden></div>
                 </div>
                 <div class="portal-field">
-                  <span class="portal-label">Exclude channel audiences
-                    <em>可选</em>
+                  <span class="portal-label">排除频道受众
+                    <button type="button" class="info-dot" data-tip="可选，与目标频道受众合计最多 100 个。">?</button>
                   </span>
                   <textarea id="create-exclude-audience-targets" rows="2" maxlength="20000"
-                            placeholder="t.me channel URL（可选）"></textarea>
+                            placeholder="t.me 频道链接（可选）"></textarea>
                   <div class="target-parse-row">
                     <span class="target-parse-hint">不向这些频道的订阅者展示</span>
                     <button type="button" id="create-exclude-audience-parse" class="portal-btn soft">
@@ -347,18 +347,18 @@
 
               <div class="user-target-grid">
                 <label class="portal-field">
-                  <span class="portal-label">Target device type</span>
+                  <span class="portal-label">设备类型</span>
                   <select id="create-user-device">
-                    <option value="">All devices</option>
+                    <option value="">全部设备</option>
                     <option value="ios">iOS</option>
                     <option value="android">Android</option>
-                    <option value="desktop">Desktop</option>
-                    <option value="mobile">Mobile</option>
+                    <option value="desktop">桌面端</option>
+                    <option value="mobile">移动端</option>
                   </select>
                 </label>
                 <div class="portal-field">
-                  <span class="portal-label">Exclude topics
-                    <em>可选</em>
+                  <span class="portal-label">排除兴趣
+                    <button type="button" class="info-dot" data-tip="可选，与兴趣主题合计最多 20 个；同一兴趣不能同时包含和排除。">?</button>
                   </span>
                   <div class="multi-select" data-picker="excludeTopics">
                     <div class="multi-select-chips" id="ms-excludeTopics-chips"></div>
@@ -372,11 +372,13 @@
               <div class="user-target-checks">
                 <label class="portal-check">
                   <input type="checkbox" id="create-political-only">
-                  仅在 Politics &amp; Incidents 相关频道展示
+                  仅在政治与事件类频道展示
+                  <button type="button" class="info-dot" data-tip="只把广告展示在 Telegram 归类为「政治与事件」的公开频道中（如政治新闻、突发事件类频道）。不能与下方“不在政治与事件类频道展示”同时勾选。">?</button>
                 </label>
                 <label class="portal-check">
                   <input type="checkbox" id="create-exclude-political">
-                  不在 Politics &amp; Incidents 相关频道展示
+                  不在政治与事件类频道展示
+                  <button type="button" class="info-dot" data-tip="排除 Telegram 归类为「政治与事件」的公开频道，广告不会出现在这类频道。不能与上方“仅在政治与事件类频道展示”同时勾选。">?</button>
                 </label>
               </div>
               <p id="create-user-summary" class="field-hint"></p>
