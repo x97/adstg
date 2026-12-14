@@ -10,7 +10,7 @@ import structlog
 
 logger = structlog.get_logger(__name__)
 
-THEME_KEYS = ("car", "tea", "flowers", "clubs", "cosplay", "chess", "crypto")
+THEME_KEYS = ("car", "tea", "flowers", "clubs", "cosplay", "chess", "crypto", "amusement")
 
 
 @dataclass(frozen=True, slots=True)

@@ -47,4 +47,9 @@ DEFAULT_THEMES: tuple[ThemeSeed, ...] = (
         description="区块链与虚拟货币、钱包安全、交易所与常见骗局科普；不构成投资建议。",
         hashtags=("#虚拟货币", "#区块链"),
     ),
+    ThemeSeed(
+        name="游乐园",
+        description="游乐园与主题公园科普：过山车、摩天轮、水上乐园、巡游演出与游玩攻略。",
+        hashtags=("#游乐园", "#主题公园"),
+    ),
 )

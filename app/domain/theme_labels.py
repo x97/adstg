@@ -8,6 +8,7 @@ THEME_LABELS: dict[str, str] = {
     "cosplay": "🎭 cosplay",
     "chess": "♟ 国际象棋",
     "crypto": "🪙 虚拟货币",
+    "amusement": "🎡 游乐园",
 }
 
 THEME_SHORT_LABELS: dict[str, str] = {
@@ -18,6 +19,7 @@ THEME_SHORT_LABELS: dict[str, str] = {
     "cosplay": "cosplay",
     "chess": "国际象棋",
     "crypto": "虚拟货币",
+    "amusement": "游乐园",
 }
 
 

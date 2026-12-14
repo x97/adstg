@@ -26,7 +26,7 @@ from typing import Any
 
 from app.services.content import compose_html_text, normalize_text, telegram_length
 
-THEME_KEYS = ("car", "tea", "flowers", "clubs", "cosplay", "chess", "crypto")
+THEME_KEYS = ("car", "tea", "flowers", "clubs", "cosplay", "chess", "crypto", "amusement")
 IMAGE_COUNT_PATTERN = (1, 6, 4, 6, 6, 4, 6, 6, 4, 6)
 EXPECTED_IMAGE_COUNTS = {1: 10, 4: 30, 6: 60}
 EXPECTED_POSTS = 100

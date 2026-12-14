@@ -18,6 +18,7 @@
 | cosplay | 二次元角色扮演 |
 | 国际象棋 | 国际象棋规则、开局、战术、残局、比赛与训练 |
 | 虚拟货币 | 区块链与虚拟货币、钱包安全、交易所与风险防骗（不构成投资建议） |
+| 游乐园 | 游乐园与主题公园科普：过山车、摩天轮、水上乐园、巡游演出与游玩攻略 |
 
 导入到其他主题名时会自动创建新的全局主题。
 
@@ -32,7 +33,7 @@
 # 2) 应用幂等迁移：topics.channel_id / image_assets.channel_id 允许 NULL
 python scripts/apply_migrations.py
 
-# 3) 创建 7 个默认主题和 V1 版本（可重复执行）
+# 3) 创建 8 个默认主题和 V1 版本（可重复执行）
 python scripts/seed_themes.py
 
 # 4) 导入本地生成的内容
@@ -192,13 +193,15 @@ python scripts/build_content_package.py
 python scripts/import_content.py \
   content/v2/car/car.json content/v2/tea/tea.json content/v2/flowers/flowers.json \
   content/v2/clubs/clubs.json content/v2/cosplay/cosplay.json \
-  content/v2/chess/chess.json content/v2/crypto/crypto.json --dry-run
+  content/v2/chess/chess.json content/v2/crypto/crypto.json \
+  content/v2/amusement/amusement.json --dry-run
 
 # 4) 正式导入
 python scripts/import_content.py \
   content/v2/car/car.json content/v2/tea/tea.json content/v2/flowers/flowers.json \
   content/v2/clubs/clubs.json content/v2/cosplay/cosplay.json \
-  content/v2/chess/chess.json content/v2/crypto/crypto.json
+  content/v2/chess/chess.json content/v2/crypto/crypto.json \
+  content/v2/amusement/amusement.json
 ```
 
 > 不要直接对 `content/v2/` 目录运行导入：目录里还有 `manifest.json`、`draft.json`

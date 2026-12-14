@@ -3,7 +3,7 @@ from __future__ import annotations
 from app.domain.themes import DEFAULT_THEMES
 
 
-def test_default_themes_are_the_seven_requested() -> None:
+def test_default_themes_are_the_eight_requested() -> None:
     assert [theme.name for theme in DEFAULT_THEMES] == [
         "修车/汽车",
         "茶艺",
@@ -12,6 +12,7 @@ def test_default_themes_are_the_seven_requested() -> None:
         "cosplay",
         "国际象棋",
         "虚拟货币",
+        "游乐园",
     ]
 
 

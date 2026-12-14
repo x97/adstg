@@ -170,6 +170,23 @@ THEMES: dict[str, ThemePlan] = {
             "风险/防骗": ("cyber security", "online scam"),
         },
     ),
+    "amusement": ThemePlan(
+        topic="游乐园",
+        hashtags=("#游乐园", "#主题公园"),
+        description="游乐园与主题公园科普：过山车、摩天轮、水上乐园、巡游演出与游玩攻略。",
+        queries={
+            "过山车": ("roller coaster", "rollercoaster ride"),
+            "摩天轮": ("ferris wheel",),
+            "旋转木马": ("carousel", "merry go round"),
+            "水上乐园": ("water park", "water slide"),
+            "大摆锤/跳楼机": ("fairground ride", "amusement park ride"),
+            "鬼屋": ("haunted house",),
+            "游乐园夜景": ("amusement park night", "carnival lights"),
+            "游行/表演": ("carnival parade", "parade float"),
+            "亲子/儿童区": ("kids amusement park", "children carousel"),
+            "园区/小吃": ("carnival food", "fairground"),
+        },
+    ),
 }
 
 
