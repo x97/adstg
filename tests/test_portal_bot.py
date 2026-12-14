@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from aiogram.enums import ChatType
-from aiogram.types import Chat, Message, Update, User
+from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
 from app.channel_tool.portal_bot import (
     PortalBotRuntime,
@@ -33,11 +33,10 @@ def test_portal_bot_welcome_keyboard_has_miniapp_and_support() -> None:
         "电脑访问",
         "联系客服",
     ]
-    assert [button.url for button in buttons] == [
-        "https://t.me/adstgorgbot/miniapp",
-        "https://www.adstg.org",
-        "https://t.me/adstgkf",
-    ]
+    assert buttons[0].url == "https://t.me/adstgorgbot/miniapp"
+    assert buttons[1].callback_data == "desktop"
+    assert buttons[1].url is None
+    assert buttons[2].url == "https://t.me/adstgkf"
 
 
 def test_portal_bot_welcome_keyboard_can_be_empty() -> None:
@@ -97,8 +96,52 @@ def test_portal_bot_answers_start_with_name_and_balance() -> None:
         "电脑访问",
         "联系客服",
     ]
-    assert [button.url for button in buttons] == [
-        "https://t.me/adstgorgbot/miniapp",
-        "https://www.adstg.org",
-        "https://t.me/adstgkf",
-    ]
+    assert buttons[0].url == "https://t.me/adstgorgbot/miniapp"
+    assert buttons[1].callback_data == "desktop"
+    assert buttons[1].url is None
+    assert buttons[2].url == "https://t.me/adstgkf"
+
+
+def test_portal_bot_desktop_button_sends_browser_hint() -> None:
+    class _Bot:
+        def __init__(self) -> None:
+            self.sent: list[dict[str, Any]] = []
+            self.answered: list[str] = []
+
+        async def answer_callback_query(self, callback_id: str) -> None:
+            self.answered.append(callback_id)
+
+        async def send_message(self, **kwargs: Any) -> None:
+            self.sent.append(kwargs)
+
+    settings = SimpleNamespace(portal_website_url="https://www.adstg.org")
+    runtime = PortalBotRuntime(
+        telegram_login=SimpleNamespace(),
+        store=SimpleNamespace(),
+        settings=settings,
+    )
+    user = User(id=7, is_bot=False, first_name="小明")
+    message = Message(
+        message_id=1,
+        date=datetime.now(UTC),
+        chat=Chat(id=7, type=ChatType.PRIVATE),
+        from_user=user,
+        text="/start",
+    )
+    callback = CallbackQuery(
+        id="cb1",
+        from_user=user,
+        chat_instance="test",
+        message=message,
+        data="desktop",
+    )
+    bot = _Bot()
+    asyncio.run(
+        runtime._handle_update(bot, Update(update_id=2, callback_query=callback))
+    )
+    assert bot.answered == ["cb1"]
+    assert len(bot.sent) == 1
+    sent = bot.sent[0]
+    assert sent["chat_id"] == 7
+    assert "请在电脑端浏览器打开" in sent["text"]
+    assert "https://www.adstg.org" in sent["text"]

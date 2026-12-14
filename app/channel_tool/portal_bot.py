@@ -23,6 +23,7 @@ from aiogram.exceptions import (
     TelegramUnauthorizedError,
 )
 from aiogram.types import (
+    CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -54,7 +55,7 @@ def welcome_keyboard(
         )
     if website_url:
         rows.append(
-            [InlineKeyboardButton(text="电脑访问", url=website_url)]
+            [InlineKeyboardButton(text="电脑访问", callback_data="desktop")]
         )
     if support_url:
         rows.append([InlineKeyboardButton(text="联系客服", url=support_url)])
@@ -150,7 +151,7 @@ class PortalBotRuntime:
                     updates = await bot.get_updates(
                         offset=self._offset,
                         timeout=POLL_TIMEOUT,
-                        allowed_updates=["message"],
+                        allowed_updates=["message", "callback_query"],
                         request_timeout=POLL_REQUEST_TIMEOUT,
                     )
                 except TelegramConflictError as exc:
@@ -197,6 +198,9 @@ class PortalBotRuntime:
                 self._bot = None
 
     async def _handle_update(self, bot: Bot, update: Update) -> None:
+        if update.callback_query is not None:
+            await self._handle_callback(bot, update.callback_query)
+            return
         message = update.message
         if message is None or message.from_user is None:
             return
@@ -209,6 +213,41 @@ class PortalBotRuntime:
         if command != "/start":
             return
         await self._send_welcome(bot, message)
+
+    async def _answer_callback(self, bot: Bot, callback_id: str) -> None:
+        try:
+            await bot.answer_callback_query(callback_id)
+        except TelegramBadRequest:
+            pass
+
+    async def _handle_callback(
+        self, bot: Bot, callback: CallbackQuery
+    ) -> None:
+        await self._answer_callback(bot, callback.id)
+        if callback.data != "desktop":
+            return
+        chat_id = 0
+        if callback.message is not None:
+            chat_id = callback.message.chat.id
+        elif callback.from_user is not None:
+            chat_id = callback.from_user.id
+        website_url = self._website_url()
+        if not chat_id or not website_url:
+            return
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=(
+                    "请在电脑端浏览器打开：\n"
+                    f"{website_url}\n"
+                    "电脑操作更流畅"
+                ),
+                parse_mode=None,
+            )
+        except TelegramBadRequest as exc:
+            logger.warning(
+                "portal_bot_desktop_send_failed", error=str(exc)
+            )
 
     async def _send_welcome(self, bot: Bot, message: Message) -> None:
         user = message.from_user
