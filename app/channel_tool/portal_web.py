@@ -90,6 +90,8 @@ class PortalOrderCopyBody(BaseModel):
     title: str = Field(min_length=1, max_length=128)
     cpm: str = Field(min_length=1, max_length=32)
     budget: str = Field(min_length=1, max_length=32)
+    target_type: str = Field(default="channels", max_length=16)
+    target_config: str = Field(default="{}", max_length=20000)
     target_channels: str = Field(default="", max_length=20000)
     impression_frequency: int | None = Field(default=None, ge=1, le=4)
     is_paused: bool = False
@@ -101,6 +103,7 @@ class PortalOrderBudgetBody(BaseModel):
 
 class PortalTargetsBody(BaseModel):
     targets: str = Field(min_length=1, max_length=20000)
+    for_excluding: bool = False
 
 
 class AdminBalanceBody(BaseModel):
@@ -510,8 +513,30 @@ def register_portal_routes(app: FastAPI) -> None:
         user: dict[str, Any] = Depends(_logged_in_user)  # noqa: B008,
     ) -> dict[str, Any]:
         data = await _service(request).resolve_targets(
-            body.targets, user_id=int(user["id"])
+            body.targets,
+            user_id=int(user["id"]),
+            for_excluding=body.for_excluding,
         )
+        return {"ok": True, "data": data}
+
+    @app.get("/portal/api/targets/options")
+    async def portal_target_options(
+        request: Request,
+        user: dict[str, Any] = Depends(_logged_in_user),  # noqa: B008
+    ) -> dict[str, Any]:
+        del user
+        data = await _service(request).target_options()
+        return {"ok": True, "data": data}
+
+    @app.get("/portal/api/targets/locations")
+    async def portal_target_locations(
+        request: Request,
+        country: str = Query(min_length=2, max_length=2),
+        q: str = Query(min_length=1, max_length=80),
+        user: dict[str, Any] = Depends(_logged_in_user),  # noqa: B008
+    ) -> dict[str, Any]:
+        del user
+        data = await _service(request).search_target_locations(country, q)
         return {"ok": True, "data": data}
 
     @app.get("/portal/api/transactions")
@@ -566,6 +591,8 @@ def register_portal_routes(app: FastAPI) -> None:
         text: Annotated[str, Form(min_length=1, max_length=160)],
         cpm: Annotated[str, Form(min_length=1, max_length=32)],
         budget: Annotated[str, Form(min_length=1, max_length=32)],
+        target_type: Annotated[str, Form(max_length=16)] = "channels",
+        target_config: Annotated[str, Form(max_length=20000)] = "{}",
         target_channels: Annotated[str, Form(max_length=20000)] = "",
         impression_frequency: Annotated[int | None, Form()] = None,
         photo_asset_id: Annotated[int | None, Form()] = None,
@@ -584,6 +611,8 @@ def register_portal_routes(app: FastAPI) -> None:
             text=text,
             cpm=cpm,
             budget=budget,
+            target_type=target_type,
+            target_config=target_config,
             target_channels=target_channels,
             impression_frequency=impression_frequency,
             photo_asset_id=photo_asset_id,
@@ -607,6 +636,8 @@ def register_portal_routes(app: FastAPI) -> None:
             title=body.title,
             cpm=body.cpm,
             budget=body.budget,
+            target_type=body.target_type,
+            target_config=body.target_config,
             target_channels=body.target_channels,
             impression_frequency=body.impression_frequency,
             is_paused=body.is_paused,

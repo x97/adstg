@@ -271,6 +271,8 @@ CREATE TABLE IF NOT EXISTS portal_orders (
     title TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL DEFAULT '',
     promote_url TEXT NOT NULL DEFAULT '',
+    target_type TEXT NOT NULL DEFAULT 'channels',
+    target_config TEXT NOT NULL DEFAULT '{}',
     target_channels TEXT NOT NULL DEFAULT '',
     photo_asset_id INTEGER,
     photo_url TEXT NOT NULL DEFAULT '',
@@ -635,6 +637,8 @@ class ChannelStore:
                 ("transferred_at", "TEXT"),
                 ("hold_after_review", "INTEGER NOT NULL DEFAULT 0"),
                 ("impression_frequency", "INTEGER"),
+                ("target_type", "TEXT NOT NULL DEFAULT 'channels'"),
+                ("target_config", "TEXT NOT NULL DEFAULT '{}'"),
             ),
         )
         # The old index only covered admin_share; recreate it so a transferred
@@ -3138,7 +3142,9 @@ class ChannelStore:
         the_title: str,
         text: str,
         promote_url: str,
-        target_channels: str,
+        target_type: str = "channels",
+        target_config: str = "{}",
+        target_channels: str = "",
         photo_asset_id: int | None,
         photo_url: str,
         cpm_input: object,
@@ -3182,6 +3188,8 @@ class ChannelStore:
                     "title",
                     "text",
                     "promote_url",
+                    "target_type",
+                    "target_config",
                     "target_channels",
                     "photo_asset_id",
                     "photo_url",
@@ -3217,6 +3225,8 @@ class ChannelStore:
                     the_title,
                     text,
                     promote_url,
+                    target_type or "channels",
+                    target_config or "{}",
                     target_channels,
                     photo_asset_id,
                     photo_url,
@@ -3308,6 +3318,8 @@ class ChannelStore:
             "revoked_at",
             "title",
             "text",
+            "target_type",
+            "target_config",
         }
         updates = {key: value for key, value in fields.items() if key in allowed}
         if not updates:

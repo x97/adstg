@@ -207,19 +207,73 @@ class AdsApiClient:
         return ads[:1000], truncated
 
     async def get_target_channel(
-        self, token: str, channel: str
+        self, token: str, channel: str, *, for_excluding: bool = False
     ) -> dict[str, Any]:
-        """Resolve a public channel for targeting.
+        """Resolve a public channel for targeting or exclusion.
 
         ``channel`` must be an ``@username``.  The response contains
         ``channel_id``, ``title``, ``username`` and ``photo_url`` when available.
         """
+        params: dict[str, Any] = {"channel_id": channel}
+        if for_excluding:
+            params["for_excluding"] = True
+        result = await self.call(token, "getTargetChannel", params)
+        return result if isinstance(result, dict) else {}
+
+    async def get_target_languages_list(
+        self, token: str
+    ) -> list[dict[str, Any]]:
+        result = await self.call(token, "getTargetLanguagesList")
+        return [
+            item for item in result if isinstance(item, dict)
+        ] if isinstance(result, list) else []
+
+    async def get_target_topics_list(
+        self, token: str
+    ) -> list[dict[str, Any]]:
+        result = await self.call(token, "getTargetTopicsList")
+        return [
+            item for item in result if isinstance(item, dict)
+        ] if isinstance(result, list) else []
+
+    async def get_target_countries_list(
+        self, token: str
+    ) -> list[dict[str, Any]]:
+        result = await self.call(token, "getTargetCountriesList")
+        return [
+            item for item in result if isinstance(item, dict)
+        ] if isinstance(result, list) else []
+
+    async def get_target_locations(
+        self,
+        token: str,
+        *,
+        country_code: str,
+        query: str,
+        offset: str = "",
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "country_code": country_code,
+            "query": query,
+            "limit": limit,
+        }
+        if offset:
+            params["offset"] = offset
+        result = await self.call(token, "getTargetLocationsList", params)
+        return result if isinstance(result, dict) else {}
+
+    async def get_target_locations_by_id(
+        self, token: str, location_ids: list[int]
+    ) -> list[dict[str, Any]]:
         result = await self.call(
             token,
-            "getTargetChannel",
-            {"channel_id": channel},
+            "getTargetLocationsById",
+            {"location_ids": [int(item) for item in location_ids]},
         )
-        return result if isinstance(result, dict) else {}
+        return [
+            item for item in result if isinstance(item, dict)
+        ] if isinstance(result, list) else []
 
     async def fetch_channel_photo(self, url: str) -> tuple[bytes, str]:
         """Fetch a channel avatar through the configured Ads proxy."""
@@ -342,12 +396,13 @@ class AdsApiClient:
         text: str,
         promote_url: str,
         cpm: float,
-        channel_ids: list[str],
+        channel_ids: list[str] | None = None,
         initial_budget: float,
         photo_id: str | None = None,
         show_userpic: bool | None = None,
         impression_frequency: int | None = None,
         is_paused: bool = False,
+        target: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {
             "account_id": account_id,
@@ -356,9 +411,11 @@ class AdsApiClient:
             "promote_url": promote_url,
             "cpm": cpm,
             "placement": "channel_post",
-            "target": {
+            "target": target
+            if target is not None
+            else {
                 "type": "channels",
-                "channel_ids": channel_ids,
+                "channel_ids": channel_ids or [],
             },
             "show_userpic": show_userpic,
             "initial_budget": initial_budget,

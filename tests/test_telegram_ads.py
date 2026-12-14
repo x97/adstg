@@ -8,7 +8,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.channel_tool.ads_api import AdsApiClient
-from app.channel_tool.ads_service import AdsService, parse_target_channels
+from app.channel_tool.ads_service import (
+    AdsService,
+    build_user_target_payload,
+    normalize_user_target,
+    parse_target_channels,
+)
 from app.channel_tool.service import ToolError
 from app.channel_tool.store import ChannelStore
 from app.channel_tool.web import create_app
@@ -367,6 +372,196 @@ async def test_ads_api_client_upload_and_create_ad() -> None:
         assert ad["ad_id"] == 42
     finally:
         await client.close()
+
+
+async def test_ads_api_client_creates_user_target_ad() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        method = request.url.path.rsplit("/", 1)[-1]
+        if method == "createAd":
+            payload = json.loads(request.content)
+            assert payload["target"] == {
+                "type": "users",
+                "country_codes": ["CN"],
+                "topic_ids": [1, 2],
+                "exclude_channel_ids": ["@bad_channel"],
+                "device": "ios",
+                "exclude_political_channels": True,
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": {"ad_id": 43, "title": "Users Ad", "status": "ready_for_review"},
+                },
+            )
+        return httpx.Response(200, json={"ok": False, "error": "UNKNOWN"})
+
+    client = _client(handler)
+    try:
+        ad = await client.create_channel_ad(
+            "token",
+            "acc",
+            title="Users Ad",
+            text="Text",
+            promote_url="https://t.me/one",
+            cpm=1.5,
+            initial_budget=10,
+            target={
+                "type": "users",
+                "country_codes": ["CN"],
+                "topic_ids": [1, 2],
+                "exclude_channel_ids": ["@bad_channel"],
+                "device": "ios",
+                "exclude_political_channels": True,
+            },
+        )
+        assert ad["ad_id"] == 43
+    finally:
+        await client.close()
+
+
+async def test_ads_api_client_fetches_target_metadata() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        method = request.url.path.rsplit("/", 1)[-1]
+        if method == "getTargetLanguagesList":
+            return httpx.Response(
+                200,
+                json={"ok": True, "result": [{"language_code": "en", "name": "English"}]},
+            )
+        if method == "getTargetTopicsList":
+            return httpx.Response(
+                200,
+                json={"ok": True, "result": [{"topic_id": 1, "name": "Art & Design"}]},
+            )
+        if method == "getTargetCountriesList":
+            return httpx.Response(
+                200,
+                json={"ok": True, "result": [{"country_code": "CN", "name": "China"}]},
+            )
+        if method == "getTargetLocationsList":
+            payload = json.loads(request.content)
+            assert payload["country_code"] == "CN"
+            assert payload["query"] == "Bei"
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": {
+                        "total_count": 1,
+                        "locations": [
+                            {
+                                "location_id": 2038349,
+                                "name": "Beijing",
+                                "country_code": "CN",
+                            }
+                        ],
+                    },
+                },
+            )
+        if method == "getTargetLocationsById":
+            payload = json.loads(request.content)
+            assert payload["location_ids"] == [2038349]
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": [
+                        {
+                            "location_id": 2038349,
+                            "name": "Beijing",
+                            "country_code": "CN",
+                        }
+                    ],
+                },
+            )
+        if method == "getTargetChannel":
+            payload = json.loads(request.content)
+            assert payload["for_excluding"] is True
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": {
+                        "channel_id": -1001,
+                        "title": "Bad",
+                        "username": "bad_channel",
+                        "photo_url": "",
+                    },
+                },
+            )
+        return httpx.Response(200, json={"ok": False, "error": "UNKNOWN"})
+
+    client = _client(handler)
+    try:
+        languages = await client.get_target_languages_list("token")
+        assert languages[0]["language_code"] == "en"
+        topics = await client.get_target_topics_list("token")
+        assert topics[0]["topic_id"] == 1
+        countries = await client.get_target_countries_list("token")
+        assert countries[0]["country_code"] == "CN"
+        locations = await client.get_target_locations(
+            "token", country_code="CN", query="Bei", limit=5
+        )
+        assert locations["locations"][0]["location_id"] == 2038349
+        by_id = await client.get_target_locations_by_id("token", [2038349])
+        assert by_id[0]["name"] == "Beijing"
+        channel = await client.get_target_channel(
+            "token", "@bad_channel", for_excluding=True
+        )
+        assert channel["channel_id"] == -1001
+    finally:
+        await client.close()
+
+
+def test_normalize_user_target_and_payload() -> None:
+    config = normalize_user_target(
+        {
+            "country_codes": ["cn", "CN"],
+            "language_codes": ["en"],
+            "topic_ids": [1, 2],
+            "exclude_topic_ids": [3],
+            "channel_ids": ["@alpha", "https://t.me/beta"],
+            "exclude_channel_ids": ["@gamma"],
+            "device": "IOS",
+            "political_channels_only": True,
+        }
+    )
+    assert config["country_codes"] == ["CN"]
+    assert config["topic_ids"] == [1, 2]
+    assert config["channel_ids"] == ["@alpha", "@beta"]
+    assert config["device"] == "ios"
+    payload = build_user_target_payload(config)
+    assert payload["type"] == "users"
+    assert payload["country_codes"] == ["CN"]
+    assert payload["device"] == "ios"
+    assert payload["political_channels_only"] is True
+
+    with pytest.raises(ToolError):
+        normalize_user_target({"country_codes": []})
+    with pytest.raises(ToolError):
+        normalize_user_target(
+            {"country_codes": ["CN"], "topic_ids": [1], "exclude_topic_ids": [1]}
+        )
+    with pytest.raises(ToolError):
+        normalize_user_target(
+            {
+                "country_codes": ["CN"],
+                "channel_ids": ["@alpha"],
+                "exclude_channel_ids": ["@alpha"],
+            }
+        )
+    with pytest.raises(ToolError):
+        normalize_user_target(
+            {"country_codes": ["CN", "US"], "location_ids": [1]}
+        )
+    with pytest.raises(ToolError):
+        normalize_user_target(
+            {
+                "country_codes": ["CN"],
+                "political_channels_only": True,
+                "exclude_political_channels": True,
+            }
+        )
 
 
 def test_parse_target_channels() -> None:

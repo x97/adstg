@@ -9137,6 +9137,68 @@ function showPortalOrderDetail(order) {
   addMetric(grid, "曝光", fmtNumber(order.views));
   addMetric(grid, "点击", fmtNumber(order.clicks));
   body.append(grid);
+  if (order.target_type === "users") {
+    const cfg = order.target_config || {};
+    const labels = cfg.labels || {};
+    const joinNames = (items) =>
+      Array.isArray(items)
+        ? items
+            .map((item) =>
+              item && typeof item === "object"
+                ? item.name || item.code || item.id
+                : item
+            )
+            .filter((item) => item !== undefined && item !== null && item !== "")
+            .join("、")
+        : "";
+    const targetParts = [];
+    const countries = joinNames(
+      Array.isArray(labels.countries) && labels.countries.length
+        ? labels.countries
+        : cfg.country_codes
+    );
+    if (countries) targetParts.push(`国家/地区：${countries}`);
+    const locations = joinNames(
+      Array.isArray(cfg.locations) && cfg.locations.length
+        ? cfg.locations
+        : cfg.location_ids
+    );
+    if (locations) targetParts.push(`地区：${locations}`);
+    const languages = joinNames(
+      Array.isArray(labels.languages) && labels.languages.length
+        ? labels.languages
+        : cfg.language_codes
+    );
+    if (languages) targetParts.push(`语言：${languages}`);
+    const topics = joinNames(
+      Array.isArray(labels.topics) && labels.topics.length
+        ? labels.topics
+        : cfg.topic_ids
+    );
+    if (topics) targetParts.push(`兴趣：${topics}`);
+    const excludeTopics = joinNames(
+      Array.isArray(labels.exclude_topics) && labels.exclude_topics.length
+        ? labels.exclude_topics
+        : cfg.exclude_topic_ids
+    );
+    if (excludeTopics) targetParts.push(`排除兴趣：${excludeTopics}`);
+    if (Array.isArray(cfg.channel_ids) && cfg.channel_ids.length) {
+      targetParts.push(`频道受众：${cfg.channel_ids.join("、")}`);
+    }
+    if (Array.isArray(cfg.exclude_channel_ids) && cfg.exclude_channel_ids.length) {
+      targetParts.push(`排除受众：${cfg.exclude_channel_ids.join("、")}`);
+    }
+    if (cfg.device) targetParts.push(`设备：${cfg.device}`);
+    if (cfg.political_channels_only) targetParts.push("仅政治与事件频道");
+    if (cfg.exclude_political_channels) targetParts.push("排除政治与事件频道");
+    body.append(
+      makeEl("p", "muted", `用户定向：${targetParts.join(" · ") || "已设置"}`)
+    );
+  } else if (Array.isArray(order.target_channels) && order.target_channels.length) {
+    body.append(
+      makeEl("p", "muted", `目标频道：${order.target_channels.join("、")}`)
+    );
+  }
   if (order.promote_url) {
     const link = makeEl("a", null, order.promote_url);
     link.href = order.promote_url;

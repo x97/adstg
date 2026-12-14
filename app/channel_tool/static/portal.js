@@ -91,6 +91,21 @@
     selectedLinkId: null,
     resolvedTargets: [],
     targetErrors: [],
+    targetMode: "channels",
+    targetOptions: null,
+    targetOptionsPromise: null,
+    userTarget: {
+      countries: [],
+      locations: [],
+      languages: [],
+      topics: [],
+      excludeTopics: [],
+    },
+    audienceTargets: [],
+    audienceErrors: [],
+    excludeAudienceTargets: [],
+    excludeAudienceErrors: [],
+    locationSearchTimer: null,
     orders: [],
     ordersLoaded: false,
     ordersFilter: "all",
@@ -611,6 +626,764 @@
       .filter(Boolean);
   }
 
+  const USER_PICKER_CONFIG = {
+    countries: {
+      chips: "ms-countries-chips",
+      input: "ms-countries-input",
+      menu: "ms-countries-menu",
+      stateKey: "countries",
+      idField: "code",
+      max: 8,
+    },
+    locations: {
+      chips: "ms-locations-chips",
+      input: "ms-locations-input",
+      menu: "ms-locations-menu",
+      stateKey: "locations",
+      idField: "location_id",
+      max: 20,
+    },
+    languages: {
+      chips: "ms-languages-chips",
+      input: "ms-languages-input",
+      menu: "ms-languages-menu",
+      stateKey: "languages",
+      idField: "code",
+      max: 8,
+    },
+    topics: {
+      chips: "ms-topics-chips",
+      input: "ms-topics-input",
+      menu: "ms-topics-menu",
+      stateKey: "topics",
+      idField: "id",
+      max: 20,
+    },
+    excludeTopics: {
+      chips: "ms-excludeTopics-chips",
+      input: "ms-excludeTopics-input",
+      menu: "ms-excludeTopics-menu",
+      stateKey: "excludeTopics",
+      idField: "id",
+      max: 20,
+    },
+  };
+
+  function userPickerItems(picker) {
+    const cfg = USER_PICKER_CONFIG[picker];
+    return cfg ? state.userTarget[cfg.stateKey] || [] : [];
+  }
+
+  function pickerItemId(picker, item) {
+    const cfg = USER_PICKER_CONFIG[picker];
+    if (!cfg || !item) return "";
+    return String(item[cfg.idField] ?? "");
+  }
+
+  function pickerItemLabel(picker, item) {
+    const name = String(item.name || item.title || item.code || item.id || "");
+    if (picker === "locations" && item.region) {
+      return `${name} · ${item.region}`;
+    }
+    return name;
+  }
+
+  function targetOptionList(picker) {
+    const options = state.targetOptions || {};
+    if (picker === "countries") {
+      return (options.countries || []).map((item) => ({
+        id: item.code,
+        name: item.name || item.code,
+        sub: item.code,
+      }));
+    }
+    if (picker === "languages") {
+      return (options.languages || []).map((item) => ({
+        id: item.code,
+        name: item.name || item.code,
+        sub: item.code,
+      }));
+    }
+    if (picker === "topics" || picker === "excludeTopics") {
+      return (options.topics || []).map((item) => ({
+        id: item.id,
+        name: item.name || String(item.id),
+        sub: `#${item.id}`,
+      }));
+    }
+    return [];
+  }
+
+  function closePickerMenu(picker) {
+    const cfg = USER_PICKER_CONFIG[picker];
+    if (!cfg) return;
+    const menu = $(cfg.menu);
+    if (menu) {
+      menu.hidden = true;
+      menu.replaceChildren();
+    }
+  }
+
+  function closeAllPickerMenus() {
+    for (const picker of Object.keys(USER_PICKER_CONFIG)) {
+      closePickerMenu(picker);
+    }
+  }
+
+  function renderPickerChips(picker) {
+    const cfg = USER_PICKER_CONFIG[picker];
+    if (!cfg) return;
+    const box = $(cfg.chips);
+    if (!box) return;
+    box.replaceChildren();
+    for (const item of userPickerItems(picker)) {
+      const chip = el("span", "ms-chip");
+      const label = el("span", null, pickerItemLabel(picker, item));
+      label.title = pickerItemLabel(picker, item);
+      const remove = el("button", null, "×");
+      remove.type = "button";
+      remove.setAttribute("aria-label", `移除 ${pickerItemLabel(picker, item)}`);
+      remove.addEventListener("click", () => {
+        removePickerItem(picker, item);
+      });
+      chip.append(label, remove);
+      box.append(chip);
+    }
+  }
+
+  function renderAllUserPickers() {
+    for (const picker of Object.keys(USER_PICKER_CONFIG)) {
+      renderPickerChips(picker);
+    }
+    updateLocationsState();
+    updateUserTargetSummary();
+  }
+
+  function showUserTargetError(messages) {
+    const box = $("create-user-error");
+    if (!box) return;
+    if (!messages || !messages.length) {
+      box.hidden = true;
+      box.textContent = "";
+      return;
+    }
+    box.textContent = messages.join("\n");
+    box.hidden = false;
+  }
+
+  function userTargetSummaryParts() {
+    const parts = [];
+    const target = state.userTarget;
+    const labels = (items, picker) =>
+      items.map((item) => pickerItemLabel(picker, item)).filter(Boolean);
+    if (target.countries.length) {
+      parts.push(`国家/地区：${labels(target.countries, "countries").join("、")}`);
+    }
+    if (target.locations.length) {
+      parts.push(`地区：${labels(target.locations, "locations").join("、")}`);
+    }
+    if (target.languages.length) {
+      parts.push(`语言：${labels(target.languages, "languages").join("、")}`);
+    }
+    if (target.topics.length) {
+      parts.push(`兴趣：${labels(target.topics, "topics").join("、")}`);
+    }
+    if (target.excludeTopics.length) {
+      parts.push(
+        `排除兴趣：${labels(target.excludeTopics, "excludeTopics").join("、")}`
+      );
+    }
+    if (state.audienceTargets.length) {
+      parts.push(`频道受众：${state.audienceTargets.length} 个`);
+    }
+    if (state.excludeAudienceTargets.length) {
+      parts.push(`排除受众：${state.excludeAudienceTargets.length} 个`);
+    }
+    const deviceLabels = {
+      "": "All devices",
+      ios: "iOS",
+      android: "Android",
+      desktop: "Desktop",
+      mobile: "Mobile",
+    };
+    const device = $("create-user-device") ? $("create-user-device").value : "";
+    if (device) parts.push(`设备：${deviceLabels[device] || device}`);
+    if ($("create-political-only") && $("create-political-only").checked) {
+      parts.push("仅在政治与事件频道展示");
+    }
+    if (
+      $("create-exclude-political") &&
+      $("create-exclude-political").checked
+    ) {
+      parts.push("排除政治与事件频道");
+    }
+    return parts;
+  }
+
+  function updateUserTargetSummary() {
+    const summary = $("create-user-summary");
+    if (!summary) return;
+    const parts = userTargetSummaryParts();
+    summary.textContent = parts.length
+      ? `当前用户定向：${parts.join("；")}`
+      : "尚未设置用户定向条件";
+  }
+
+  function updateLocationsState() {
+    const input = $("ms-locations-input");
+    const hint = $("ms-locations-hint");
+    if (!input || !hint) return;
+    const countries = state.userTarget.countries;
+    if (countries.length === 1) {
+      input.disabled = false;
+      input.placeholder = "搜索城市/地区（英文，至少 3 个字符）";
+      hint.textContent = `在 ${countries[0].name || countries[0].code} 内搜索，最多 20 个`;
+    } else {
+      input.disabled = true;
+      input.value = "";
+      input.placeholder = "先选择 1 个国家/地区";
+      hint.textContent =
+        countries.length > 1
+          ? "选择目标地区时只能保留 1 个国家/地区"
+          : "先选择 1 个国家/地区后可搜索地区";
+      closePickerMenu("locations");
+    }
+  }
+
+  function onUserTargetChanged() {
+    updateLocationsState();
+    updateUserTargetSummary();
+    scheduleSaveDraft();
+  }
+
+  function addPickerItem(picker, option) {
+    const cfg = USER_PICKER_CONFIG[picker];
+    if (!cfg) return;
+    const items = userPickerItems(picker);
+    const optionId = String(option.id);
+    if (items.some((item) => pickerItemId(picker, item) === optionId)) return;
+    if (items.length >= cfg.max) {
+      toast(`最多选择 ${cfg.max} 个`, "error");
+      return;
+    }
+    if (picker === "topics" || picker === "excludeTopics") {
+      const otherKey = picker === "topics" ? "excludeTopics" : "topics";
+      const other = state.userTarget[otherKey];
+      if (other.some((item) => String(item.id) === optionId)) {
+        toast("同一兴趣主题不能同时选择和排除", "error");
+        return;
+      }
+      const total = state.userTarget.topics.length + state.userTarget.excludeTopics.length;
+      if (total >= 20) {
+        toast("兴趣主题与排除兴趣合计最多 20 个", "error");
+        return;
+      }
+    }
+    const item = { id: option.id, name: option.name };
+    if (picker === "countries" || picker === "languages") {
+      item.code = String(option.id);
+    }
+    items.push(item);
+    if (picker === "countries") {
+      if (state.userTarget.countries.length !== 1) {
+        state.userTarget.locations = [];
+        renderPickerChips("locations");
+        closePickerMenu("locations");
+      }
+    }
+    renderPickerChips(picker);
+    onUserTargetChanged();
+  }
+
+  function removePickerItem(picker, item) {
+    const cfg = USER_PICKER_CONFIG[picker];
+    if (!cfg) return;
+    const id = pickerItemId(picker, item);
+    state.userTarget[cfg.stateKey] = userPickerItems(picker).filter(
+      (entry) => pickerItemId(picker, entry) !== id
+    );
+    if (picker === "countries" && state.userTarget.countries.length !== 1) {
+      state.userTarget.locations = [];
+      renderPickerChips("locations");
+    }
+    renderPickerChips(picker);
+    onUserTargetChanged();
+  }
+
+  function renderLocalPickerMenu(picker) {
+    const cfg = USER_PICKER_CONFIG[picker];
+    if (!cfg) return;
+    const input = $(cfg.input);
+    const menu = $(cfg.menu);
+    if (!input || !menu) return;
+    const query = input.value.trim().toLowerCase();
+    const selected = new Set(
+      userPickerItems(picker).map((item) => pickerItemId(picker, item))
+    );
+    const options = targetOptionList(picker).filter((option) => {
+      if (selected.has(String(option.id))) return false;
+      if (!query) return true;
+      return (
+        String(option.name).toLowerCase().includes(query) ||
+        String(option.id).toLowerCase().includes(query)
+      );
+    });
+    menu.replaceChildren();
+    if (!state.targetOptions) {
+      menu.append(el("div", "multi-select-empty", "正在加载选项…"));
+      menu.hidden = false;
+      return;
+    }
+    if (!options.length) {
+      menu.append(el("div", "multi-select-empty", "没有匹配项"));
+      menu.hidden = false;
+      return;
+    }
+    for (const option of options.slice(0, 80)) {
+      const button = el("button", "multi-select-option");
+      button.type = "button";
+      button.append(el("span", null, option.name));
+      if (option.sub && option.sub !== option.name) {
+        button.append(el("small", null, option.sub));
+      }
+      button.addEventListener("mousedown", (event) => event.preventDefault());
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        addPickerItem(picker, option);
+        const current = $(cfg.input);
+        if (current) current.value = "";
+        renderLocalPickerMenu(picker);
+      });
+      menu.append(button);
+    }
+    menu.hidden = false;
+  }
+
+  function renderLocationResults(locations) {
+    const menu = $("ms-locations-menu");
+    if (!menu) return;
+    const selected = new Set(
+      state.userTarget.locations.map((item) => String(item.location_id))
+    );
+    const available = (locations || []).filter(
+      (item) => !selected.has(String(item.location_id))
+    );
+    menu.replaceChildren();
+    if (!available.length) {
+      menu.append(el("div", "multi-select-empty", "没有匹配的城市/地区"));
+      menu.hidden = false;
+      return;
+    }
+    for (const location of available) {
+      const button = el("button", "multi-select-option");
+      button.type = "button";
+      button.append(el("span", null, location.name));
+      const sub = [location.region, location.country_code]
+        .filter(Boolean)
+        .join(" · ");
+      if (sub) button.append(el("small", null, sub));
+      button.addEventListener("mousedown", (event) => event.preventDefault());
+      button.addEventListener("click", () => {
+        if (state.userTarget.locations.length >= 20) {
+          toast("最多选择 20 个目标地区", "error");
+          return;
+        }
+        state.userTarget.locations.push({
+          location_id: location.location_id,
+          name: location.name,
+          country_code: location.country_code,
+          ...(location.region ? { region: location.region } : {}),
+        });
+        renderPickerChips("locations");
+        const input = $("ms-locations-input");
+        if (input) {
+          input.value = "";
+          input.focus();
+        }
+        closePickerMenu("locations");
+        onUserTargetChanged();
+      });
+      menu.append(button);
+    }
+    menu.hidden = false;
+  }
+
+  function scheduleLocationSearch() {
+    if (state.locationSearchTimer) {
+      window.clearTimeout(state.locationSearchTimer);
+      state.locationSearchTimer = null;
+    }
+    const input = $("ms-locations-input");
+    const menu = $("ms-locations-menu");
+    if (!input || !menu) return;
+    if (state.userTarget.countries.length !== 1) {
+      closePickerMenu("locations");
+      return;
+    }
+    const query = input.value.trim();
+    if (query.length < 3) {
+      menu.replaceChildren(
+        el("div", "multi-select-empty", "请输入至少 3 个字符搜索城市/地区")
+      );
+      menu.hidden = false;
+      return;
+    }
+    menu.replaceChildren(el("div", "multi-select-empty", "搜索中…"));
+    menu.hidden = false;
+    const country = state.userTarget.countries[0].code;
+    state.locationSearchTimer = window.setTimeout(async () => {
+      try {
+        const data = await api(
+          `/portal/api/targets/locations?country=${encodeURIComponent(country)}` +
+            `&q=${encodeURIComponent(query)}`
+        );
+        if ($("ms-locations-input").value.trim() !== query) return;
+        if (
+          state.userTarget.countries.length !== 1 ||
+          state.userTarget.countries[0].code !== country
+        ) {
+          return;
+        }
+        renderLocationResults(data.locations || []);
+      } catch (error) {
+        menu.replaceChildren(el("div", "multi-select-empty", error.message));
+        menu.hidden = false;
+      }
+    }, 350);
+  }
+
+  async function loadTargetOptions() {
+    if (state.targetOptions) return state.targetOptions;
+    if (state.targetOptionsPromise) return state.targetOptionsPromise;
+    state.targetOptionsPromise = api("/portal/api/targets/options")
+      .then((data) => {
+        state.targetOptions = data || {
+          countries: [],
+          languages: [],
+          topics: [],
+        };
+        showUserTargetError([]);
+        renderAllUserPickers();
+        return state.targetOptions;
+      })
+      .catch((error) => {
+        showUserTargetError([`定向选项加载失败：${error.message}`]);
+        throw error;
+      })
+      .finally(() => {
+        state.targetOptionsPromise = null;
+      });
+    return state.targetOptionsPromise;
+  }
+
+  function setTargetMode(mode, options = {}) {
+    const cleanup = options.restore === true;
+    const clean = mode === "users" ? "users" : "channels";
+    state.targetMode = clean;
+    for (const tab of document.querySelectorAll("[data-target-tab]")) {
+      const active = tab.dataset.targetTab === clean;
+      tab.classList.toggle("active", active);
+      if (!tab.disabled) {
+        tab.setAttribute("aria-selected", active ? "true" : "false");
+      }
+    }
+    const channelsPanel = $("target-panel-channels");
+    const usersPanel = $("target-panel-users");
+    if (channelsPanel) channelsPanel.hidden = clean !== "channels";
+    if (usersPanel) usersPanel.hidden = clean !== "users";
+    const heading = $("create-target-heading");
+    const subtitle = $("create-target-subtitle");
+    if (heading && subtitle) {
+      if (clean === "users") {
+        heading.textContent = "用户定向";
+        subtitle.textContent = "广告会展示给符合条件的目标用户，而不是只展示在指定频道";
+      } else {
+        heading.textContent = "目标频道";
+        subtitle.textContent = "广告会展示在你填写的 Telegram 公开频道中";
+      }
+    }
+    if (clean === "users") {
+      showUserTargetError([]);
+      void loadTargetOptions().catch(() => {});
+      updateLocationsState();
+      updateUserTargetSummary();
+    }
+    if (!cleanup) scheduleSaveDraft();
+  }
+
+  function audienceConfig(kind) {
+    if (kind === "exclude") {
+      return {
+        listKey: "excludeAudienceTargets",
+        errorsKey: "excludeAudienceErrors",
+        inputId: "create-exclude-audience-targets",
+        buttonId: "create-exclude-audience-parse",
+        chipsId: "create-exclude-audience-chips",
+        errorId: "create-exclude-audience-error",
+        forExcluding: true,
+        label: "排除频道",
+        emptyText: "还未解析排除频道",
+      };
+    }
+    return {
+      listKey: "audienceTargets",
+      errorsKey: "audienceErrors",
+      inputId: "create-audience-targets",
+      buttonId: "create-audience-parse",
+      chipsId: "create-audience-chips",
+      errorId: "create-audience-error",
+      forExcluding: false,
+      label: "受众频道",
+      emptyText: "还未解析受众频道",
+    };
+  }
+
+  function renderAudienceChips(kind) {
+    const cfg = audienceConfig(kind);
+    const box = $(cfg.chipsId);
+    if (!box) return;
+    box.replaceChildren();
+    const items = state[cfg.listKey] || [];
+    if (!items.length) {
+      box.append(el("span", "target-empty", cfg.emptyText));
+      return;
+    }
+    for (const target of items) {
+      const chip = el("span", "target-chip");
+      const main = el("span", "target-chip-main");
+      main.append(
+        el("strong", null, target.title || target.username || target.channel)
+      );
+      main.append(
+        el("small", null, target.username ? `@${target.username}` : target.channel)
+      );
+      const remove = el("button", "target-chip-remove", "×");
+      remove.type = "button";
+      remove.setAttribute(
+        "aria-label",
+        `移除 ${target.title || target.username}`
+      );
+      remove.addEventListener("click", () => {
+        state[cfg.listKey] = (state[cfg.listKey] || []).filter(
+          (item) => targetKey(item) !== targetKey(target)
+        );
+        renderAudienceChips(kind);
+        updateUserTargetSummary();
+        scheduleSaveDraft();
+      });
+      chip.append(main, remove);
+      box.append(chip);
+    }
+  }
+
+  function showAudienceError(kind, messages) {
+    const cfg = audienceConfig(kind);
+    const box = $(cfg.errorId);
+    if (!box) return;
+    if (!messages || !messages.length) {
+      box.hidden = true;
+      box.textContent = "";
+      return;
+    }
+    box.textContent = messages.join("\n");
+    box.hidden = false;
+  }
+
+  async function parseAudienceChannels(kind) {
+    const cfg = audienceConfig(kind);
+    const input = $(cfg.inputId);
+    const button = $(cfg.buttonId);
+    const raw = input.value.trim();
+    if (!raw) {
+      showAudienceError(kind, [`请先填写${cfg.label}链接`]);
+      return;
+    }
+    setBusyButton(button, true, "解析中…");
+    showAudienceError(kind, []);
+    try {
+      const data = await api("/portal/api/targets/resolve", {
+        method: "POST",
+        body: { targets: raw, for_excluding: cfg.forExcluding },
+      });
+      const list = state[cfg.listKey];
+      const known = new Set(list.map(targetKey));
+      const otherKey =
+        kind === "exclude" ? "audienceTargets" : "excludeAudienceTargets";
+      const otherNames = new Set(state[otherKey].map(targetKey));
+      const overlap = [];
+      for (const channel of data.channels || []) {
+        const key = targetKey(channel);
+        if (!key) continue;
+        if (otherNames.has(key)) {
+          overlap.push(channel.channel || channel.username || key);
+          continue;
+        }
+        if (known.has(key)) continue;
+        known.add(key);
+        list.push(channel);
+      }
+      state[cfg.errorsKey] = data.errors || [];
+      renderAudienceChips(kind);
+      const errors = (data.errors || []).map(
+        (item) => `${item.channel}：${item.message}`
+      );
+      if (overlap.length) {
+        errors.push(`以下频道已在另一组中：${overlap.join("、")}`);
+      }
+      showAudienceError(kind, errors);
+      if ((data.channels || []).length) {
+        input.value = (data.errors || [])
+          .map((item) => item.channel)
+          .join("\n");
+        toast(`已解析 ${(data.channels || []).length} 个${cfg.label}`, "success");
+      } else if (errors.length) {
+        toast("频道解析失败，请检查链接", "error");
+      }
+      updateUserTargetSummary();
+      scheduleSaveDraft();
+    } catch (error) {
+      showAudienceError(kind, [error.message]);
+    } finally {
+      setBusyButton(button, false);
+    }
+  }
+
+  function selectedAudienceChannels(kind) {
+    const cfg = audienceConfig(kind);
+    return (state[cfg.listKey] || [])
+      .map((item) => {
+        const name = String(item.username || item.channel || "")
+          .replace(/^@/, "")
+          .trim();
+        return name ? `@${name}` : "";
+      })
+      .filter(Boolean);
+  }
+
+  function resetAudienceTargets() {
+    state.audienceTargets = [];
+    state.audienceErrors = [];
+    state.excludeAudienceTargets = [];
+    state.excludeAudienceErrors = [];
+    $("create-audience-targets").value = "";
+    $("create-exclude-audience-targets").value = "";
+    renderAudienceChips("audience");
+    renderAudienceChips("exclude");
+    showAudienceError("audience", []);
+    showAudienceError("exclude", []);
+  }
+
+  function resetUserTargetForm() {
+    state.userTarget = {
+      countries: [],
+      locations: [],
+      languages: [],
+      topics: [],
+      excludeTopics: [],
+    };
+    if (state.locationSearchTimer) {
+      window.clearTimeout(state.locationSearchTimer);
+      state.locationSearchTimer = null;
+    }
+    $("create-user-device").value = "";
+    $("create-political-only").checked = false;
+    $("create-exclude-political").checked = false;
+    for (const [picker, cfg] of Object.entries(USER_PICKER_CONFIG)) {
+      const input = $(cfg.input);
+      if (input) input.value = "";
+      closePickerMenu(picker);
+    }
+    resetAudienceTargets();
+    showUserTargetError([]);
+    renderAllUserPickers();
+  }
+
+  function buildUserTargetConfig() {
+    return {
+      country_codes: state.userTarget.countries.map((item) => item.code),
+      location_ids: state.userTarget.locations.map(
+        (item) => item.location_id
+      ),
+      language_codes: state.userTarget.languages.map((item) => item.code),
+      topic_ids: state.userTarget.topics.map((item) => item.id),
+      exclude_topic_ids: state.userTarget.excludeTopics.map((item) => item.id),
+      channel_ids: selectedAudienceChannels("audience"),
+      exclude_channel_ids: selectedAudienceChannels("exclude"),
+      device: $("create-user-device").value,
+      exclude_political_channels: $("create-exclude-political").checked,
+      political_channels_only: $("create-political-only").checked,
+    };
+  }
+
+  function applyUserTargetConfig(config) {
+    resetUserTargetForm();
+    if (!config || typeof config !== "object") return;
+    const labels = config.labels || {};
+    const countries = Array.isArray(labels.countries)
+      ? labels.countries
+      : (config.country_codes || []).map((code) => ({ code, name: code }));
+    state.userTarget.countries = countries
+      .filter((item) => item && item.code)
+      .map((item) => ({ code: String(item.code), name: item.name || item.code }));
+    const languages = Array.isArray(labels.languages)
+      ? labels.languages
+      : (config.language_codes || []).map((code) => ({ code, name: code }));
+    state.userTarget.languages = languages
+      .filter((item) => item && item.code)
+      .map((item) => ({ code: String(item.code), name: item.name || item.code }));
+    const topics = Array.isArray(labels.topics)
+      ? labels.topics
+      : (config.topic_ids || []).map((id) => ({ id, name: String(id) }));
+    state.userTarget.topics = topics
+      .filter((item) => item && item.id)
+      .map((item) => ({ id: Number(item.id), name: item.name || String(item.id) }));
+    const excludeTopics = Array.isArray(labels.exclude_topics)
+      ? labels.exclude_topics
+      : (config.exclude_topic_ids || []).map((id) => ({
+          id,
+          name: String(id),
+        }));
+    state.userTarget.excludeTopics = excludeTopics
+      .filter((item) => item && item.id)
+      .map((item) => ({ id: Number(item.id), name: item.name || String(item.id) }));
+    state.userTarget.locations = Array.isArray(config.locations)
+      ? config.locations
+          .filter((item) => item && item.location_id)
+          .map((item) => ({
+            location_id: Number(item.location_id),
+            name: item.name || String(item.location_id),
+            country_code: item.country_code || "",
+            ...(item.region ? { region: item.region } : {}),
+          }))
+      : (config.location_ids || []).map((id) => ({
+          location_id: Number(id),
+          name: String(id),
+          country_code: "",
+        }));
+    const toChannel = (name) => {
+      const clean = String(name || "").replace(/^@/, "").trim();
+      return {
+        channel: `@${clean}`,
+        username: clean,
+        title: clean,
+      };
+    };
+    state.audienceTargets = (config.channel_ids || [])
+      .map(toChannel)
+      .filter((item) => item.username);
+    state.excludeAudienceTargets = (config.exclude_channel_ids || [])
+      .map(toChannel)
+      .filter((item) => item.username);
+    $("create-user-device").value = config.device || "";
+    $("create-political-only").checked = Boolean(config.political_channels_only);
+    $("create-exclude-political").checked = Boolean(
+      config.exclude_political_channels
+    );
+    renderAllUserPickers();
+    renderAudienceChips("audience");
+    renderAudienceChips("exclude");
+  }
+
   function updateCreateConfig() {
     const config = state.config;
     if (!config) return;
@@ -1082,14 +1855,62 @@
       showResult($("create-result"), "余额不足，请先联系客服充值", true);
       return;
     }
-    const targets = selectedTargetChannels();
-    if ($("create-targets").value.trim()) {
-      showResult($("create-result"), "请先点击“解析频道”处理新填写的目标频道", true);
-      return;
-    }
-    if (!targets.length) {
-      showResult($("create-result"), "请填写并解析至少一个目标频道", true);
-      return;
+    const targetType = state.targetMode === "users" ? "users" : "channels";
+    let targets = [];
+    let targetConfig = null;
+    if (targetType === "users") {
+      showUserTargetError([]);
+      if ($("create-audience-targets").value.trim()) {
+        showResult(
+          $("create-result"),
+          "请先点击“解析受众频道”处理新填写的频道",
+          true
+        );
+        return;
+      }
+      if ($("create-exclude-audience-targets").value.trim()) {
+        showResult(
+          $("create-result"),
+          "请先点击“解析排除频道”处理新填写的频道",
+          true
+        );
+        return;
+      }
+      if (!state.userTarget.countries.length) {
+        const message = "请选择至少一个目标国家/地区";
+        showUserTargetError([message]);
+        showResult($("create-result"), message, true);
+        return;
+      }
+      if (
+        state.userTarget.locations.length &&
+        state.userTarget.countries.length !== 1
+      ) {
+        const message = "选择目标地区时只能选择 1 个国家/地区";
+        showUserTargetError([message]);
+        showResult($("create-result"), message, true);
+        return;
+      }
+      if (
+        $("create-political-only").checked &&
+        $("create-exclude-political").checked
+      ) {
+        const message = "不能同时选择仅在政治频道展示和排除政治频道";
+        showUserTargetError([message]);
+        showResult($("create-result"), message, true);
+        return;
+      }
+      targetConfig = buildUserTargetConfig();
+    } else {
+      targets = selectedTargetChannels();
+      if ($("create-targets").value.trim()) {
+        showResult($("create-result"), "请先点击“解析频道”处理新填写的目标频道", true);
+        return;
+      }
+      if (!targets.length) {
+        showResult($("create-result"), "请填写并解析至少一个目标频道", true);
+        return;
+      }
     }
 
     if (state.copySource) {
@@ -1098,6 +1919,9 @@
         title,
         cpm: String(cpm),
         budget: String(budget),
+        target_type: targetType,
+        target_config:
+          targetType === "users" ? JSON.stringify(targetConfig) : "{}",
         target_channels: targets.join("\n"),
         is_paused: isPaused,
       };
@@ -1143,6 +1967,11 @@
     payload.append("text", text);
     payload.append("cpm", String(cpm));
     payload.append("budget", String(budget));
+    payload.append("target_type", targetType);
+    payload.append(
+      "target_config",
+      targetType === "users" ? JSON.stringify(targetConfig) : "{}"
+    );
     payload.append("target_channels", targets.join("\n"));
     payload.append("show_userpic", $("create-show-userpic").checked ? "true" : "false");
     payload.append("is_paused", isPaused ? "true" : "false");
@@ -1197,6 +2026,8 @@
     updateCreateStatus();
     clearPhoto();
     resetTargets();
+    resetUserTargetForm();
+    setTargetMode("channels", { restore: true });
     updatePreview();
     updateCost();
     state.ordersLoaded = false;
@@ -1227,6 +2058,23 @@
   }
 
   function draftHasContent(draft) {
+    const userTarget = draft.user_target || {};
+    const hasUserTarget =
+      (Array.isArray(userTarget.countries) && userTarget.countries.length) ||
+      (Array.isArray(userTarget.locations) && userTarget.locations.length) ||
+      (Array.isArray(userTarget.languages) && userTarget.languages.length) ||
+      (Array.isArray(userTarget.topics) && userTarget.topics.length) ||
+      (Array.isArray(userTarget.exclude_topics) &&
+        userTarget.exclude_topics.length) ||
+      (Array.isArray(userTarget.audience_targets) &&
+        userTarget.audience_targets.length) ||
+      (Array.isArray(userTarget.exclude_audience_targets) &&
+        userTarget.exclude_audience_targets.length) ||
+      Boolean(userTarget.device) ||
+      Boolean(userTarget.political_only) ||
+      Boolean(userTarget.exclude_political) ||
+      Boolean(String(userTarget.audience_text || "").trim()) ||
+      Boolean(String(userTarget.exclude_audience_text || "").trim());
     return Boolean(
       draft.title ||
         draft.text ||
@@ -1234,6 +2082,8 @@
         draft.budget ||
         String(draft.targets_text || "").trim() ||
         (Array.isArray(draft.targets) && draft.targets.length) ||
+        draft.target_mode === "users" ||
+        hasUserTarget ||
         draft.photo
     );
   }
@@ -1249,6 +2099,21 @@
       budget: $("create-budget").value.trim(),
       targets_text: $("create-targets").value,
       targets: state.resolvedTargets,
+      target_mode: state.targetMode,
+      user_target: {
+        countries: state.userTarget.countries,
+        locations: state.userTarget.locations,
+        languages: state.userTarget.languages,
+        topics: state.userTarget.topics,
+        exclude_topics: state.userTarget.excludeTopics,
+        audience_targets: state.audienceTargets,
+        exclude_audience_targets: state.excludeAudienceTargets,
+        audience_text: $("create-audience-targets").value,
+        exclude_audience_text: $("create-exclude-audience-targets").value,
+        device: $("create-user-device").value,
+        political_only: $("create-political-only").checked,
+        exclude_political: $("create-exclude-political").checked,
+      },
       frequency: $("create-frequency").value,
       status: $("create-status").value,
       show_userpic: $("create-show-userpic").checked,
@@ -1368,6 +2233,75 @@
       state.targetErrors = [];
       renderTargetChips();
       showTargetError([]);
+      const draftUser = draft.user_target && typeof draft.user_target === "object"
+        ? draft.user_target
+        : {};
+      resetUserTargetForm();
+      state.userTarget.countries = Array.isArray(draftUser.countries)
+        ? draftUser.countries
+            .filter((item) => item && item.code)
+            .map((item) => ({
+              code: String(item.code),
+              name: item.name || String(item.code),
+            }))
+        : [];
+      state.userTarget.locations = Array.isArray(draftUser.locations)
+        ? draftUser.locations
+            .filter((item) => item && item.location_id)
+            .map((item) => ({
+              location_id: Number(item.location_id),
+              name: item.name || String(item.location_id),
+              country_code: item.country_code || "",
+              ...(item.region ? { region: item.region } : {}),
+            }))
+        : [];
+      state.userTarget.languages = Array.isArray(draftUser.languages)
+        ? draftUser.languages
+            .filter((item) => item && item.code)
+            .map((item) => ({
+              code: String(item.code),
+              name: item.name || String(item.code),
+            }))
+        : [];
+      state.userTarget.topics = Array.isArray(draftUser.topics)
+        ? draftUser.topics
+            .filter((item) => item && item.id)
+            .map((item) => ({
+              id: Number(item.id),
+              name: item.name || String(item.id),
+            }))
+        : [];
+      state.userTarget.excludeTopics = Array.isArray(draftUser.exclude_topics)
+        ? draftUser.exclude_topics
+            .filter((item) => item && item.id)
+            .map((item) => ({
+              id: Number(item.id),
+              name: item.name || String(item.id),
+            }))
+        : [];
+      state.audienceTargets = Array.isArray(draftUser.audience_targets)
+        ? draftUser.audience_targets
+        : [];
+      state.excludeAudienceTargets = Array.isArray(
+        draftUser.exclude_audience_targets
+      )
+        ? draftUser.exclude_audience_targets
+        : [];
+      $("create-audience-targets").value = draftUser.audience_text || "";
+      $("create-exclude-audience-targets").value =
+        draftUser.exclude_audience_text || "";
+      $("create-user-device").value = draftUser.device || "";
+      $("create-political-only").checked = Boolean(draftUser.political_only);
+      $("create-exclude-political").checked = Boolean(
+        draftUser.exclude_political
+      );
+      renderAllUserPickers();
+      renderAudienceChips("audience");
+      renderAudienceChips("exclude");
+      setTargetMode(
+        draft.target_mode === "users" ? "users" : "channels",
+        { restore: true }
+      );
       if (
         state.links.some(
           (link) => Number(link.id) === Number(state.selectedLinkId)
@@ -1425,6 +2359,8 @@
       $("create-photo-drop").hidden = true;
     }
     resetTargets();
+    resetUserTargetForm();
+    setTargetMode("channels", { restore: true });
     const normalize = (value) =>
       String(value || "").trim().replace(/\/+$/, "").toLowerCase();
     const match = (state.links || []).find(
@@ -1441,8 +2377,8 @@
     $("create-title").focus();
     toast(
       match
-        ? "已带入样板内容，请填写预算并解析目标频道"
-        : "已带入样板内容，请选择推广链接、填写预算并解析目标频道",
+        ? "已带入样板内容，请填写预算并设置投放目标"
+        : "已带入样板内容，请选择推广链接、填写预算并设置投放目标",
       "success"
     );
   }
@@ -1469,15 +2405,23 @@
     $("create-status").dispatchEvent(new Event("change"));
 
     resetTargets();
-    const targets = (order.target_channels || [])
-      .map((channel) => String(channel).replace(/^@/, "").trim())
-      .filter(Boolean);
-    state.resolvedTargets = targets.map((name) => ({
-      channel: `@${name}`,
-      username: name,
-      title: name,
-    }));
-    renderTargetChips();
+    resetUserTargetForm();
+    const orderTargetType = order.target_type === "users" ? "users" : "channels";
+    if (orderTargetType === "users") {
+      applyUserTargetConfig(order.target_config || {});
+      setTargetMode("users", { restore: true });
+    } else {
+      const targets = (order.target_channels || [])
+        .map((channel) => String(channel).replace(/^@/, "").trim())
+        .filter(Boolean);
+      state.resolvedTargets = targets.map((name) => ({
+        channel: `@${name}`,
+        username: name,
+        title: name,
+      }));
+      renderTargetChips();
+      setTargetMode("channels", { restore: true });
+    }
 
     const normalize = (value) =>
       String(value || "").trim().replace(/\/+$/, "").toLowerCase();
@@ -2022,16 +2966,98 @@
     }
 
     const targets = $("order-page-targets");
+    const targetHeading = $("order-page-target-heading");
+    const targetSubtitle = $("order-page-target-subtitle");
+    const orderTargetType =
+      order.target_type === "users" ? "users" : "channels";
     targets.replaceChildren();
-    for (const target of order.target_channels || []) {
+    const addTargetChip = (title, sub) => {
       const chip = el("span", "target-chip");
       const main = el("span", "target-chip-main");
-      main.append(el("strong", null, target));
+      main.append(el("strong", null, title));
+      if (sub) main.append(el("small", null, sub));
       chip.append(main);
       targets.append(chip);
-    }
-    if (!order.target_channels || !order.target_channels.length) {
-      targets.append(el("span", "portal-muted small", "未记录目标频道"));
+    };
+    if (orderTargetType === "users") {
+      targetHeading.textContent = "用户定向";
+      targetSubtitle.textContent = "用户定向创建后不可修改";
+      const config =
+        order.target_config && typeof order.target_config === "object"
+          ? order.target_config
+          : {};
+      const labels = config.labels || {};
+      const addGroup = (headingLabel, items) => {
+        const values = Array.isArray(items) ? items : [];
+        const names = values
+          .map((item) =>
+            item && typeof item === "object"
+              ? item.name || item.code || item.id
+              : item
+          )
+          .filter((item) => item !== undefined && item !== null && item !== "")
+          .map(String);
+        if (names.length) addTargetChip(headingLabel, names.join("、"));
+      };
+      addGroup(
+        "国家/地区",
+        Array.isArray(labels.countries) && labels.countries.length
+          ? labels.countries
+          : config.country_codes
+      );
+      addGroup(
+        "目标地区",
+        Array.isArray(config.locations) && config.locations.length
+          ? config.locations
+          : config.location_ids
+      );
+      addGroup(
+        "用户语言",
+        Array.isArray(labels.languages) && labels.languages.length
+          ? labels.languages
+          : config.language_codes
+      );
+      addGroup(
+        "兴趣主题",
+        Array.isArray(labels.topics) && labels.topics.length
+          ? labels.topics
+          : config.topic_ids
+      );
+      addGroup(
+        "排除兴趣",
+        Array.isArray(labels.exclude_topics) && labels.exclude_topics.length
+          ? labels.exclude_topics
+          : config.exclude_topic_ids
+      );
+      addGroup("目标频道受众", config.channel_ids);
+      addGroup("排除频道受众", config.exclude_channel_ids);
+      const deviceLabels = {
+        ios: "iOS",
+        android: "Android",
+        desktop: "Desktop",
+        mobile: "Mobile",
+      };
+      if (config.device) {
+        addTargetChip("设备类型", deviceLabels[config.device] || config.device);
+      }
+      if (config.political_channels_only) {
+        addTargetChip("频道限制", "仅在 Politics & Incidents 相关频道展示");
+      }
+      if (config.exclude_political_channels) {
+        addTargetChip("频道限制", "不在 Politics & Incidents 相关频道展示");
+      }
+      if (!targets.children.length) {
+        targets.append(el("span", "portal-muted small", "未记录用户定向"));
+      }
+    } else {
+      targetHeading.textContent = "目标频道";
+      targetSubtitle.textContent = "目标频道创建后不可修改";
+      for (const target of order.target_channels || []) {
+        addTargetChip(target, "");
+      }
+      if (!order.target_channels || !order.target_channels.length) {
+        targets.append(el("span", "portal-muted small", "未记录目标频道"));
+      }
     }
 
     $("order-page-pause").hidden = !(
@@ -2070,11 +3096,11 @@
     } else if (permissions.approved) {
       lockNote.hidden = false;
       lockNote.textContent =
-        "审核通过后仅支持修改 CPM、订单名称和每日展示次数；文案、链接、目标频道和图片已锁定。";
+        "审核通过后仅支持修改 CPM、订单名称和每日展示次数；文案、链接、投放目标和图片已锁定。";
     } else if (order.status === "declined" || order.status === "ready_for_review") {
       lockNote.hidden = false;
       lockNote.textContent =
-        "当前状态可以修改订单名称、文案、CPM 和每日展示次数；链接、目标频道和图片已锁定。";
+        "当前状态可以修改订单名称、文案、CPM 和每日展示次数；链接、投放目标和图片已锁定。";
     } else if (permissions.terminal) {
       lockNote.hidden = false;
       lockNote.textContent = "该订单已结束，只能查看。";
@@ -2898,6 +3924,97 @@
       scheduleSaveDraft();
     });
 
+    for (const tab of document.querySelectorAll("[data-target-tab]")) {
+      if (tab.disabled) continue;
+      tab.addEventListener("click", () => {
+        setTargetMode(tab.dataset.targetTab);
+      });
+    }
+    for (const [picker, cfg] of Object.entries(USER_PICKER_CONFIG)) {
+      const input = $(cfg.input);
+      if (!input) continue;
+      input.addEventListener("focus", () => {
+        if (picker === "locations") {
+          if (!input.disabled) scheduleLocationSearch();
+          return;
+        }
+        if (!state.targetOptions) {
+          void loadTargetOptions()
+            .then(() => renderLocalPickerMenu(picker))
+            .catch(() => {});
+        } else {
+          renderLocalPickerMenu(picker);
+        }
+      });
+      input.addEventListener("input", () => {
+        if (picker === "locations") {
+          scheduleLocationSearch();
+          return;
+        }
+        if (!state.targetOptions) {
+          void loadTargetOptions()
+            .then(() => renderLocalPickerMenu(picker))
+            .catch(() => {});
+          return;
+        }
+        renderLocalPickerMenu(picker);
+      });
+      input.addEventListener("click", () => {
+        if (picker === "locations") {
+          if (!input.disabled) scheduleLocationSearch();
+          return;
+        }
+        if (state.targetOptions) renderLocalPickerMenu(picker);
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          closePickerMenu(picker);
+          return;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          const menu = $(cfg.menu);
+          const first = menu ? menu.querySelector(".multi-select-option") : null;
+          if (first) first.click();
+        }
+      });
+    }
+    document.addEventListener("click", (event) => {
+      if (!event.target.closest(".multi-select")) closeAllPickerMenus();
+    });
+    $("create-audience-parse").addEventListener("click", () => {
+      void parseAudienceChannels("audience");
+    });
+    $("create-exclude-audience-parse").addEventListener("click", () => {
+      void parseAudienceChannels("exclude");
+    });
+    $("create-audience-targets").addEventListener("input", () => {
+      showAudienceError("audience", []);
+      scheduleSaveDraft();
+    });
+    $("create-exclude-audience-targets").addEventListener("input", () => {
+      showAudienceError("exclude", []);
+      scheduleSaveDraft();
+    });
+    $("create-user-device").addEventListener("change", () => {
+      updateUserTargetSummary();
+      scheduleSaveDraft();
+    });
+    $("create-political-only").addEventListener("change", () => {
+      if ($("create-political-only").checked) {
+        $("create-exclude-political").checked = false;
+      }
+      updateUserTargetSummary();
+      scheduleSaveDraft();
+    });
+    $("create-exclude-political").addEventListener("change", () => {
+      if ($("create-exclude-political").checked) {
+        $("create-political-only").checked = false;
+      }
+      updateUserTargetSummary();
+      scheduleSaveDraft();
+    });
+
     for (const button of document.querySelectorAll("[data-open-recharge]")) {
       button.addEventListener("click", openRechargeDialog);
     }
@@ -2983,6 +4100,10 @@
   async function init() {
     bindEvents();
     renderTargetChips();
+    renderAllUserPickers();
+    renderAudienceChips("audience");
+    renderAudienceChips("exclude");
+    setTargetMode("channels", { restore: true });
     const data = await loadDashboard();
     if (data) {
       await loadLinks();

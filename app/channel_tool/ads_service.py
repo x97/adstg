@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import html
+import json
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -58,6 +60,251 @@ _CHANNEL_ERROR_MESSAGES = {
     "CHANNEL_PRIVATE": "私有频道不能作为投流目标",
     "CHANNEL_BANNED": "该频道已被限制，不能作为投流目标",
 }
+_USER_TARGET_DEVICES = {"", "ios", "android", "mobile", "desktop"}
+_COUNTRY_CODE_RE = re.compile(r"^[A-Z]{2}$")
+_LANGUAGE_CODE_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
+_TARGET_OPTIONS_TTL_SECONDS = 3600.0
+_TARGET_LOCATIONS_TTL_SECONDS = 300.0
+
+
+def _target_list(raw: dict[str, Any], key: str, label: str) -> list[Any]:
+    value = raw.get(key)
+    if value is None or value == "":
+        return []
+    if not isinstance(value, list):
+        raise ToolError(
+            "PORTAL_TARGET_CONFIG_INVALID",
+            f"{label}格式不正确",
+            status=400,
+        )
+    return value
+
+
+def _dedupe(values: list[Any]) -> list[Any]:
+    seen: set[Any] = set()
+    result: list[Any] = []
+    for value in values:
+        if value in seen:
+            continue
+        seen.add(value)
+        result.append(value)
+    return result
+
+
+def normalize_user_target(raw: Any) -> dict[str, Any]:
+    """Validate and canonicalize a Telegram Ads ``users`` target payload."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "{}")
+        except ValueError:
+            raise ToolError(
+                "PORTAL_TARGET_CONFIG_INVALID",
+                "目标设置格式不正确",
+                status=400,
+            ) from None
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ToolError(
+            "PORTAL_TARGET_CONFIG_INVALID",
+            "目标设置格式不正确",
+            status=400,
+        )
+
+    countries: list[str] = []
+    for item in _target_list(raw, "country_codes", "目标国家"):
+        code = str(item or "").strip().upper()
+        if not _COUNTRY_CODE_RE.fullmatch(code):
+            raise ToolError(
+                "PORTAL_TARGET_INVALID",
+                f"目标国家代码无效：{item}",
+                status=400,
+            )
+        countries.append(code)
+    countries = _dedupe(countries)
+    if not countries:
+        raise ToolError(
+            "PORTAL_TARGET_REQUIRED",
+            "请选择至少一个目标国家/地区",
+            status=400,
+        )
+    if len(countries) > 8:
+        raise ToolError(
+            "PORTAL_TARGET_LIMIT",
+            "目标国家/地区最多选择 8 个",
+            status=400,
+        )
+
+    location_ids: list[int] = []
+    for item in _target_list(raw, "location_ids", "目标地区"):
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            raise ToolError(
+                "PORTAL_TARGET_INVALID",
+                "目标地区格式不正确",
+                status=400,
+            ) from None
+        if value <= 0:
+            raise ToolError(
+                "PORTAL_TARGET_INVALID",
+                "目标地区格式不正确",
+                status=400,
+            )
+        location_ids.append(value)
+    location_ids = _dedupe(location_ids)
+    if len(location_ids) > 20:
+        raise ToolError(
+            "PORTAL_TARGET_LIMIT",
+            "目标地区最多选择 20 个",
+            status=400,
+        )
+    if location_ids and len(countries) != 1:
+        raise ToolError(
+            "PORTAL_TARGET_LOCATION_COUNTRY",
+            "选择目标地区时只能选择 1 个国家/地区",
+            status=400,
+        )
+
+    languages: list[str] = []
+    for item in _target_list(raw, "language_codes", "目标语言"):
+        code = str(item or "").strip()
+        if not _LANGUAGE_CODE_RE.fullmatch(code):
+            raise ToolError(
+                "PORTAL_TARGET_INVALID",
+                f"目标语言代码无效：{item}",
+                status=400,
+            )
+        languages.append(code)
+    languages = _dedupe(languages)
+    if len(languages) > 8:
+        raise ToolError(
+            "PORTAL_TARGET_LIMIT",
+            "目标语言最多选择 8 个",
+            status=400,
+        )
+
+    def parse_topics(key: str, label: str) -> list[int]:
+        values: list[int] = []
+        for item in _target_list(raw, key, label):
+            try:
+                value = int(item)
+            except (TypeError, ValueError):
+                raise ToolError(
+                    "PORTAL_TARGET_INVALID",
+                    f"{label}格式不正确",
+                    status=400,
+                ) from None
+            if value <= 0:
+                raise ToolError(
+                    "PORTAL_TARGET_INVALID",
+                    f"{label}格式不正确",
+                    status=400,
+                )
+            values.append(value)
+        return _dedupe(values)
+
+    topic_ids = parse_topics("topic_ids", "兴趣主题")
+    exclude_topic_ids = parse_topics("exclude_topic_ids", "排除兴趣")
+    if len(topic_ids) + len(exclude_topic_ids) > 20:
+        raise ToolError(
+            "PORTAL_TARGET_LIMIT",
+            "兴趣主题与排除兴趣合计最多 20 个",
+            status=400,
+        )
+    if set(topic_ids) & set(exclude_topic_ids):
+        raise ToolError(
+            "PORTAL_TARGET_INVALID",
+            "同一兴趣主题不能同时选择和排除",
+            status=400,
+        )
+
+    def parse_channels(key: str, label: str) -> list[str]:
+        values: list[str] = []
+        for item in _target_list(raw, key, label):
+            try:
+                values.append(parse_target_channel(str(item or "")))
+            except ToolError as exc:
+                raise ToolError(
+                    "PORTAL_TARGET_INVALID",
+                    f"{label}：{exc.message}",
+                    status=400,
+                ) from None
+        return _dedupe(values)
+
+    channel_ids = parse_channels("channel_ids", "目标频道受众")
+    exclude_channel_ids = parse_channels(
+        "exclude_channel_ids", "排除频道受众"
+    )
+    if len(channel_ids) + len(exclude_channel_ids) > 100:
+        raise ToolError(
+            "PORTAL_TARGET_LIMIT",
+            "频道受众与排除频道合计最多 100 个",
+            status=400,
+        )
+    if set(channel_ids) & set(exclude_channel_ids):
+        raise ToolError(
+            "PORTAL_TARGET_INVALID",
+            "同一频道受众不能同时选择和排除",
+            status=400,
+        )
+
+    device = str(raw.get("device") or "").strip().lower()
+    if device not in _USER_TARGET_DEVICES:
+        raise ToolError(
+            "PORTAL_TARGET_INVALID",
+            "不支持的设备类型",
+            status=400,
+        )
+    political_only = bool(raw.get("political_channels_only"))
+    exclude_political = bool(raw.get("exclude_political_channels"))
+    if political_only and exclude_political:
+        raise ToolError(
+            "PORTAL_TARGET_INVALID",
+            "不能同时选择仅政治频道和排除政治频道",
+            status=400,
+        )
+
+    return {
+        "country_codes": countries,
+        "location_ids": location_ids,
+        "language_codes": languages,
+        "topic_ids": topic_ids,
+        "exclude_topic_ids": exclude_topic_ids,
+        "intersect_topics": bool(raw.get("intersect_topics")),
+        "channel_ids": channel_ids,
+        "exclude_channel_ids": exclude_channel_ids,
+        "device": device,
+        "exclude_political_channels": exclude_political,
+        "political_channels_only": political_only,
+    }
+
+
+def build_user_target_payload(config: dict[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "type": "users",
+        "country_codes": list(config.get("country_codes") or []),
+    }
+    for key in (
+        "location_ids",
+        "language_codes",
+        "topic_ids",
+        "exclude_topic_ids",
+        "channel_ids",
+        "exclude_channel_ids",
+    ):
+        values = config.get(key) or []
+        if values:
+            payload[key] = list(values)
+    if config.get("intersect_topics"):
+        payload["intersect_topics"] = True
+    if config.get("device"):
+        payload["device"] = config["device"]
+    if config.get("exclude_political_channels"):
+        payload["exclude_political_channels"] = True
+    if config.get("political_channels_only"):
+        payload["political_channels_only"] = True
+    return payload
 
 
 @dataclass(frozen=True)
@@ -112,9 +359,13 @@ class AdsService:
         self._cache_accounts: list[AdsAccount] = []
         self._cache_errors: list[dict[str, Any]] = []
         self._channel_cache: dict[
-            tuple[str, str], tuple[float, dict[str, Any]]
+            tuple[str, str, bool], tuple[float, dict[str, Any]]
         ] = {}
         self._profile_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._target_options_cache: tuple[float, dict[str, Any]] | None = None
+        self._target_locations_cache: dict[
+            tuple[str, str], tuple[float, dict[str, Any]]
+        ] = {}
         self._lock = asyncio.Lock()
 
     async def close(self) -> None:
@@ -222,6 +473,317 @@ class AdsService:
         self._cache_accounts = []
         self._cache_errors = []
         self._channel_cache.clear()
+        self._target_options_cache = None
+        self._target_locations_cache.clear()
+
+    # ---- target metadata / user targeting --------------------------------
+
+    async def _catalog_accounts(self) -> list[AdsAccount]:
+        accounts, _ = await self.list_accounts()
+        return [account for account in accounts if account.token]
+
+    async def _first_catalog_account(self) -> AdsAccount:
+        accounts = await self._catalog_accounts()
+        if not accounts:
+            raise ToolError(
+                "PORTAL_NO_ADS_ACCOUNT",
+                "暂无可用的投流账号，请联系管理员",
+                status=409,
+            )
+        return accounts[0]
+
+    async def target_options(self, *, force: bool = False) -> dict[str, Any]:
+        """Return cached countries/languages/topics for user targeting."""
+        now = time.monotonic()
+        cached = self._target_options_cache
+        if (
+            cached is not None
+            and not force
+            and now - cached[0] < _TARGET_OPTIONS_TTL_SECONDS
+        ):
+            return copy.deepcopy(cached[1])
+        accounts = await self._catalog_accounts()
+        if not accounts:
+            raise ToolError(
+                "PORTAL_NO_ADS_ACCOUNT",
+                "暂无可用的投流账号，请联系管理员",
+                status=409,
+            )
+        last_error: ToolError | None = None
+        languages_raw: list[dict[str, Any]] = []
+        topics_raw: list[dict[str, Any]] = []
+        countries_raw: list[dict[str, Any]] = []
+        for account in accounts:
+            try:
+                languages_raw = await self._api.get_target_languages_list(
+                    account.token
+                )
+                topics_raw = await self._api.get_target_topics_list(
+                    account.token
+                )
+                countries_raw = await self._api.get_target_countries_list(
+                    account.token
+                )
+                break
+            except ToolError as exc:
+                last_error = exc
+        else:
+            if last_error is not None:
+                raise last_error
+            raise ToolError(
+                "ADS_API_ERROR",
+                "无法读取 Telegram Ads 定向选项",
+                status=502,
+            )
+
+        language_map: dict[str, dict[str, Any]] = {}
+        for item in languages_raw:
+            code = str(
+                item.get("language_code") or item.get("code") or ""
+            ).strip()
+            name = str(item.get("name") or code).strip()
+            if code:
+                language_map.setdefault(
+                    code.casefold(), {"code": code, "name": name}
+                )
+        topic_map: dict[int, dict[str, Any]] = {}
+        for item in topics_raw:
+            try:
+                topic_id = int(item.get("topic_id") or item.get("id") or 0)
+            except (TypeError, ValueError):
+                topic_id = 0
+            if topic_id > 0:
+                topic_map.setdefault(
+                    topic_id,
+                    {
+                        "id": topic_id,
+                        "name": str(item.get("name") or topic_id).strip(),
+                    },
+                )
+        country_map: dict[str, dict[str, Any]] = {}
+        for item in countries_raw:
+            code = str(
+                item.get("country_code") or item.get("code") or ""
+            ).strip().upper()
+            if code:
+                country_map.setdefault(
+                    code,
+                    {
+                        "code": code,
+                        "name": str(item.get("name") or code).strip(),
+                    },
+                )
+        data = {
+            "countries": sorted(
+                country_map.values(), key=lambda value: value["name"].casefold()
+            ),
+            "languages": sorted(
+                language_map.values(),
+                key=lambda value: value["name"].casefold(),
+            ),
+            "topics": sorted(
+                topic_map.values(), key=lambda value: value["name"].casefold()
+            ),
+        }
+        self._target_options_cache = (now, data)
+        return copy.deepcopy(data)
+
+    async def search_target_locations(
+        self, country_code: str, query: str
+    ) -> dict[str, Any]:
+        country = str(country_code or "").strip().upper()
+        if not _COUNTRY_CODE_RE.fullmatch(country):
+            raise ToolError(
+                "PORTAL_TARGET_INVALID",
+                "请选择有效的目标国家/地区",
+                status=400,
+            )
+        clean_query = " ".join(str(query or "").split())
+        if len(clean_query) < 3:
+            raise ToolError(
+                "PORTAL_LOCATION_QUERY",
+                "请输入至少 3 个字符搜索城市/地区",
+                status=400,
+            )
+        key = (country, clean_query.casefold())
+        now = time.monotonic()
+        cached = self._target_locations_cache.get(key)
+        if (
+            cached is not None
+            and now - cached[0] < _TARGET_LOCATIONS_TTL_SECONDS
+        ):
+            return copy.deepcopy(cached[1])
+        account = await self._first_catalog_account()
+        raw = await self._api.get_target_locations(
+            account.token,
+            country_code=country,
+            query=clean_query,
+            limit=20,
+        )
+        locations: list[dict[str, Any]] = []
+        for item in raw.get("locations") or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                location_id = int(item.get("location_id") or 0)
+            except (TypeError, ValueError):
+                location_id = 0
+            if location_id <= 0:
+                continue
+            entry: dict[str, Any] = {
+                "location_id": location_id,
+                "name": str(item.get("name") or location_id),
+                "country_code": str(
+                    item.get("country_code") or country
+                ).upper(),
+            }
+            if item.get("region"):
+                entry["region"] = str(item["region"])
+            locations.append(entry)
+        data = {
+            "locations": locations,
+            "total_count": int(raw.get("total_count") or len(locations) or 0),
+            "next_offset": str(raw.get("next_offset") or ""),
+        }
+        self._target_locations_cache[key] = (now, data)
+        return copy.deepcopy(data)
+
+    async def prepare_user_target(self, raw: Any) -> dict[str, Any]:
+        """Validate a users target, attach labels and resolve locations."""
+        config = normalize_user_target(raw)
+        options = await self.target_options()
+        country_map = {
+            item["code"]: item for item in options["countries"]
+        }
+        language_map = {
+            item["code"].casefold(): item
+            for item in options["languages"]
+        }
+        topic_map = {int(item["id"]): item for item in options["topics"]}
+
+        missing_countries = [
+            code
+            for code in config["country_codes"]
+            if code not in country_map
+        ]
+        if missing_countries:
+            raise ToolError(
+                "PORTAL_TARGET_INVALID",
+                f"无效的目标国家/地区：{', '.join(missing_countries)}",
+                status=400,
+            )
+        canonical_languages: list[str] = []
+        missing_languages: list[str] = []
+        for code in config["language_codes"]:
+            item = language_map.get(code.casefold())
+            if item is None:
+                missing_languages.append(code)
+            else:
+                canonical_languages.append(str(item["code"]))
+        if missing_languages:
+            raise ToolError(
+                "PORTAL_TARGET_INVALID",
+                f"无效的目标语言：{', '.join(missing_languages)}",
+                status=400,
+            )
+        config["language_codes"] = canonical_languages
+        missing_topics = [
+            str(topic_id)
+            for topic_id in (*config["topic_ids"], *config["exclude_topic_ids"])
+            if topic_id not in topic_map
+        ]
+        if missing_topics:
+            raise ToolError(
+                "PORTAL_TARGET_INVALID",
+                f"无效的兴趣主题：{', '.join(missing_topics)}",
+                status=400,
+            )
+
+        locations: list[dict[str, Any]] = []
+        if config["location_ids"]:
+            account = await self._first_catalog_account()
+            try:
+                raw_locations = await self._api.get_target_locations_by_id(
+                    account.token, config["location_ids"]
+                )
+            except ToolError as exc:
+                raise ToolError(
+                    "PORTAL_TARGET_INVALID",
+                    f"目标地区解析失败：{exc.message}",
+                    status=400,
+                ) from None
+            by_id: dict[int, dict[str, Any]] = {}
+            for item in raw_locations:
+                try:
+                    location_id = int(item.get("location_id") or 0)
+                except (TypeError, ValueError):
+                    location_id = 0
+                if location_id:
+                    by_id[location_id] = item
+            missing_locations = [
+                str(location_id)
+                for location_id in config["location_ids"]
+                if location_id not in by_id
+            ]
+            if missing_locations:
+                raise ToolError(
+                    "PORTAL_TARGET_INVALID",
+                    f"无效的目标地区：{', '.join(missing_locations)}",
+                    status=400,
+                )
+            for location_id in config["location_ids"]:
+                item = by_id[location_id]
+                loc_country = str(
+                    item.get("country_code") or ""
+                ).strip().upper()
+                if loc_country != config["country_codes"][0]:
+                    raise ToolError(
+                        "PORTAL_TARGET_LOCATION_COUNTRY",
+                        "所选地区必须属于同一个国家/地区",
+                        status=400,
+                    )
+                entry: dict[str, Any] = {
+                    "location_id": location_id,
+                    "name": str(item.get("name") or location_id),
+                    "country_code": loc_country,
+                }
+                if item.get("region"):
+                    entry["region"] = str(item["region"])
+                locations.append(entry)
+        config["locations"] = locations
+        config["labels"] = {
+            "countries": [
+                {
+                    "code": code,
+                    "name": str(country_map[code].get("name") or code),
+                }
+                for code in config["country_codes"]
+            ],
+            "languages": [
+                {
+                    "code": code,
+                    "name": str(
+                        language_map[code.casefold()].get("name") or code
+                    ),
+                }
+                for code in config["language_codes"]
+            ],
+            "topics": [
+                {
+                    "id": topic_id,
+                    "name": str(topic_map[topic_id].get("name") or topic_id),
+                }
+                for topic_id in config["topic_ids"]
+            ],
+            "exclude_topics": [
+                {
+                    "id": topic_id,
+                    "name": str(topic_map[topic_id].get("name") or topic_id),
+                }
+                for topic_id in config["exclude_topic_ids"]
+            ],
+        }
+        return config
 
     @staticmethod
     def _public_token(row: dict[str, Any]) -> dict[str, Any]:
@@ -573,6 +1135,7 @@ class AdsService:
         *,
         promote_url: str = "",
         channel_links: str = "",
+        for_excluding: bool = False,
     ) -> dict[str, Any]:
         """Resolve the promoted object and every target channel.
 
@@ -590,7 +1153,9 @@ class AdsService:
         now = time.monotonic()
         resolved_targets = await asyncio.gather(
             *(
-                self._resolve_target_channel(account, channel, now)
+                self._resolve_target_channel(
+                    account, channel, now, for_excluding=for_excluding
+                )
                 for channel in targets
             )
         )
@@ -618,13 +1183,20 @@ class AdsService:
         account: AdsAccount,
         channel: str,
         now: float,
+        *,
+        for_excluding: bool = False,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-        key = (account.account_id, channel.lower())
+        key = (account.account_id, channel.lower(), for_excluding)
         cached = self._channel_cache.get(key)
         if cached is not None and now - cached[0] < _CHANNEL_CACHE_SECONDS:
             return dict(cached[1]), None
         try:
-            raw = await self._api.get_target_channel(account.token, channel)
+            if for_excluding:
+                raw = await self._api.get_target_channel(
+                    account.token, channel, for_excluding=True
+                )
+            else:
+                raw = await self._api.get_target_channel(account.token, channel)
         except ToolError as exc:
             return None, self._channel_error(channel, exc)
         channel_id = _as_int(raw.get("channel_id"))
@@ -768,12 +1340,14 @@ class AdsService:
         promote_url: str,
         cpm: float,
         initial_budget: float,
-        channel_links: str,
+        channel_links: str = "",
         photo_data: bytes | None = None,
         show_userpic: bool = False,
         impression_frequency: int | None = None,
         is_paused: bool = False,
         submit_for_review: bool = True,
+        target_type: str = "channels",
+        target_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         account = await self._resolve_account(account_id)
         clean_title = validate_single_line(
@@ -797,7 +1371,18 @@ class AdsService:
                 "广告文案不能超过 160 个字符",
                 status=400,
             )
-        channels = parse_target_channels(channel_links)
+        clean_target_type = (target_type or "channels").strip().lower()
+        if clean_target_type not in {"channels", "users"}:
+            raise ToolError(
+                "ADS_TARGET_INVALID", "不支持的投放目标类型", status=400
+            )
+        target_payload: dict[str, Any] | None = None
+        if clean_target_type == "users":
+            user_target = normalize_user_target(target_config or {})
+            target_payload = build_user_target_payload(user_target)
+            channels: list[str] = []
+        else:
+            channels = parse_target_channels(channel_links)
         try:
             clean_cpm = float(cpm)
         except (TypeError, ValueError):
@@ -876,6 +1461,7 @@ class AdsService:
             show_userpic=show_userpic and not photo_id,
             impression_frequency=impression_frequency,
             is_paused=is_paused,
+            target=target_payload,
         )
         ad_id = _as_int(raw.get("ad_id"))
         if not ad_id:
@@ -884,16 +1470,17 @@ class AdsService:
                 "Telegram Ads API 没有返回新广告 ID",
                 status=502,
             )
-        try:
-            await self._store.save_admin_ad_targets(
-                account.account_id, ad_id, "\n".join(channels)
-            )
-        except Exception:  # noqa: BLE001 - target caching is best effort
-            logger.warning(
-                "ads_target_save_failed",
-                account_id=account.account_id,
-                ad_id=ad_id,
-            )
+        if clean_target_type == "channels":
+            try:
+                await self._store.save_admin_ad_targets(
+                    account.account_id, ad_id, "\n".join(channels)
+                )
+            except Exception:  # noqa: BLE001 - target caching is best effort
+                logger.warning(
+                    "ads_target_save_failed",
+                    account_id=account.account_id,
+                    ad_id=ad_id,
+                )
         status = str(raw.get("status") or "")
         if submit_for_review and status == "ready_for_review":
             raw = await self._api.submit_ad_for_review(

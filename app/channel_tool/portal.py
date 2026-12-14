@@ -298,6 +298,15 @@ class PortalService:
                 budget_input,
                 self._display_amount(row, row.get("remaining_budget")),
             )
+        target_type = str(row.get("target_type") or "channels")
+        try:
+            target_config_raw = json.loads(
+                str(row.get("target_config") or "{}")
+            )
+        except ValueError:
+            target_config_raw = {}
+        if not isinstance(target_config_raw, dict):
+            target_config_raw = {}
         payload: dict[str, Any] = {
             "id": int(row["id"]),
             "status": status,
@@ -307,6 +316,8 @@ class PortalService:
             "promote_url": str(row.get("promote_url") or ""),
             "link_title": str(row.get("link_title") or ""),
             "link_id": row.get("link_id"),
+            "target_type": target_type,
+            "target_config": target_config_raw,
             "target_channels": _split_channels(
                 str(row.get("target_channels") or "")
             ),
@@ -731,8 +742,48 @@ class PortalService:
 
     # ---- target channels -------------------------------------------------
 
+    async def target_options(self) -> dict[str, Any]:
+        if self._ads is None:
+            raise ToolError(
+                "PORTAL_ADS_UNAVAILABLE",
+                "投流服务暂不可用，请稍后再试",
+                status=503,
+            )
+        getter = getattr(self._ads, "target_options", None)
+        if getter is None:
+            raise ToolError(
+                "PORTAL_ADS_UNAVAILABLE",
+                "投流服务暂不可用，请稍后再试",
+                status=503,
+            )
+        options = await getter()
+        return options if isinstance(options, dict) else {}
+
+    async def search_target_locations(
+        self, country_code: str, query: str
+    ) -> dict[str, Any]:
+        if self._ads is None:
+            raise ToolError(
+                "PORTAL_ADS_UNAVAILABLE",
+                "投流服务暂不可用，请稍后再试",
+                status=503,
+            )
+        search = getattr(self._ads, "search_target_locations", None)
+        if search is None:
+            raise ToolError(
+                "PORTAL_ADS_UNAVAILABLE",
+                "投流服务暂不可用，请稍后再试",
+                status=503,
+            )
+        result = await search(country_code, query)
+        return result if isinstance(result, dict) else {}
+
     async def resolve_targets(
-        self, raw: str, *, user_id: int | None = None
+        self,
+        raw: str,
+        *,
+        user_id: int | None = None,
+        for_excluding: bool = False,
     ) -> dict[str, Any]:
         """Parse all target links in one request and resolve them server-side.
 
@@ -753,9 +804,14 @@ class PortalService:
                 status=503,
             )
         account = await self._first_account()
+        resolve_kwargs: dict[str, Any] = {
+            "channel_links": "\n".join(channels),
+        }
+        if for_excluding:
+            resolve_kwargs["for_excluding"] = True
         resolved = await self._ads.resolve_channels(
             str(account.account_id),
-            channel_links="\n".join(channels),
+            **resolve_kwargs,
         )
         found: list[dict[str, Any]] = []
         for item in resolved.get("targets") or []:
@@ -854,6 +910,8 @@ class PortalService:
         text: str,
         cpm: object,
         budget: object,
+        target_type: str = "channels",
+        target_config: str = "{}",
         target_channels: str = "",
         impression_frequency: int | None = None,
         photo_asset_id: int | None = None,
@@ -872,11 +930,11 @@ class PortalService:
                 "该推广链接未分配给当前用户",
                 status=403,
             )
-        raw_targets = (target_channels or "").strip()
-        if not raw_targets:
+        clean_target_type = (target_type or "channels").strip().lower()
+        if clean_target_type not in {"channels", "users"}:
             raise ToolError(
-                "PORTAL_TARGETS_REQUIRED",
-                "请填写并解析至少一个目标频道",
+                "PORTAL_TARGET_TYPE_INVALID",
+                "不支持的投放目标类型",
                 status=400,
             )
         from app.channel_tool.ads_service import (
@@ -885,7 +943,30 @@ class PortalService:
             validate_single_line,
         )
 
-        targets = parse_target_channels(raw_targets)
+        targets: list[str] = []
+        user_target_config: dict[str, Any] = {}
+        if clean_target_type == "users":
+            if self._ads is None or not hasattr(
+                self._ads, "prepare_user_target"
+            ):
+                raise ToolError(
+                    "PORTAL_ADS_UNAVAILABLE",
+                    "投流服务暂不可用，请稍后再试",
+                    status=503,
+                )
+            user_target_config = await self._ads.prepare_user_target(
+                target_config
+            )
+        else:
+            raw_targets = (target_channels or "").strip()
+            if not raw_targets:
+                raise ToolError(
+                    "PORTAL_TARGETS_REQUIRED",
+                    "请填写并解析至少一个目标频道",
+                    status=400,
+                )
+            targets = parse_target_channels(raw_targets)
+
         link_url = validate_ad_url(str(link.get("url") or ""))
         clean_title = validate_single_line(
             (title or "").strip(), "订单名称/广告标题"
@@ -1003,6 +1084,12 @@ class PortalService:
                 the_title=clean_title,
                 text=clean_text,
                 promote_url=link_url,
+                target_type=clean_target_type,
+                target_config=json.dumps(
+                    user_target_config, ensure_ascii=False
+                )
+                if clean_target_type == "users"
+                else "{}",
                 target_channels="\n".join(targets),
                 photo_asset_id=asset_id,
                 photo_url="",
@@ -1045,6 +1132,10 @@ class PortalService:
                 cpm=float(ordered_cpm),
                 initial_budget=float(ordered_budget),
                 channel_links="\n".join(targets),
+                target_type=clean_target_type,
+                target_config=user_target_config
+                if clean_target_type == "users"
+                else None,
                 photo_data=photo_data,
                 show_userpic=bool(show_userpic and not photo_data),
                 impression_frequency=impression_frequency,
@@ -1106,6 +1197,8 @@ class PortalService:
         title: str,
         cpm: object,
         budget: object,
+        target_type: str = "channels",
+        target_config: str = "{}",
         target_channels: str = "",
         impression_frequency: int | None = None,
         is_paused: bool = False,
@@ -1161,6 +1254,8 @@ class PortalService:
             text=text,
             cpm=cpm,
             budget=budget,
+            target_type=target_type,
+            target_config=target_config,
             target_channels=target_channels,
             impression_frequency=impression_frequency,
             photo_data=photo_data,

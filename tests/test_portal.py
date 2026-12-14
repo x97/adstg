@@ -157,7 +157,9 @@ class _FakeAds:
         *,
         promote_url: str = "",
         channel_links: str = "",
+        for_excluding: bool = False,
     ) -> dict[str, Any]:
+        del for_excluding
         self.calls.append(
             ("resolve_channels", account_id, promote_url, channel_links)
         )
@@ -216,6 +218,60 @@ class _FakeAds:
                 "photo_url": "",
             }
         return None
+
+    async def target_options(self) -> dict[str, Any]:
+        return {
+            "countries": [
+                {"code": "CN", "name": "China"},
+                {"code": "US", "name": "United States"},
+            ],
+            "languages": [{"code": "en", "name": "English"}],
+            "topics": [
+                {"id": 1, "name": "Art & Design"},
+                {"id": 2, "name": "Business"},
+            ],
+        }
+
+    async def search_target_locations(
+        self, country_code: str, query: str
+    ) -> dict[str, Any]:
+        return {
+            "locations": [
+                {
+                    "location_id": 2038349,
+                    "name": "Beijing",
+                    "country_code": country_code,
+                }
+            ]
+            if query.strip()
+            else [],
+            "total_count": 1,
+            "next_offset": "",
+        }
+
+    async def prepare_user_target(self, raw: Any) -> dict[str, Any]:
+        from app.channel_tool.ads_service import normalize_user_target
+
+        config = normalize_user_target(raw)
+        config["locations"] = []
+        config["labels"] = {
+            "countries": [
+                {"code": code, "name": code} for code in config["country_codes"]
+            ],
+            "languages": [
+                {"code": code, "name": code}
+                for code in config["language_codes"]
+            ],
+            "topics": [
+                {"id": item, "name": f"Topic {item}"}
+                for item in config["topic_ids"]
+            ],
+            "exclude_topics": [
+                {"id": item, "name": f"Topic {item}"}
+                for item in config["exclude_topic_ids"]
+            ],
+        }
+        return config
 
     async def create_ad(
         self, account_id: str, **kwargs: Any
@@ -459,6 +515,66 @@ async def _create_portal_order(
         show_userpic=False,
         is_paused=is_paused,
     )
+
+
+async def test_portal_creates_order_with_user_target(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        result = await service.create_order(
+            int(user["id"]),
+            link_id=int(link["id"]),
+            title="用户定向测试",
+            text="这是一条测试广告文案",
+            cpm="2",
+            budget="10",
+            target_type="users",
+            target_config=json.dumps(
+                {
+                    "country_codes": ["CN"],
+                    "language_codes": ["en"],
+                    "topic_ids": [1],
+                    "exclude_topic_ids": [2],
+                    "channel_ids": ["@audience_channel"],
+                    "exclude_channel_ids": ["@excluded_channel"],
+                    "device": "ios",
+                    "exclude_political_channels": True,
+                }
+            ),
+            show_userpic=False,
+        )
+        order = result["order"]
+        assert order["target_type"] == "users"
+        assert order["target_config"]["country_codes"] == ["CN"]
+        assert order["target_config"]["language_codes"] == ["en"]
+        assert order["target_config"]["locations"] == []
+        assert order["target_config"]["labels"]["topics"][0]["name"] == "Topic 1"
+        create_calls = [call for call in ads.calls if call[0] == "create_ad"]
+        assert create_calls
+        payload = create_calls[-1][2]
+        assert payload["target_type"] == "users"
+        assert payload["target_config"]["country_codes"] == ["CN"]
+        assert payload["channel_links"] == ""
+    finally:
+        await store.close()
+
+
+async def test_portal_rejects_user_target_without_countries(tmp_path: Any) -> None:
+    store, _ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        with pytest.raises(ToolError) as exc_info:
+            await service.create_order(
+                int(user["id"]),
+                link_id=int(link["id"]),
+                title="缺少国家",
+                text="这是一条测试广告文案",
+                cpm="2",
+                budget="10",
+                target_type="users",
+                target_config=json.dumps({"device": "ios"}),
+            )
+        assert exc_info.value.code == "PORTAL_TARGET_REQUIRED"
+    finally:
+        await store.close()
 
 
 async def test_portal_prefers_account_that_already_advertises_channel(
