@@ -108,6 +108,7 @@
     botTargets: [],
     botErrors: [],
     locationSearchTimer: null,
+    locationSearchToken: 0,
     orders: [],
     ordersLoaded: false,
     ordersFilter: "all",
@@ -748,6 +749,13 @@
   function closePickerMenu(picker) {
     const cfg = USER_PICKER_CONFIG[picker];
     if (!cfg) return;
+    if (picker === "locations") {
+      if (state.locationSearchTimer) {
+        window.clearTimeout(state.locationSearchTimer);
+        state.locationSearchTimer = null;
+      }
+      state.locationSearchToken = Number(state.locationSearchToken || 0) + 1;
+    }
     const menu = $(cfg.menu);
     if (menu) {
       menu.hidden = true;
@@ -765,6 +773,44 @@
     for (const picker of Object.keys(USER_PICKER_CONFIG)) {
       if (picker !== activePicker) closePickerMenu(picker);
     }
+  }
+
+  function isPickerMenuOpen(picker) {
+    const cfg = USER_PICKER_CONFIG[picker];
+    if (!cfg) return false;
+    const menu = $(cfg.menu);
+    return Boolean(menu && !menu.hidden);
+  }
+
+  function openPickerMenu(picker) {
+    const cfg = USER_PICKER_CONFIG[picker];
+    if (!cfg) return;
+    const input = $(cfg.input);
+    if (!input) return;
+    if (picker === "locations" && input.disabled) return;
+    closeOtherPickerMenus(picker);
+    if (picker === "locations") {
+      scheduleLocationSearch();
+      return;
+    }
+    if (!state.targetOptions) {
+      renderLocalPickerMenu(picker);
+      void loadTargetOptions()
+        .then(() => {
+          if (isPickerMenuOpen(picker)) renderLocalPickerMenu(picker);
+        })
+        .catch(() => {});
+      return;
+    }
+    renderLocalPickerMenu(picker);
+  }
+
+  function togglePickerMenu(picker) {
+    if (isPickerMenuOpen(picker)) {
+      closePickerMenu(picker);
+      return;
+    }
+    openPickerMenu(picker);
   }
 
   function renderPickerChips(picker) {
@@ -1068,12 +1114,15 @@
     menu.replaceChildren(el("div", "multi-select-empty", "搜索中…"));
     menu.hidden = false;
     const country = state.userTarget.countries[0].code;
+    const token = Number(state.locationSearchToken || 0) + 1;
+    state.locationSearchToken = token;
     state.locationSearchTimer = window.setTimeout(async () => {
       try {
         const data = await api(
           `/portal/api/targets/locations?country=${encodeURIComponent(country)}` +
             `&q=${encodeURIComponent(query)}`
         );
+        if (Number(state.locationSearchToken || 0) !== token) return;
         if ($("ms-locations-input").value.trim() !== query) return;
         if (
           state.userTarget.countries.length !== 1 ||
@@ -1083,6 +1132,7 @@
         }
         renderLocationResults(data.locations || []);
       } catch (error) {
+        if (Number(state.locationSearchToken || 0) !== token) return;
         menu.replaceChildren(el("div", "multi-select-empty", error.message));
         menu.hidden = false;
       }
@@ -4277,41 +4327,22 @@
     for (const [picker, cfg] of Object.entries(USER_PICKER_CONFIG)) {
       const input = $(cfg.input);
       if (!input) continue;
+      input.addEventListener("mousedown", () => {
+        input.dataset.pointerFocus = "1";
+      });
       input.addEventListener("focus", () => {
-        closeOtherPickerMenus(picker);
-        if (picker === "locations") {
-          if (!input.disabled) scheduleLocationSearch();
+        if (input.dataset.pointerFocus === "1") {
+          delete input.dataset.pointerFocus;
           return;
         }
-        if (!state.targetOptions) {
-          void loadTargetOptions()
-            .then(() => renderLocalPickerMenu(picker))
-            .catch(() => {});
-        } else {
-          renderLocalPickerMenu(picker);
-        }
+        openPickerMenu(picker);
       });
       input.addEventListener("input", () => {
-        closeOtherPickerMenus(picker);
-        if (picker === "locations") {
-          scheduleLocationSearch();
-          return;
-        }
-        if (!state.targetOptions) {
-          void loadTargetOptions()
-            .then(() => renderLocalPickerMenu(picker))
-            .catch(() => {});
-          return;
-        }
-        renderLocalPickerMenu(picker);
+        openPickerMenu(picker);
       });
       input.addEventListener("click", () => {
-        closeOtherPickerMenus(picker);
-        if (picker === "locations") {
-          if (!input.disabled) scheduleLocationSearch();
-          return;
-        }
-        if (state.targetOptions) renderLocalPickerMenu(picker);
+        delete input.dataset.pointerFocus;
+        togglePickerMenu(picker);
       });
       input.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
@@ -4327,7 +4358,9 @@
       });
     }
     document.addEventListener("click", (event) => {
-      if (!event.target.closest(".multi-select")) closeAllPickerMenus();
+      if (event.target.closest(".multi-select-menu")) return;
+      if (event.target.closest(".multi-select input")) return;
+      closeAllPickerMenus();
     });
     $("create-audience-parse").addEventListener("click", () => {
       void parseAudienceChannels("audience");
