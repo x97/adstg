@@ -765,6 +765,7 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             login_page = client.get("/portal/login")
             assert login_page.status_code == 200
             assert "使用 Telegram 登录" in login_page.text
+            assert "version-check.js" not in login_page.text
             assert client.get("/telegram-web-app.js").status_code == 200
             assert client.get("/portal/api/dashboard").status_code == 401
             assert client.get("/landing.css").status_code == 200
@@ -802,7 +803,9 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
             assert unversioned.headers["cache-control"] == "no-store"
 
             dashboard = _login_as(client, 42)
-            assert client.get("/portal").status_code == 200
+            portal_page = client.get("/portal")
+            assert portal_page.status_code == 200
+            assert "version-check.js" not in portal_page.text
             user = dashboard["user"]
             assert user["tg_user_id"] == 42
             assert user["balance_ton"] == "0"

@@ -258,9 +258,7 @@ def register_portal_routes(app: FastAPI) -> None:
             return HTMLResponse(
                 "<h1>用户中心暂未启用</h1>", status_code=503
             )
-        return render_page(
-            _STATIC_DIR / "portal_login.html", watch_version=True
-        )
+        return render_page(_STATIC_DIR / "portal_login.html")
 
     @app.get("/portal", include_in_schema=False)
     async def portal_home(request: Request) -> Response:
@@ -272,10 +270,8 @@ def register_portal_routes(app: FastAPI) -> None:
                 return HTMLResponse(
                     "<h1>用户中心暂未启用</h1>", status_code=503
                 )
-            return render_page(
-                _STATIC_DIR / "portal_login.html", watch_version=True
-            )
-        return render_page(_STATIC_DIR / "portal.html", watch_version=True)
+            return render_page(_STATIC_DIR / "portal_login.html")
+        return render_page(_STATIC_DIR / "portal.html")
 
     @app.get("/portal.css", include_in_schema=False)
     async def portal_css() -> Response:
