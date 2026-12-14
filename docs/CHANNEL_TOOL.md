@@ -134,7 +134,7 @@ Telegram 频道工具已启动
 
 Token 会先通过 Bot API `getMe` 校验，再加密保存到 SQLite。只有允许列表中的用户 ID 能登录；未配置 Token 或允许列表为空时，Telegram 按钮不会显示，密码登录可用。两者都配置后，登录页只显示 Telegram 授权登录，密码登录自动关闭；清除 Token 或临时设置 `CHANNEL_TOOL_PASSWORD_LOGIN_ALWAYS=true` 可恢复密码登录。OAuth 返回的签名数据位于 URL fragment，由 `telegram-callback.js` 读取后提交到服务端做 HMAC-SHA256 校验。
 
-这个机器人同时负责用户端 `/start`：私聊收到 `/start` 后回复「你好：昵称 / 账户余额」，并提供「启动小程序」和「联系客服」按钮。小程序地址由 `PORTAL_MINIAPP_URL` 配置（默认 `https://t.me/adstgorgbot/miniapp`），客服地址由 `SUPPORT_USERNAME` 生成。机器人使用长轮询，不能与 webhook 同时使用；修改 Token 后服务会自动重启轮询。
+这个机器人同时负责用户端 `/start`：私聊收到 `/start` 后回复「你好：昵称 / 账户余额」以及电脑端访问提示，并提供「启动小程序」「电脑访问」「联系客服」按钮。小程序地址由 `PORTAL_MINIAPP_URL` 配置（默认 `https://t.me/adstgorgbot/miniapp`），电脑端地址由 `PORTAL_WEBSITE_URL` 配置（默认 `https://www.adstg.org`），客服地址由 `SUPPORT_USERNAME` 生成。机器人使用长轮询，不能与 webhook 同时使用；修改 Token 后服务会自动重启轮询。
 
 ### 1.2 自动注册 API 应用（可选）
 

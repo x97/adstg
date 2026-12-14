@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="robots" content="noindex">
   <meta name="theme-color" content="#eef6ff">
   <title>用户中心 · TG流量引擎</title>
@@ -935,6 +935,20 @@
       <button type="button" id="preview-dialog-close" class="dialog-close" aria-label="关闭">×</button>
     </div>
     <div id="preview-dialog-body" class="preview-dialog-body"></div>
+  </dialog>
+
+  <dialog id="ai-balance-dialog" class="portal-dialog ai-balance-dialog">
+    <div class="dialog-head">
+      <div><h2>余额不足</h2><p>AI 生图按张计费，请先充值后再生成。</p></div>
+      <button type="button" id="ai-balance-close" class="dialog-close" aria-label="关闭">×</button>
+    </div>
+    <div class="recharge-body">
+      <p id="ai-balance-message" class="recharge-copy"></p>
+      <div class="portal-confirm-actions">
+        <button type="button" id="ai-balance-cancel" class="portal-btn ghost">暂不充值</button>
+        <button type="button" id="ai-balance-recharge" class="portal-btn primary">去充值</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="recharge-dialog" class="portal-dialog recharge-dialog">

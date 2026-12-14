@@ -1,6 +1,21 @@
 "use strict";
 
 (() => {
+  for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+    document.addEventListener(
+      type,
+      (event) => event.preventDefault(),
+      { passive: false }
+    );
+  }
+  document.addEventListener(
+    "touchmove",
+    (event) => {
+      if (event.touches.length > 1) event.preventDefault();
+    },
+    { passive: false }
+  );
+
   const MESSAGES = {
     TELEGRAM_LOGIN_NOT_CONFIGURED: "管理员尚未配置 Telegram 登录机器人，请联系客服。",
     TELEGRAM_LOGIN_INVALID: "Telegram 登录校验失败，请重试。",

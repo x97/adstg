@@ -38,17 +38,28 @@ POLL_REQUEST_TIMEOUT = 15
 MAX_POLL_BACKOFF = 15
 
 
-def welcome_text(name: str, balance: str) -> str:
-    return f"你好：{name}\n账户余额：{balance} TON"
+def welcome_text(
+    name: str, balance: str, website_url: str = ""
+) -> str:
+    text = f"你好：{name}\n账户余额：{balance} TON"
+    if website_url:
+        text += f"\n\n电脑端浏览器打开 {website_url}，操作更流畅"
+    return text
 
 
 def welcome_keyboard(
-    miniapp_url: str, support_url: str
+    miniapp_url: str,
+    support_url: str,
+    website_url: str = "",
 ) -> InlineKeyboardMarkup | None:
     rows: list[list[InlineKeyboardButton]] = []
     if miniapp_url:
         rows.append(
             [InlineKeyboardButton(text="启动小程序", url=miniapp_url)]
+        )
+    if website_url:
+        rows.append(
+            [InlineKeyboardButton(text="电脑访问", url=website_url)]
         )
     if support_url:
         rows.append([InlineKeyboardButton(text="联系客服", url=support_url)])
@@ -216,13 +227,16 @@ class PortalBotRuntime:
                 last_name=user.last_name or "",
             )
         balance = money_str(row.get("balance_ton") or "0")
+        website_url = self._website_url()
         keyboard = welcome_keyboard(
-            self._miniapp_url(), self._support_url()
+            self._miniapp_url(), self._support_url(), website_url
         )
         try:
             await bot.send_message(
                 chat_id=message.chat.id,
-                text=welcome_text(_display_name(message, row), balance),
+                text=welcome_text(
+                    _display_name(message, row), balance, website_url
+                ),
                 reply_markup=keyboard,
                 parse_mode=None,
             )
@@ -233,6 +247,12 @@ class PortalBotRuntime:
         return str(
             getattr(self._settings, "portal_miniapp_url", "") or ""
         ).strip()
+
+    def _website_url(self) -> str:
+        return (
+            str(getattr(self._settings, "portal_website_url", "") or "").strip()
+            or "https://www.adstg.org"
+        )
 
     def _support_url(self) -> str:
         username = str(

@@ -1,3 +1,5 @@
+html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
+
 :root {
   --bg: #eef6ff;
   --bg-soft: #f3f9ff;

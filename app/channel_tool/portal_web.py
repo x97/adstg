@@ -39,7 +39,8 @@ _PORTAL_CALLBACK_HTML = """<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport"
+  content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="robots" content="noindex">
 <title>正在登录 · TG流量引擎</title>
 <link rel="icon" type="image/png" href="/favicon.png">

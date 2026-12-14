@@ -22,6 +22,8 @@
 
 * { box-sizing: border-box; }
 
+html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
+
 [hidden] { display: none !important; }
 
 body.portal-body,
@@ -1112,6 +1114,7 @@ button { cursor: pointer; }
 .dialog-close { width: 32px; height: 32px; border: 1px solid var(--p-line); border-radius: 9px; background: transparent; color: var(--p-muted-strong); font-size: 20px; line-height: 1; }
 .dialog-close:hover { color: var(--p-text); border-color: var(--p-line-strong); }
 .ai-dialog { width: min(620px, calc(100% - 28px)); }
+.ai-balance-dialog { width: min(420px, calc(100% - 28px)); }
 .ai-dialog-layout { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .ai-dialog-form { min-width: 0; }
 .ai-loading {

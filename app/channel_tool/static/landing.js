@@ -1,6 +1,21 @@
 "use strict";
 
 (() => {
+  for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+    document.addEventListener(
+      type,
+      (event) => event.preventDefault(),
+      { passive: false }
+    );
+  }
+  document.addEventListener(
+    "touchmove",
+    (event) => {
+      if (event.touches.length > 1) event.preventDefault();
+    },
+    { passive: false }
+  );
+
   const splash = document.getElementById("mini-login-splash");
   const splashStatus = document.getElementById("mini-login-status");
   const splashError = document.getElementById("mini-login-error");

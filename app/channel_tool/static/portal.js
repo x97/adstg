@@ -1,6 +1,21 @@
 "use strict";
 
 (() => {
+  for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+    document.addEventListener(
+      type,
+      (event) => event.preventDefault(),
+      { passive: false }
+    );
+  }
+  document.addEventListener(
+    "touchmove",
+    (event) => {
+      if (event.touches.length > 1) event.preventDefault();
+    },
+    { passive: false }
+  );
+
   const $ = (id) => document.getElementById(id);
 
   const telegram = window.Telegram && window.Telegram.WebApp;
@@ -1941,6 +1956,34 @@
     return new File([bytes], name, { type: mediaType });
   }
 
+  function aiImagePriceTon() {
+    const price = Number((state.config && state.config.ai_price_ton) || 0);
+    return Number.isFinite(price) ? price : 0;
+  }
+
+  function aiBalanceEnough() {
+    const price = aiImagePriceTon();
+    if (price <= 0) return true;
+    const balance = Number(state.balance);
+    return Number.isFinite(balance) && balance >= price;
+  }
+
+  function openAiBalanceDialog() {
+    const price = aiImagePriceTon();
+    const balance = Number(state.balance);
+    const message = Number.isFinite(balance)
+      ? `当前余额 ${fmtMoney(balance)} TON，AI 生图每张需要 ${fmtMoney(price, 3)} TON。请先充值后再生成。`
+      : `AI 生图每张需要 ${fmtMoney(price, 3)} TON，请先充值后再生成。`;
+    $("ai-balance-message").textContent = message;
+    const dialog = $("ai-balance-dialog");
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function closeAiBalanceDialog() {
+    const dialog = $("ai-balance-dialog");
+    if (dialog.open) dialog.close();
+  }
+
   function openAiDialog() {
     if (!state.config) {
       toast("配置加载中，请稍后再试", "error");
@@ -1948,6 +1991,10 @@
     }
     if (!state.config.ai_configured) {
       toast("AI 生图服务暂不可用，请上传图片或联系管理员", "error");
+      return;
+    }
+    if (!aiBalanceEnough()) {
+      openAiBalanceDialog();
       return;
     }
     $("ai-result").hidden = true;
@@ -1989,6 +2036,10 @@
       showResult($("ai-result"), "请填写大标题", true);
       return;
     }
+    if (!aiBalanceEnough()) {
+      openAiBalanceDialog();
+      return;
+    }
     $("ai-result").hidden = true;
     state.aiGenerating = true;
     loading.hidden = false;
@@ -2018,6 +2069,9 @@
       const preview = $("ai-preview-dialog");
       if (!preview.open) preview.showModal();
     } catch (error) {
+      if (/余额/.test(String(error.message || ""))) {
+        openAiBalanceDialog();
+      }
       showResult($("ai-result"), error.message, true);
     } finally {
       state.aiGenerating = false;
@@ -4426,6 +4480,17 @@
     $("preview-dialog-close").addEventListener("click", closePreviewDialog);
     $("preview-dialog").addEventListener("close", restorePreviewSticky);
 
+    $("ai-balance-close").addEventListener("click", closeAiBalanceDialog);
+    $("ai-balance-cancel").addEventListener("click", closeAiBalanceDialog);
+    $("ai-balance-recharge").addEventListener("click", () => {
+      closeAiBalanceDialog();
+      openRechargeDialog();
+    });
+    $("ai-balance-dialog").addEventListener("click", (event) => {
+      if (event.target === $("ai-balance-dialog")) {
+        closeAiBalanceDialog();
+      }
+    });
     $("ai-dialog-close").addEventListener("click", closeAiDialog);
     $("ai-dialog").addEventListener("cancel", (event) => {
       if (state.aiGenerating) event.preventDefault();

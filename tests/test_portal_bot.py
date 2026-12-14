@@ -16,7 +16,11 @@ from app.channel_tool.portal_bot import (
 
 
 def test_portal_bot_welcome_text() -> None:
-    assert welcome_text("小明", "12.5") == "你好：小明\n账户余额：12.5 TON"
+    assert (
+        welcome_text("小明", "12.5", "https://www.adstg.org")
+        == "你好：小明\n账户余额：12.5 TON"
+        "\n\n电脑端浏览器打开 https://www.adstg.org，操作更流畅"
+    )
     assert welcome_text("小明", "0") == "你好：小明\n账户余额：0 TON"
 
 
@@ -24,12 +28,18 @@ def test_portal_bot_welcome_keyboard_has_miniapp_and_support() -> None:
     keyboard = welcome_keyboard(
         "https://t.me/adstgorgbot/miniapp",
         "https://t.me/adstgkf",
+        "https://www.adstg.org",
     )
     assert keyboard is not None
     buttons = [button for row in keyboard.inline_keyboard for button in row]
-    assert [button.text for button in buttons] == ["启动小程序", "联系客服"]
+    assert [button.text for button in buttons] == [
+        "启动小程序",
+        "电脑访问",
+        "联系客服",
+    ]
     assert [button.url for button in buttons] == [
         "https://t.me/adstgorgbot/miniapp",
+        "https://www.adstg.org",
         "https://t.me/adstgkf",
     ]
 
@@ -58,6 +68,7 @@ def test_portal_bot_answers_start_with_name_and_balance() -> None:
 
     settings = SimpleNamespace(
         portal_miniapp_url="https://t.me/adstgorgbot/miniapp",
+        portal_website_url="https://www.adstg.org",
         support_username="adstgkf",
     )
     runtime = PortalBotRuntime(
@@ -79,14 +90,23 @@ def test_portal_bot_answers_start_with_name_and_balance() -> None:
     assert len(bot.sent) == 1
     sent = bot.sent[0]
     assert sent["chat_id"] == 7
-    assert sent["text"] == "你好：小明\n账户余额：12.5 TON"
+    assert (
+        sent["text"]
+        == "你好：小明\n账户余额：12.5 TON"
+        "\n\n电脑端浏览器打开 https://www.adstg.org，操作更流畅"
+    )
     buttons = [
         button
         for row in sent["reply_markup"].inline_keyboard
         for button in row
     ]
-    assert [button.text for button in buttons] == ["启动小程序", "联系客服"]
+    assert [button.text for button in buttons] == [
+        "启动小程序",
+        "电脑访问",
+        "联系客服",
+    ]
     assert [button.url for button in buttons] == [
         "https://t.me/adstgorgbot/miniapp",
+        "https://www.adstg.org",
         "https://t.me/adstgkf",
     ]
