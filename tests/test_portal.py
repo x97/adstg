@@ -273,6 +273,46 @@ class _FakeAds:
         }
         return config
 
+    async def resolve_bots(
+        self, account_id: str, *, bot_links: str = ""
+    ) -> dict[str, Any]:
+        from app.channel_tool.ads_service import parse_target_bots
+
+        del account_id
+        bots = parse_target_bots(bot_links)
+        targets = [
+            {
+                "bot": bot,
+                "channel": bot,
+                "kind": "bot",
+                "bot_id": 93372553,
+                "title": "BotFather" if bot.lower() == "@botfather" else bot,
+                "username": bot.lstrip("@"),
+                "photo_url": "",
+            }
+            for bot in bots
+        ]
+        return {
+            "targets": targets,
+            "target_errors": [],
+            "resolved_at": "2026-01-01T00:00:00+00:00",
+        }
+
+    async def prepare_bot_target(self, raw: Any) -> dict[str, Any]:
+        from app.channel_tool.ads_service import normalize_bot_target
+
+        config = normalize_bot_target(raw)
+        config["bots"] = [
+            {
+                "bot_id": 93372553,
+                "username": bot.lstrip("@"),
+                "title": "BotFather" if bot.lower() == "@botfather" else bot,
+                "photo_url": "",
+            }
+            for bot in config["bot_ids"]
+        ]
+        return config
+
     async def create_ad(
         self, account_id: str, **kwargs: Any
     ) -> dict[str, Any]:
@@ -554,6 +594,41 @@ async def test_portal_creates_order_with_user_target(tmp_path: Any) -> None:
         assert payload["target_type"] == "users"
         assert payload["target_config"]["country_codes"] == ["CN"]
         assert payload["channel_links"] == ""
+    finally:
+        await store.close()
+
+
+async def test_portal_creates_order_with_bot_target(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        resolved = await service.resolve_targets(
+            "https://t.me/BotFather",
+            user_id=int(user["id"]),
+            kind="bots",
+        )
+        assert resolved["channels"][0]["username"] == "BotFather"
+        assert resolved["channels"][0]["title"] == "BotFather"
+
+        result = await service.create_order(
+            int(user["id"]),
+            link_id=int(link["id"]),
+            title="机器人定向测试",
+            text="这是一条测试广告文案",
+            cpm="2",
+            budget="10",
+            target_type="bots",
+            target_config=json.dumps({"bot_ids": ["@BotFather"]}),
+            show_userpic=False,
+        )
+        order = result["order"]
+        assert order["target_type"] == "bots"
+        assert order["target_config"]["bot_ids"] == ["@BotFather"]
+        assert order["target_config"]["bots"][0]["title"] == "BotFather"
+        create_calls = [call for call in ads.calls if call[0] == "create_ad"]
+        assert create_calls
+        payload = create_calls[-1][2]
+        assert payload["target_type"] == "bots"
+        assert payload["target_config"]["bot_ids"] == ["@BotFather"]
     finally:
         await store.close()
 

@@ -9194,6 +9194,25 @@ function showPortalOrderDetail(order) {
     body.append(
       makeEl("p", "muted", `用户定向：${targetParts.join(" · ") || "已设置"}`)
     );
+  } else if (order.target_type === "bots") {
+    const cfg = order.target_config || {};
+    const bots = Array.isArray(cfg.bots) && cfg.bots.length
+      ? cfg.bots
+      : (Array.isArray(cfg.bot_ids) ? cfg.bot_ids : []).map((name) => ({
+          username: String(name || "").replace(/^@/, ""),
+          title: String(name || "").replace(/^@/, ""),
+        }));
+    const names = bots
+      .map((bot) => {
+        const username = String(bot.username || bot.channel || "").replace(/^@/, "");
+        return username
+          ? `${bot.title || username} (@${username})`
+          : bot.title || "";
+      })
+      .filter(Boolean);
+    body.append(
+      makeEl("p", "muted", `机器人定向：${names.join("、") || "已设置"}`)
+    );
   } else if (Array.isArray(order.target_channels) && order.target_channels.length) {
     body.append(
       makeEl("p", "muted", `目标频道：${order.target_channels.join("、")}`)

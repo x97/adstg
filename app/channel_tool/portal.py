@@ -784,6 +784,7 @@ class PortalService:
         *,
         user_id: int | None = None,
         for_excluding: bool = False,
+        kind: str = "channels",
     ) -> dict[str, Any]:
         """Parse all target links in one request and resolve them server-side.
 
@@ -794,15 +795,74 @@ class PortalService:
         """
         if user_id is not None:
             await self._user(user_id)
-        from app.channel_tool.ads_service import parse_target_channels
-
-        channels = parse_target_channels(raw)
+        clean_kind = (kind or "channels").strip().lower()
+        if clean_kind not in {"channels", "bots"}:
+            raise ToolError(
+                "PORTAL_TARGET_TYPE_INVALID",
+                "不支持的投放目标类型",
+                status=400,
+            )
         if self._ads is None:
             raise ToolError(
                 "PORTAL_ADS_UNAVAILABLE",
                 "投流服务暂不可用，请稍后再试",
                 status=503,
             )
+        if clean_kind == "bots":
+            from app.channel_tool.ads_service import parse_target_bots
+
+            bots = parse_target_bots(raw)
+            account = await self._first_account()
+            resolver = getattr(self._ads, "resolve_bots", None)
+            if resolver is None:
+                raise ToolError(
+                    "PORTAL_ADS_UNAVAILABLE",
+                    "投流服务暂不可用，请稍后再试",
+                    status=503,
+                )
+            resolved = await resolver(
+                str(account.account_id),
+                bot_links="\n".join(bots),
+            )
+            found_bots: list[dict[str, Any]] = []
+            for item in resolved.get("targets") or []:
+                found_bots.append(
+                    {
+                        "channel": str(
+                            item.get("channel") or item.get("bot") or ""
+                        ),
+                        "bot": str(
+                            item.get("bot") or item.get("channel") or ""
+                        ),
+                        "bot_id": int(item.get("bot_id") or 0),
+                        "title": str(item.get("title") or ""),
+                        "username": str(item.get("username") or ""),
+                        "photo_url": str(item.get("photo_url") or ""),
+                        "kind": "bot",
+                        "ok": True,
+                    }
+                )
+            bot_errors = [
+                {
+                    "channel": str(
+                        item.get("channel") or item.get("bot") or ""
+                    ),
+                    "code": str(item.get("code") or ""),
+                    "message": str(item.get("message") or "机器人解析失败"),
+                    "ok": False,
+                }
+                for item in resolved.get("target_errors") or []
+            ]
+            return {
+                "requested": len(bots),
+                "channels": found_bots,
+                "errors": bot_errors,
+                "kind": "bots",
+            }
+
+        from app.channel_tool.ads_service import parse_target_channels
+
+        channels = parse_target_channels(raw)
         account = await self._first_account()
         resolve_kwargs: dict[str, Any] = {
             "channel_links": "\n".join(channels),
@@ -931,7 +991,7 @@ class PortalService:
                 status=403,
             )
         clean_target_type = (target_type or "channels").strip().lower()
-        if clean_target_type not in {"channels", "users"}:
+        if clean_target_type not in {"channels", "users", "bots"}:
             raise ToolError(
                 "PORTAL_TARGET_TYPE_INVALID",
                 "不支持的投放目标类型",
@@ -944,7 +1004,7 @@ class PortalService:
         )
 
         targets: list[str] = []
-        user_target_config: dict[str, Any] = {}
+        prepared_target_config: dict[str, Any] = {}
         if clean_target_type == "users":
             if self._ads is None or not hasattr(
                 self._ads, "prepare_user_target"
@@ -954,7 +1014,19 @@ class PortalService:
                     "投流服务暂不可用，请稍后再试",
                     status=503,
                 )
-            user_target_config = await self._ads.prepare_user_target(
+            prepared_target_config = await self._ads.prepare_user_target(
+                target_config
+            )
+        elif clean_target_type == "bots":
+            if self._ads is None or not hasattr(
+                self._ads, "prepare_bot_target"
+            ):
+                raise ToolError(
+                    "PORTAL_ADS_UNAVAILABLE",
+                    "投流服务暂不可用，请稍后再试",
+                    status=503,
+                )
+            prepared_target_config = await self._ads.prepare_bot_target(
                 target_config
             )
         else:
@@ -1086,9 +1158,9 @@ class PortalService:
                 promote_url=link_url,
                 target_type=clean_target_type,
                 target_config=json.dumps(
-                    user_target_config, ensure_ascii=False
+                    prepared_target_config, ensure_ascii=False
                 )
-                if clean_target_type == "users"
+                if clean_target_type in {"users", "bots"}
                 else "{}",
                 target_channels="\n".join(targets),
                 photo_asset_id=asset_id,
@@ -1133,8 +1205,8 @@ class PortalService:
                 initial_budget=float(ordered_budget),
                 channel_links="\n".join(targets),
                 target_type=clean_target_type,
-                target_config=user_target_config
-                if clean_target_type == "users"
+                target_config=prepared_target_config
+                if clean_target_type in {"users", "bots"}
                 else None,
                 photo_data=photo_data,
                 show_userpic=bool(show_userpic and not photo_data),

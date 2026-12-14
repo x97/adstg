@@ -420,6 +420,64 @@ async def test_ads_api_client_creates_user_target_ad() -> None:
         await client.close()
 
 
+async def test_ads_api_client_creates_bot_target_ad() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        method = request.url.path.rsplit("/", 1)[-1]
+        if method == "createAd":
+            payload = json.loads(request.content)
+            assert payload["target"] == {
+                "type": "bots",
+                "bot_ids": ["@BotFather"],
+            }
+            assert payload["placement"] == "bot_banner"
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": {
+                        "ad_id": 44,
+                        "title": "Bot Ad",
+                        "status": "ready_for_review",
+                    },
+                },
+            )
+        if method == "getTargetBot":
+            payload = json.loads(request.content)
+            assert payload["bot_id"] == "@BotFather"
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": {
+                        "bot_id": 93372553,
+                        "title": "BotFather",
+                        "username": "BotFather",
+                        "photo_url": "",
+                    },
+                },
+            )
+        return httpx.Response(200, json={"ok": False, "error": "UNKNOWN"})
+
+    client = _client(handler)
+    try:
+        bot = await client.get_target_bot("token", "@BotFather")
+        assert bot["bot_id"] == 93372553
+        ad = await client.create_channel_ad(
+            "token",
+            "acc",
+            title="Bot Ad",
+            text="Text",
+            promote_url="https://t.me/one",
+            cpm=1.5,
+            initial_budget=10,
+            target={"type": "bots", "bot_ids": ["@BotFather"]},
+            placement="bot_banner",
+        )
+        assert ad["ad_id"] == 44
+    finally:
+        await client.close()
+
+
 async def test_ads_api_client_fetches_target_metadata() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         method = request.url.path.rsplit("/", 1)[-1]
@@ -804,8 +862,163 @@ class FakeAdsApi:
         self.calls.append(("delete", account_id, ad_id))
         return True
 
+    async def get_target_languages_list(
+        self, token: str
+    ) -> list[dict[str, Any]]:
+        return [
+            {"language_code": "en", "name": "English"},
+            {"language_code": "zh-hant", "name": "Chinese (Traditional)"},
+            {"language_code": "zh-hans", "name": "Chinese (Simplified)"},
+        ]
+
+    async def get_target_topics_list(
+        self, token: str
+    ) -> list[dict[str, Any]]:
+        return [
+            {"topic_id": 2, "name": "Business"},
+            {"topic_id": 1, "name": "Art & Design"},
+        ]
+
+    async def get_target_countries_list(
+        self, token: str
+    ) -> list[dict[str, Any]]:
+        return [
+            {"country_code": "US", "name": "United States"},
+            {"country_code": "CN", "name": "China"},
+            {"country_code": "DE", "name": "Germany"},
+        ]
+
+    async def get_target_locations(
+        self,
+        token: str,
+        *,
+        country_code: str,
+        query: str,
+        offset: str = "",
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        return {
+            "total_count": 1,
+            "locations": [
+                {
+                    "location_id": 2038349,
+                    "name": "Beijing",
+                    "country_code": country_code,
+                }
+            ],
+        }
+
+    async def get_target_locations_by_id(
+        self, token: str, location_ids: list[int]
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "location_id": location_id,
+                "name": "Beijing",
+                "country_code": "CN",
+            }
+            for location_id in location_ids
+        ]
+
+    async def get_target_bot(
+        self, token: str, bot: str
+    ) -> dict[str, Any]:
+        if bot.lower() != "@botfather":
+            raise ToolError(
+                "ADS_API_ERROR",
+                "Telegram Ads API 返回错误：BOT_NOT_FOUND",
+                details={"api_code": "BOT_NOT_FOUND"},
+            )
+        return {
+            "bot_id": 93372553,
+            "title": "BotFather",
+            "username": "BotFather",
+            "photo_url": "",
+        }
+
     async def close(self) -> None:
         return None
+
+
+async def test_ads_service_target_options_put_china_and_chinese_first(
+    tmp_path: Any,
+) -> None:
+    store = ChannelStore(str(tmp_path / "ads.db"))
+    await store.init()
+    api = FakeAdsApi()
+    service = AdsService(_settings(tmp_path), store, api, cache_seconds=0)
+    try:
+        await service.add_token("main", "Main token")
+        options = await service.target_options()
+        assert options["countries"][0] == {"code": "CN", "name": "China"}
+        assert [item["code"] for item in options["languages"][:2]] == [
+            "zh-hans",
+            "zh-hant",
+        ]
+        locations = await service.search_target_locations("CN", "Bei")
+        assert locations["locations"][0]["name"] == "Beijing"
+        config = await service.prepare_user_target(
+            {
+                "country_codes": ["CN"],
+                "location_ids": [2038349],
+                "language_codes": ["zh-hans"],
+                "topic_ids": [1],
+                "channel_ids": ["@telegram"],
+                "device": "ios",
+            }
+        )
+        assert config["locations"][0]["name"] == "Beijing"
+        assert config["labels"]["countries"][0]["name"] == "China"
+        assert config["labels"]["languages"][0]["code"] == "zh-hans"
+    finally:
+        await service.close()
+        await store.close()
+
+
+async def test_ads_service_bot_target(tmp_path: Any) -> None:
+    store = ChannelStore(str(tmp_path / "ads.db"))
+    await store.init()
+    api = FakeAdsApi()
+    service = AdsService(_settings(tmp_path), store, api, cache_seconds=0)
+    try:
+        await service.add_token("main", "Main token")
+        resolved = await service.resolve_bots(
+            "acc-main", bot_links="https://t.me/BotFather"
+        )
+        assert resolved["targets"][0]["username"] == "BotFather"
+        assert resolved["targets"][0]["bot_id"] == 93372553
+        assert resolved["target_errors"] == []
+
+        prepared = await service.prepare_bot_target(
+            {"bot_ids": ["https://t.me/BotFather"]}
+        )
+        assert prepared["bot_ids"] == ["@BotFather"]
+        assert prepared["bots"][0]["title"] == "BotFather"
+
+        result = await service.create_ad(
+            "acc-main",
+            title="Bot ad",
+            text="Hello",
+            promote_url="https://t.me/one_channel",
+            cpm=2.5,
+            initial_budget=10,
+            target_type="bots",
+            target_config=prepared,
+            submit_for_review=True,
+        )
+        assert result["ad_id"] == 99
+        create_call = [call for call in api.calls if call[0] == "create"][-1]
+        assert create_call[2]["target"] == {
+            "type": "bots",
+            "bot_ids": ["@BotFather"],
+        }
+        assert create_call[2]["placement"] == "bot_banner"
+
+        with pytest.raises(ToolError):
+            await service.prepare_bot_target({"bot_ids": ["@missing_bot"]})
+    finally:
+        await service.close()
+        await store.close()
 
 
 async def test_ads_service_tokens_accounts_and_overview(tmp_path: Any) -> None:

@@ -65,6 +65,14 @@ _COUNTRY_CODE_RE = re.compile(r"^[A-Z]{2}$")
 _LANGUAGE_CODE_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 _TARGET_OPTIONS_TTL_SECONDS = 3600.0
 _TARGET_LOCATIONS_TTL_SECONDS = 300.0
+_AD_BOT_MAX = 100
+_BOT_ERROR_MESSAGES = {
+    "BOT_ID_INVALID": "机器人链接无效，请使用 @username 或 t.me 机器人链接",
+    "BOT_ID_UNKNOWN": "无法识别该机器人，请先确认机器人用户名",
+    "BOT_NOT_FOUND": "找不到该机器人，请确认它是公开机器人",
+    "BOT_PRIVATE": "私有机器人不能作为投流目标",
+    "BOT_BANNED": "该机器人已被限制，不能作为投流目标",
+}
 
 
 def _target_list(raw: dict[str, Any], key: str, label: str) -> list[Any]:
@@ -280,6 +288,60 @@ def normalize_user_target(raw: Any) -> dict[str, Any]:
     }
 
 
+def normalize_bot_target(raw: Any) -> dict[str, Any]:
+    """Validate and canonicalize a Telegram Ads ``bots`` target payload."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "{}")
+        except ValueError:
+            raise ToolError(
+                "PORTAL_TARGET_CONFIG_INVALID",
+                "目标设置格式不正确",
+                status=400,
+            ) from None
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ToolError(
+            "PORTAL_TARGET_CONFIG_INVALID",
+            "目标设置格式不正确",
+            status=400,
+        )
+    raw_bots = raw.get("bot_ids")
+    if raw_bots is None or raw_bots == "":
+        raw_bots = []
+    if not isinstance(raw_bots, list):
+        raise ToolError(
+            "PORTAL_TARGET_CONFIG_INVALID",
+            "目标机器人格式不正确",
+            status=400,
+        )
+    bots: list[str] = []
+    for item in raw_bots:
+        try:
+            bots.append(parse_target_bot(str(item or "")))
+        except ToolError as exc:
+            raise ToolError(
+                "PORTAL_TARGET_INVALID",
+                exc.message,
+                status=400,
+            ) from None
+    bots = _dedupe(bots)
+    if not bots:
+        raise ToolError(
+            "PORTAL_TARGET_REQUIRED",
+            "请填写并解析至少一个目标机器人",
+            status=400,
+        )
+    if len(bots) > _AD_BOT_MAX:
+        raise ToolError(
+            "PORTAL_TARGET_LIMIT",
+            f"目标机器人最多 {_AD_BOT_MAX} 个",
+            status=400,
+        )
+    return {"bot_ids": bots}
+
+
 def build_user_target_payload(config: dict[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "type": "users",
@@ -360,6 +422,9 @@ class AdsService:
         self._cache_errors: list[dict[str, Any]] = []
         self._channel_cache: dict[
             tuple[str, str, bool], tuple[float, dict[str, Any]]
+        ] = {}
+        self._bot_cache: dict[
+            tuple[str, str], tuple[float, dict[str, Any]]
         ] = {}
         self._profile_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._target_options_cache: tuple[float, dict[str, Any]] | None = None
@@ -473,6 +538,7 @@ class AdsService:
         self._cache_accounts = []
         self._cache_errors = []
         self._channel_cache.clear()
+        self._bot_cache.clear()
         self._target_options_cache = None
         self._target_locations_cache.clear()
 
@@ -575,11 +641,20 @@ class AdsService:
                 )
         data = {
             "countries": sorted(
-                country_map.values(), key=lambda value: value["name"].casefold()
+                country_map.values(),
+                key=lambda value: (
+                    0 if value["code"] == "CN" else 1,
+                    value["name"].casefold(),
+                ),
             ),
             "languages": sorted(
                 language_map.values(),
-                key=lambda value: value["name"].casefold(),
+                key=lambda value: (
+                    {"zh-hans": 0, "zh-hant": 1, "zh": 2}.get(
+                        value["code"].casefold(), 3
+                    ),
+                    value["name"].casefold(),
+                ),
             ),
             "topics": sorted(
                 topic_map.values(), key=lambda value: value["name"].casefold()
@@ -783,6 +858,107 @@ class AdsService:
                 for topic_id in config["exclude_topic_ids"]
             ],
         }
+        return config
+
+    @staticmethod
+    def _bot_error(bot: str, exc: ToolError) -> dict[str, Any]:
+        api_code = ""
+        if isinstance(exc.details, dict):
+            api_code = str(exc.details.get("api_code") or "")
+        message = (
+            _BOT_ERROR_MESSAGES.get(api_code)
+            or _BOT_ERROR_MESSAGES.get(exc.code)
+            or exc.message
+        )
+        return {
+            "bot": bot,
+            "channel": bot,
+            "code": api_code or exc.code,
+            "message": message,
+        }
+
+    async def _resolve_target_bot(
+        self, account: AdsAccount, bot: str, now: float
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        key = (account.account_id, bot.lower())
+        cached = self._bot_cache.get(key)
+        if cached is not None and now - cached[0] < _CHANNEL_CACHE_SECONDS:
+            return dict(cached[1]), None
+        try:
+            raw = await self._api.get_target_bot(account.token, bot)
+        except ToolError as exc:
+            return None, self._bot_error(bot, exc)
+        bot_id = _as_int(raw.get("bot_id"))
+        if not bot_id:
+            return None, {
+                "bot": bot,
+                "channel": bot,
+                "code": "BOT_NOT_FOUND",
+                "message": "Telegram Ads API 没有返回机器人信息",
+            }
+        username = str(raw.get("username") or bot.lstrip("@")).lstrip("@")
+        handle = f"@{username}" if username else bot
+        info = {
+            "bot": handle,
+            "channel": handle,
+            "kind": "bot",
+            "bot_id": bot_id,
+            "title": str(raw.get("title") or handle),
+            "username": username,
+            "photo_url": str(raw.get("photo_url") or ""),
+        }
+        self._bot_cache[key] = (now, info)
+        return dict(info), None
+
+    async def resolve_bots(
+        self, account_id: str, *, bot_links: str = ""
+    ) -> dict[str, Any]:
+        account = await self._resolve_account(account_id)
+        bots = parse_target_bots(bot_links)
+        now = time.monotonic()
+        resolved = await asyncio.gather(
+            *(
+                self._resolve_target_bot(account, bot, now)
+                for bot in bots
+            )
+        )
+        targets_info = [
+            info for info, _ in resolved if info is not None
+        ]
+        target_errors = [
+            error for _, error in resolved if error is not None
+        ]
+        return {
+            "targets": targets_info,
+            "target_errors": target_errors,
+            "resolved_at": datetime.now(UTC).isoformat(),
+        }
+
+    async def prepare_bot_target(self, raw: Any) -> dict[str, Any]:
+        config = normalize_bot_target(raw)
+        account = await self._first_catalog_account()
+        now = time.monotonic()
+        bots: list[dict[str, Any]] = []
+        for bot in config["bot_ids"]:
+            info, error = await self._resolve_target_bot(
+                account, bot, now
+            )
+            if error is not None:
+                raise ToolError(
+                    "PORTAL_TARGET_INVALID",
+                    f"目标机器人解析失败：{error.get('message') or bot}",
+                    status=400,
+                )
+            assert info is not None
+            bots.append(
+                {
+                    "bot_id": int(info.get("bot_id") or 0),
+                    "username": str(info.get("username") or ""),
+                    "title": str(info.get("title") or ""),
+                    "photo_url": str(info.get("photo_url") or ""),
+                }
+            )
+        config["bots"] = bots
         return config
 
     @staticmethod
@@ -1372,15 +1548,24 @@ class AdsService:
                 status=400,
             )
         clean_target_type = (target_type or "channels").strip().lower()
-        if clean_target_type not in {"channels", "users"}:
+        if clean_target_type not in {"channels", "users", "bots"}:
             raise ToolError(
                 "ADS_TARGET_INVALID", "不支持的投放目标类型", status=400
             )
         target_payload: dict[str, Any] | None = None
+        placement = "channel_post"
         if clean_target_type == "users":
             user_target = normalize_user_target(target_config or {})
             target_payload = build_user_target_payload(user_target)
             channels: list[str] = []
+        elif clean_target_type == "bots":
+            bot_target = normalize_bot_target(target_config or {})
+            target_payload = {
+                "type": "bots",
+                "bot_ids": list(bot_target["bot_ids"]),
+            }
+            channels = []
+            placement = "bot_banner"
         else:
             channels = parse_target_channels(channel_links)
         try:
@@ -1462,6 +1647,7 @@ class AdsService:
             impression_frequency=impression_frequency,
             is_paused=is_paused,
             target=target_payload,
+            placement=placement,
         )
         ad_id = _as_int(raw.get("ad_id"))
         if not ad_id:
@@ -1914,6 +2100,71 @@ def parse_target_channels(value: str) -> list[str]:
             status=400,
         )
     return channels
+
+
+def parse_target_bot(value: str) -> str:
+    """Parse one public t.me bot link or @username into ``@username``."""
+    raw = (value or "").strip()
+    if not raw:
+        raise ToolError(
+            "ADS_BOT_INVALID",
+            "机器人链接不能为空",
+            status=400,
+        )
+    if raw.startswith("@"):
+        name = raw[1:]
+    else:
+        name = re.sub(r"^https?://", "", raw, flags=re.IGNORECASE)
+        name = re.sub(
+            r"^(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/",
+            "",
+            name,
+            flags=re.IGNORECASE,
+        )
+        name = (
+            name.split("/", 1)[0]
+            .split("?", 1)[0]
+            .split("#", 1)[0]
+            .lstrip("@")
+        )
+    if (
+        not name
+        or name.startswith("+")
+        or name.lower() in {"joinchat", "c", "s"}
+        or not _AD_CHANNEL_RE.fullmatch(name)
+    ):
+        raise ToolError(
+            "ADS_BOT_INVALID",
+            f"机器人链接无效或不支持：{value}；请使用 t.me 机器人链接或 @username",
+            status=400,
+        )
+    return f"@{name}"
+
+
+def parse_target_bots(value: str) -> list[str]:
+    """Parse bot links/@usernames separated by whitespace, commas or newlines."""
+    parts = [part for part in re.split(r"[\s,，;；]+", value or "") if part]
+    if not parts:
+        raise ToolError(
+            "ADS_BOTS_REQUIRED",
+            "请至少填写一个目标机器人链接",
+            status=400,
+        )
+    bots: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        bot = parse_target_bot(part)
+        key = bot.lower()
+        if key not in seen:
+            seen.add(key)
+            bots.append(bot)
+    if len(bots) > _AD_BOT_MAX:
+        raise ToolError(
+            "ADS_BOT_LIMIT",
+            f"目标机器人最多 {_AD_BOT_MAX} 个",
+            status=400,
+        )
+    return bots
 
 
 def _promote_channel(value: str) -> str:

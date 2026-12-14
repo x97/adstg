@@ -338,7 +338,7 @@ token 会先用 `getCurrentAccount` 验证，验证通过后才保存到本地 S
 
 创建 Active 广告时，初始预算必须大于 0；工具会调用官方 `createAd`，预算会从账号余额划入广告，随后提交审核。审核通过后广告会自动开始投放。目标频道等定向参数创建后不能修改。创建前会二次确认，请核对账号、预算和频道。
 
-用户中心「创建投流」的投放目标区域与官方界面类似，通过标签页切换 `Search / Bots / Users / Channels`，默认 `Channels`；目前 `Search` 和 `Bots` 暂未开放。`Users` 支持：目标国家/地区（必选，最多 8 个）、目标地区（需先选 1 个国家/地区，最多 20 个，使用 Ads API 搜索英文地名）、用户语言（最多 8 个）、兴趣主题与排除兴趣（合计最多 20 个）、频道受众与排除频道受众（合计最多 100 个）、设备类型（All / iOS / Android / Desktop / Mobile），以及仅展示或排除 Politics & Incidents 相关频道。国家、语言、主题和地区列表通过仓库内 Ads token 调用 `getTargetCountriesList` / `getTargetLanguagesList` / `getTargetTopicsList` / `getTargetLocationsList` 获取并缓存；创建订单时通过 `createAd` 的 `target.type = "users"` 提交。
+用户中心「创建投流」的投放目标区域与官方界面类似，通过标签页切换 `Search / Bots / Users / Channels`，默认 `Channels`；目前 `Search` 暂未开放。`Users` 支持：目标国家/地区（必选，最多 8 个）、目标地区（需先选 1 个国家/地区，最多 20 个，使用 Ads API 搜索英文地名）、用户语言（最多 8 个）、兴趣主题与排除兴趣（合计最多 20 个）、频道受众与排除频道受众（合计最多 100 个）、设备类型（All / iOS / Android / Desktop / Mobile），以及仅展示或排除 Politics & Incidents 相关频道。国家、语言、主题和地区列表通过仓库内 Ads token 调用 `getTargetCountriesList` / `getTargetLanguagesList` / `getTargetTopicsList` / `getTargetLocationsList` 获取并缓存；创建订单时通过 `createAd` 的 `target.type = "users"` 提交。`Bots` 支持填写一个或多个 `t.me` 机器人链接或 `@username`（最多 100 个），使用官方 `getTargetBot` 解析机器人信息，并通过 `createAd` 的 `target.type = "bots"`、`placement = "bot_banner"` 提交。国家列表将 `China` 排第一，语言列表将 `Chinese (Simplified)` / `Chinese (Traditional)` 排在最前。投流列表按目标类型显示不同颜色标识：频道投放（蓝）、用户定向（紫）、机器人定向（青绿）。
 
 ### 4. 审核消息说明
 

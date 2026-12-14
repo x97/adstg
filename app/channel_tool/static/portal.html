@@ -222,7 +222,7 @@
             </div>
             <div class="target-tabs" role="tablist" aria-label="投放目标类型">
               <button type="button" class="target-tab" data-target-tab="search" disabled title="即将支持">Search</button>
-              <button type="button" class="target-tab" data-target-tab="bots" disabled title="即将支持">Bots</button>
+              <button type="button" class="target-tab" data-target-tab="bots" role="tab" aria-selected="false">Bots</button>
               <button type="button" class="target-tab" data-target-tab="users" role="tab" aria-selected="false">Users</button>
               <button type="button" class="target-tab active" data-target-tab="channels" role="tab" aria-selected="true">Channels</button>
             </div>
@@ -243,6 +243,24 @@
               </div>
               <div id="create-target-chips" class="target-chips"></div>
               <div id="create-target-error" class="portal-result error" hidden></div>
+            </div>
+
+            <div id="target-panel-bots" class="target-panel" hidden>
+              <label class="portal-field">
+                <span class="portal-label">Target specific bots
+                  <em>每行一个，支持 t.me 机器人链接或 @username</em>
+                </span>
+                <textarea id="create-bots" rows="2" maxlength="20000"
+                          placeholder="https://t.me/your_bot&#10;@another_bot"></textarea>
+              </label>
+              <div class="target-parse-row">
+                <span class="target-parse-hint">填写后点击解析，确认机器人有效；Bots 定向使用 Banner in Bot 展示位</span>
+                <button type="button" id="create-bots-parse" class="portal-btn soft">
+                  解析机器人
+                </button>
+              </div>
+              <div id="create-bot-chips" class="target-chips"></div>
+              <div id="create-bot-error" class="portal-result error" hidden></div>
             </div>
 
             <div id="target-panel-users" class="target-panel" hidden>

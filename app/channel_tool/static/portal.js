@@ -105,6 +105,8 @@
     audienceErrors: [],
     excludeAudienceTargets: [],
     excludeAudienceErrors: [],
+    botTargets: [],
+    botErrors: [],
     locationSearchTimer: null,
     orders: [],
     ordersLoaded: false,
@@ -730,6 +732,12 @@
     }
   }
 
+  function closeOtherPickerMenus(activePicker) {
+    for (const picker of Object.keys(USER_PICKER_CONFIG)) {
+      if (picker !== activePicker) closePickerMenu(picker);
+    }
+  }
+
   function renderPickerChips(picker) {
     const cfg = USER_PICKER_CONFIG[picker];
     if (!cfg) return;
@@ -1078,7 +1086,8 @@
 
   function setTargetMode(mode, options = {}) {
     const cleanup = options.restore === true;
-    const clean = mode === "users" ? "users" : "channels";
+    const clean =
+      mode === "users" ? "users" : mode === "bots" ? "bots" : "channels";
     state.targetMode = clean;
     for (const tab of document.querySelectorAll("[data-target-tab]")) {
       const active = tab.dataset.targetTab === clean;
@@ -1088,15 +1097,22 @@
       }
     }
     const channelsPanel = $("target-panel-channels");
+    const botsPanel = $("target-panel-bots");
     const usersPanel = $("target-panel-users");
     if (channelsPanel) channelsPanel.hidden = clean !== "channels";
+    if (botsPanel) botsPanel.hidden = clean !== "bots";
     if (usersPanel) usersPanel.hidden = clean !== "users";
     const heading = $("create-target-heading");
     const subtitle = $("create-target-subtitle");
     if (heading && subtitle) {
       if (clean === "users") {
         heading.textContent = "用户定向";
-        subtitle.textContent = "广告会展示给符合条件的目标用户，而不是只展示在指定频道";
+        subtitle.textContent =
+          "广告会展示给符合条件的目标用户，而不是只展示在指定频道";
+      } else if (clean === "bots") {
+        heading.textContent = "机器人定向";
+        subtitle.textContent =
+          "广告会展示在你指定的机器人对话中（Banner in Bot 展示位）";
       } else {
         heading.textContent = "目标频道";
         subtitle.textContent = "广告会展示在你填写的 Telegram 公开频道中";
@@ -1258,6 +1274,164 @@
         return name ? `@${name}` : "";
       })
       .filter(Boolean);
+  }
+
+  function renderBotChips() {
+    const box = $("create-bot-chips");
+    if (!box) return;
+    box.replaceChildren();
+    if (!state.botTargets.length) {
+      box.append(el("span", "target-empty", "还未解析目标机器人"));
+      return;
+    }
+    for (const target of state.botTargets) {
+      const chip = el("span", "target-chip");
+      const main = el("span", "target-chip-main");
+      main.append(
+        el("strong", null, target.title || target.username || target.channel)
+      );
+      main.append(
+        el(
+          "small",
+          null,
+          target.username ? `@${target.username}` : target.channel
+        )
+      );
+      const remove = el("button", "target-chip-remove", "×");
+      remove.type = "button";
+      remove.setAttribute(
+        "aria-label",
+        `移除 ${target.title || target.username}`
+      );
+      remove.addEventListener("click", () => {
+        state.botTargets = state.botTargets.filter(
+          (item) => targetKey(item) !== targetKey(target)
+        );
+        renderBotChips();
+        scheduleSaveDraft();
+      });
+      chip.append(main, remove);
+      box.append(chip);
+    }
+  }
+
+  function showBotError(messages) {
+    const box = $("create-bot-error");
+    if (!box) return;
+    if (!messages || !messages.length) {
+      box.hidden = true;
+      box.textContent = "";
+      return;
+    }
+    box.textContent = messages.join("\n");
+    box.hidden = false;
+  }
+
+  async function parseBots() {
+    const input = $("create-bots");
+    const button = $("create-bots-parse");
+    const raw = input.value.trim();
+    if (!raw) {
+      showBotError(["请先填写目标机器人链接"]);
+      return;
+    }
+    setBusyButton(button, true, "解析中…");
+    showBotError([]);
+    try {
+      const data = await api("/portal/api/targets/resolve", {
+        method: "POST",
+        body: { targets: raw, kind: "bots" },
+      });
+      const known = new Set(state.botTargets.map(targetKey));
+      for (const bot of data.channels || []) {
+        const key = targetKey(bot);
+        if (!key || known.has(key)) continue;
+        if (state.botTargets.length >= 100) {
+          showBotError(["目标机器人最多 100 个"]);
+          break;
+        }
+        known.add(key);
+        state.botTargets.push(bot);
+      }
+      state.botErrors = data.errors || [];
+      renderBotChips();
+      const errors = (data.errors || []).map(
+        (item) => `${item.channel}：${item.message}`
+      );
+      showBotError(errors);
+      if ((data.channels || []).length) {
+        input.value = errors.length
+          ? (data.errors || []).map((item) => item.channel).join("\n")
+          : "";
+        toast(
+          `已解析 ${(data.channels || []).length} 个目标机器人`,
+          "success"
+        );
+      } else if (errors.length) {
+        toast("机器人解析失败，请检查链接", "error");
+      }
+      scheduleSaveDraft();
+    } catch (error) {
+      showBotError([error.message]);
+    } finally {
+      setBusyButton(button, false);
+    }
+  }
+
+  function resetBotTargets() {
+    state.botTargets = [];
+    state.botErrors = [];
+    const input = $("create-bots");
+    if (input) input.value = "";
+    renderBotChips();
+    showBotError([]);
+  }
+
+  function selectedBotUsernames() {
+    return state.botTargets
+      .map((item) => {
+        const name = String(item.username || item.channel || "")
+          .replace(/^@/, "")
+          .trim();
+        return name ? `@${name}` : "";
+      })
+      .filter(Boolean);
+  }
+
+  function buildBotTargetConfig() {
+    return { bot_ids: selectedBotUsernames() };
+  }
+
+  function applyBotTargetConfig(config) {
+    resetBotTargets();
+    if (!config || typeof config !== "object") return;
+    const rawBots =
+      Array.isArray(config.bots) && config.bots.length
+        ? config.bots
+        : Array.isArray(config.bot_ids)
+          ? config.bot_ids.map((item) => ({
+              username: String(item || "").replace(/^@/, ""),
+              title: String(item || "").replace(/^@/, ""),
+            }))
+          : [];
+    state.botTargets = rawBots
+      .map((item) => {
+        const username = String(
+          item.username || item.channel || item.bot || ""
+        )
+          .replace(/^@/, "")
+          .trim();
+        return {
+          bot: `@${username}`,
+          channel: `@${username}`,
+          bot_id: Number(item.bot_id || 0),
+          username,
+          title: String(item.title || username),
+          photo_url: String(item.photo_url || ""),
+        };
+      })
+      .filter((item) => item.username);
+    renderBotChips();
   }
 
   function resetAudienceTargets() {
@@ -1855,7 +2029,12 @@
       showResult($("create-result"), "余额不足，请先联系客服充值", true);
       return;
     }
-    const targetType = state.targetMode === "users" ? "users" : "channels";
+    const targetType =
+      state.targetMode === "users"
+        ? "users"
+        : state.targetMode === "bots"
+          ? "bots"
+          : "channels";
     let targets = [];
     let targetConfig = null;
     if (targetType === "users") {
@@ -1901,6 +2080,23 @@
         return;
       }
       targetConfig = buildUserTargetConfig();
+    } else if (targetType === "bots") {
+      showBotError([]);
+      if ($("create-bots").value.trim()) {
+        showResult(
+          $("create-result"),
+          "请先点击“解析机器人”处理新填写的目标机器人",
+          true
+        );
+        return;
+      }
+      if (!state.botTargets.length) {
+        const message = "请填写并解析至少一个目标机器人";
+        showBotError([message]);
+        showResult($("create-result"), message, true);
+        return;
+      }
+      targetConfig = buildBotTargetConfig();
     } else {
       targets = selectedTargetChannels();
       if ($("create-targets").value.trim()) {
@@ -1921,7 +2117,9 @@
         budget: String(budget),
         target_type: targetType,
         target_config:
-          targetType === "users" ? JSON.stringify(targetConfig) : "{}",
+          targetType === "users" || targetType === "bots"
+            ? JSON.stringify(targetConfig)
+            : "{}",
         target_channels: targets.join("\n"),
         is_paused: isPaused,
       };
@@ -1970,7 +2168,9 @@
     payload.append("target_type", targetType);
     payload.append(
       "target_config",
-      targetType === "users" ? JSON.stringify(targetConfig) : "{}"
+      targetType === "users" || targetType === "bots"
+        ? JSON.stringify(targetConfig)
+        : "{}"
     );
     payload.append("target_channels", targets.join("\n"));
     payload.append("show_userpic", $("create-show-userpic").checked ? "true" : "false");
@@ -2027,6 +2227,7 @@
     clearPhoto();
     resetTargets();
     resetUserTargetForm();
+    resetBotTargets();
     setTargetMode("channels", { restore: true });
     updatePreview();
     updateCost();
@@ -2075,6 +2276,9 @@
       Boolean(userTarget.exclude_political) ||
       Boolean(String(userTarget.audience_text || "").trim()) ||
       Boolean(String(userTarget.exclude_audience_text || "").trim());
+    const hasBotTarget =
+      (Array.isArray(draft.bot_targets) && draft.bot_targets.length > 0) ||
+      Boolean(String(draft.bots_text || "").trim());
     return Boolean(
       draft.title ||
         draft.text ||
@@ -2083,7 +2287,9 @@
         String(draft.targets_text || "").trim() ||
         (Array.isArray(draft.targets) && draft.targets.length) ||
         draft.target_mode === "users" ||
+        draft.target_mode === "bots" ||
         hasUserTarget ||
+        hasBotTarget ||
         draft.photo
     );
   }
@@ -2100,6 +2306,8 @@
       targets_text: $("create-targets").value,
       targets: state.resolvedTargets,
       target_mode: state.targetMode,
+      bot_targets: state.botTargets,
+      bots_text: $("create-bots").value,
       user_target: {
         countries: state.userTarget.countries,
         locations: state.userTarget.locations,
@@ -2298,8 +2506,20 @@
       renderAllUserPickers();
       renderAudienceChips("audience");
       renderAudienceChips("exclude");
+      resetBotTargets();
+      state.botTargets = Array.isArray(draft.bot_targets)
+        ? draft.bot_targets.filter(
+            (item) => item && (item.username || item.channel)
+          )
+        : [];
+      $("create-bots").value = draft.bots_text || "";
+      renderBotChips();
       setTargetMode(
-        draft.target_mode === "users" ? "users" : "channels",
+        draft.target_mode === "users"
+          ? "users"
+          : draft.target_mode === "bots"
+            ? "bots"
+            : "channels",
         { restore: true }
       );
       if (
@@ -2360,6 +2580,7 @@
     }
     resetTargets();
     resetUserTargetForm();
+    resetBotTargets();
     setTargetMode("channels", { restore: true });
     const normalize = (value) =>
       String(value || "").trim().replace(/\/+$/, "").toLowerCase();
@@ -2406,10 +2627,18 @@
 
     resetTargets();
     resetUserTargetForm();
-    const orderTargetType = order.target_type === "users" ? "users" : "channels";
+    const orderTargetType =
+      order.target_type === "users"
+        ? "users"
+        : order.target_type === "bots"
+          ? "bots"
+          : "channels";
     if (orderTargetType === "users") {
       applyUserTargetConfig(order.target_config || {});
       setTargetMode("users", { restore: true });
+    } else if (orderTargetType === "bots") {
+      applyBotTargetConfig(order.target_config || {});
+      setTargetMode("bots", { restore: true });
     } else {
       const targets = (order.target_channels || [])
         .map((channel) => String(channel).replace(/^@/, "").trim())
@@ -2511,9 +2740,30 @@
   }
 
   function renderOrderCard(order) {
-    const card = el("article", "order-card");
+    const targetType =
+      order.target_type === "users"
+        ? "users"
+        : order.target_type === "bots"
+          ? "bots"
+          : "channels";
+    const typeLabels = {
+      channels: "频道投放",
+      users: "用户定向",
+      bots: "机器人定向",
+    };
+    const card = el(
+      "article",
+      `order-card order-target-${targetType}`
+    );
     const head = el("div", "order-card-head");
     const titleBox = el("div", "order-card-title");
+    titleBox.append(
+      el(
+        "span",
+        `order-type-badge ${targetType}`,
+        typeLabels[targetType]
+      )
+    );
     titleBox.append(el("h3", null, order.title || "未命名投流"));
     titleBox.append(
       el(
@@ -2969,7 +3219,11 @@
     const targetHeading = $("order-page-target-heading");
     const targetSubtitle = $("order-page-target-subtitle");
     const orderTargetType =
-      order.target_type === "users" ? "users" : "channels";
+      order.target_type === "users"
+        ? "users"
+        : order.target_type === "bots"
+          ? "bots"
+          : "channels";
     targets.replaceChildren();
     const addTargetChip = (title, sub) => {
       const chip = el("span", "target-chip");
@@ -3048,6 +3302,32 @@
       }
       if (!targets.children.length) {
         targets.append(el("span", "portal-muted small", "未记录用户定向"));
+      }
+    } else if (orderTargetType === "bots") {
+      targetHeading.textContent = "机器人定向";
+      targetSubtitle.textContent = "机器人定向创建后不可修改";
+      const config =
+        order.target_config && typeof order.target_config === "object"
+          ? order.target_config
+          : {};
+      const bots =
+        Array.isArray(config.bots) && config.bots.length
+          ? config.bots
+          : (Array.isArray(config.bot_ids) ? config.bot_ids : []).map(
+              (name) => ({
+                username: String(name || "").replace(/^@/, ""),
+                title: String(name || "").replace(/^@/, ""),
+              })
+            );
+      for (const bot of bots) {
+        const username = String(
+          bot.username || bot.channel || bot.bot || ""
+        ).replace(/^@/, "");
+        const title = String(bot.title || username || "机器人");
+        addTargetChip(title, username ? `@${username}` : "");
+      }
+      if (!targets.children.length) {
+        targets.append(el("span", "portal-muted small", "未记录目标机器人"));
       }
     } else {
       targetHeading.textContent = "目标频道";
@@ -3934,6 +4214,7 @@
       const input = $(cfg.input);
       if (!input) continue;
       input.addEventListener("focus", () => {
+        closeOtherPickerMenus(picker);
         if (picker === "locations") {
           if (!input.disabled) scheduleLocationSearch();
           return;
@@ -3947,6 +4228,7 @@
         }
       });
       input.addEventListener("input", () => {
+        closeOtherPickerMenus(picker);
         if (picker === "locations") {
           scheduleLocationSearch();
           return;
@@ -3960,6 +4242,7 @@
         renderLocalPickerMenu(picker);
       });
       input.addEventListener("click", () => {
+        closeOtherPickerMenus(picker);
         if (picker === "locations") {
           if (!input.disabled) scheduleLocationSearch();
           return;
@@ -3994,6 +4277,11 @@
     });
     $("create-exclude-audience-targets").addEventListener("input", () => {
       showAudienceError("exclude", []);
+      scheduleSaveDraft();
+    });
+    $("create-bots-parse").addEventListener("click", () => void parseBots());
+    $("create-bots").addEventListener("input", () => {
+      showBotError([]);
       scheduleSaveDraft();
     });
     $("create-user-device").addEventListener("change", () => {
@@ -4103,6 +4391,7 @@
     renderAllUserPickers();
     renderAudienceChips("audience");
     renderAudienceChips("exclude");
+    renderBotChips();
     setTargetMode("channels", { restore: true });
     const data = await loadDashboard();
     if (data) {

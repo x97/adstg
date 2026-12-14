@@ -220,6 +220,21 @@ class AdsApiClient:
         result = await self.call(token, "getTargetChannel", params)
         return result if isinstance(result, dict) else {}
 
+    async def get_target_bot(
+        self, token: str, bot: str
+    ) -> dict[str, Any]:
+        """Resolve a public bot for Bots targeting.
+
+        ``bot`` must be an ``@username``.  The response contains ``bot_id``,
+        ``title``, ``username`` and ``photo_url`` when available.
+        """
+        result = await self.call(
+            token,
+            "getTargetBot",
+            {"bot_id": bot},
+        )
+        return result if isinstance(result, dict) else {}
+
     async def get_target_languages_list(
         self, token: str
     ) -> list[dict[str, Any]]:
@@ -403,6 +418,7 @@ class AdsApiClient:
         impression_frequency: int | None = None,
         is_paused: bool = False,
         target: dict[str, Any] | None = None,
+        placement: str = "channel_post",
     ) -> dict[str, Any]:
         params: dict[str, Any] = {
             "account_id": account_id,
@@ -410,7 +426,7 @@ class AdsApiClient:
             "text": text,
             "promote_url": promote_url,
             "cpm": cpm,
-            "placement": "channel_post",
+            "placement": placement,
             "target": target
             if target is not None
             else {

@@ -104,6 +104,7 @@ class PortalOrderBudgetBody(BaseModel):
 class PortalTargetsBody(BaseModel):
     targets: str = Field(min_length=1, max_length=20000)
     for_excluding: bool = False
+    kind: str = Field(default="channels", max_length=16)
 
 
 class AdminBalanceBody(BaseModel):
@@ -516,6 +517,7 @@ def register_portal_routes(app: FastAPI) -> None:
             body.targets,
             user_id=int(user["id"]),
             for_excluding=body.for_excluding,
+            kind=body.kind,
         )
         return {"ok": True, "data": data}
 
