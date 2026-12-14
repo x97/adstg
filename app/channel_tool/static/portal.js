@@ -578,26 +578,55 @@
         body: { targets: raw },
       });
       const known = new Set(state.resolvedTargets.map(targetKey));
+      const skipped = [];
+      let accepted = 0;
       for (const channel of data.channels || []) {
         const key = targetKey(channel);
         if (!key || known.has(key)) continue;
+        if (state.resolvedTargets.length >= 10) {
+          skipped.push(channel);
+          continue;
+        }
         known.add(key);
         state.resolvedTargets.push(channel);
+        accepted += 1;
       }
-      state.targetErrors = data.errors || [];
+      const targetErrors = [...(data.errors || [])];
+      if (skipped.length) {
+        const names = skipped
+          .map(
+            (item) =>
+              item.channel ||
+              (item.username ? `@${item.username}` : "")
+          )
+          .filter(Boolean);
+        targetErrors.push({
+          channel: names.join("、"),
+          message: "目标频道最多 10 个",
+        });
+      }
+      state.targetErrors = targetErrors;
       renderTargetChips();
-      const errors = (data.errors || []).map(
+      const errors = targetErrors.map(
         (item) => `${item.channel}：${item.message}`
       );
       showTargetError(errors);
-      if ((data.channels || []).length) {
-        input.value = errors.length
-          ? (data.errors || []).map((item) => item.channel).join("\n")
-          : "";
-        toast(
-          `已解析 ${(data.channels || []).length} 个目标频道`,
-          "success"
-        );
+      const remainingChannels = [
+        ...(data.errors || []).map((item) => item.channel),
+        ...skipped
+          .map(
+            (item) =>
+              item.channel ||
+              (item.username ? `@${item.username}` : "")
+          )
+          .filter(Boolean),
+      ];
+      if (accepted) {
+        input.value = remainingChannels.join("\n");
+        toast(`已解析 ${accepted} 个目标频道`, "success");
+      } else if (skipped.length) {
+        input.value = remainingChannels.join("\n");
+        toast("目标频道最多 10 个", "error");
       } else if (errors.length) {
         toast("频道解析失败，请检查链接", "error");
       }
@@ -1343,30 +1372,55 @@
         body: { targets: raw, kind: "bots" },
       });
       const known = new Set(state.botTargets.map(targetKey));
+      const skipped = [];
+      let accepted = 0;
       for (const bot of data.channels || []) {
         const key = targetKey(bot);
         if (!key || known.has(key)) continue;
-        if (state.botTargets.length >= 100) {
-          showBotError(["目标机器人最多 100 个"]);
-          break;
+        if (state.botTargets.length >= 10) {
+          skipped.push(bot);
+          continue;
         }
         known.add(key);
         state.botTargets.push(bot);
+        accepted += 1;
       }
-      state.botErrors = data.errors || [];
+      const botErrors = [...(data.errors || [])];
+      if (skipped.length) {
+        const names = skipped
+          .map(
+            (item) =>
+              item.channel ||
+              (item.username ? `@${item.username}` : "")
+          )
+          .filter(Boolean);
+        botErrors.push({
+          channel: names.join("、"),
+          message: "目标机器人最多 10 个",
+        });
+      }
+      state.botErrors = botErrors;
       renderBotChips();
-      const errors = (data.errors || []).map(
+      const errors = botErrors.map(
         (item) => `${item.channel}：${item.message}`
       );
       showBotError(errors);
-      if ((data.channels || []).length) {
-        input.value = errors.length
-          ? (data.errors || []).map((item) => item.channel).join("\n")
-          : "";
-        toast(
-          `已解析 ${(data.channels || []).length} 个目标机器人`,
-          "success"
-        );
+      const remainingBots = [
+        ...(data.errors || []).map((item) => item.channel),
+        ...skipped
+          .map(
+            (item) =>
+              item.channel ||
+              (item.username ? `@${item.username}` : "")
+          )
+          .filter(Boolean),
+      ];
+      if (accepted) {
+        input.value = remainingBots.join("\n");
+        toast(`已解析 ${accepted} 个目标机器人`, "success");
+      } else if (skipped.length) {
+        input.value = remainingBots.join("\n");
+        toast("目标机器人最多 10 个", "error");
       } else if (errors.length) {
         toast("机器人解析失败，请检查链接", "error");
       }
@@ -2096,6 +2150,12 @@
         showResult($("create-result"), message, true);
         return;
       }
+      if (state.botTargets.length > 10) {
+        const message = "目标机器人最多 10 个";
+        showBotError([message]);
+        showResult($("create-result"), message, true);
+        return;
+      }
       targetConfig = buildBotTargetConfig();
     } else {
       targets = selectedTargetChannels();
@@ -2105,6 +2165,10 @@
       }
       if (!targets.length) {
         showResult($("create-result"), "请填写并解析至少一个目标频道", true);
+        return;
+      }
+      if (targets.length > 10) {
+        showResult($("create-result"), "目标频道最多 10 个", true);
         return;
       }
     }

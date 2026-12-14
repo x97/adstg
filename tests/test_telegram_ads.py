@@ -12,6 +12,7 @@ from app.channel_tool.ads_service import (
     AdsService,
     build_user_target_payload,
     normalize_user_target,
+    parse_target_bots,
     parse_target_channels,
 )
 from app.channel_tool.service import ToolError
@@ -620,6 +621,18 @@ def test_normalize_user_target_and_payload() -> None:
                 "exclude_political_channels": True,
             }
         )
+
+
+def test_target_channels_and_bots_are_limited_to_ten() -> None:
+    channels = "\n".join(f"@channel_{index:02d}" for index in range(10))
+    assert len(parse_target_channels(channels)) == 10
+    with pytest.raises(ToolError):
+        parse_target_channels(channels + "\n@channel_10")
+
+    bots = "\n".join(f"@bot_{index:02d}" for index in range(10))
+    assert len(parse_target_bots(bots)) == 10
+    with pytest.raises(ToolError):
+        parse_target_bots(bots + "\n@bot_10")
 
 
 def test_parse_target_channels() -> None:
