@@ -16,11 +16,7 @@ from app.channel_tool.portal_bot import (
 
 
 def test_portal_bot_welcome_text() -> None:
-    assert (
-        welcome_text("小明", "12.5", "https://www.adstg.org")
-        == "你好：小明\n账户余额：12.5 TON"
-        "\n\n电脑端浏览器打开 https://www.adstg.org，操作更流畅"
-    )
+    assert welcome_text("小明", "12.5") == "你好：小明\n账户余额：12.5 TON"
     assert welcome_text("小明", "0") == "你好：小明\n账户余额：0 TON"
 
 
@@ -90,11 +86,7 @@ def test_portal_bot_answers_start_with_name_and_balance() -> None:
     assert len(bot.sent) == 1
     sent = bot.sent[0]
     assert sent["chat_id"] == 7
-    assert (
-        sent["text"]
-        == "你好：小明\n账户余额：12.5 TON"
-        "\n\n电脑端浏览器打开 https://www.adstg.org，操作更流畅"
-    )
+    assert sent["text"] == "你好：小明\n账户余额：12.5 TON"
     buttons = [
         button
         for row in sent["reply_markup"].inline_keyboard

@@ -38,13 +38,8 @@ POLL_REQUEST_TIMEOUT = 15
 MAX_POLL_BACKOFF = 15
 
 
-def welcome_text(
-    name: str, balance: str, website_url: str = ""
-) -> str:
-    text = f"你好：{name}\n账户余额：{balance} TON"
-    if website_url:
-        text += f"\n\n电脑端浏览器打开 {website_url}，操作更流畅"
-    return text
+def welcome_text(name: str, balance: str) -> str:
+    return f"你好：{name}\n账户余额：{balance} TON"
 
 
 def welcome_keyboard(
@@ -234,9 +229,7 @@ class PortalBotRuntime:
         try:
             await bot.send_message(
                 chat_id=message.chat.id,
-                text=welcome_text(
-                    _display_name(message, row), balance, website_url
-                ),
+                text=welcome_text(_display_name(message, row), balance),
                 reply_markup=keyboard,
                 parse_mode=None,
             )
