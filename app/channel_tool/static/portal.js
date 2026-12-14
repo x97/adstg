@@ -583,7 +583,7 @@
       for (const channel of data.channels || []) {
         const key = targetKey(channel);
         if (!key || known.has(key)) continue;
-        if (state.resolvedTargets.length >= 10) {
+        if (state.resolvedTargets.length >= 20) {
           skipped.push(channel);
           continue;
         }
@@ -602,7 +602,7 @@
           .filter(Boolean);
         targetErrors.push({
           channel: names.join("、"),
-          message: "目标频道最多 10 个",
+          message: "目标频道最多 20 个",
         });
       }
       state.targetErrors = targetErrors;
@@ -626,7 +626,7 @@
         toast(`已解析 ${accepted} 个目标频道`, "success");
       } else if (skipped.length) {
         input.value = remainingChannels.join("\n");
-        toast("目标频道最多 10 个", "error");
+        toast("目标频道最多 20 个", "error");
       } else if (errors.length) {
         toast("频道解析失败，请检查链接", "error");
       }
@@ -1377,7 +1377,7 @@
       for (const bot of data.channels || []) {
         const key = targetKey(bot);
         if (!key || known.has(key)) continue;
-        if (state.botTargets.length >= 10) {
+        if (state.botTargets.length >= 20) {
           skipped.push(bot);
           continue;
         }
@@ -1396,7 +1396,7 @@
           .filter(Boolean);
         botErrors.push({
           channel: names.join("、"),
-          message: "目标机器人最多 10 个",
+          message: "目标机器人最多 20 个",
         });
       }
       state.botErrors = botErrors;
@@ -1420,7 +1420,7 @@
         toast(`已解析 ${accepted} 个目标机器人`, "success");
       } else if (skipped.length) {
         input.value = remainingBots.join("\n");
-        toast("目标机器人最多 10 个", "error");
+        toast("目标机器人最多 20 个", "error");
       } else if (errors.length) {
         toast("机器人解析失败，请检查链接", "error");
       }
@@ -2150,8 +2150,8 @@
         showResult($("create-result"), message, true);
         return;
       }
-      if (state.botTargets.length > 10) {
-        const message = "目标机器人最多 10 个";
+      if (state.botTargets.length > 20) {
+        const message = "目标机器人最多 20 个";
         showBotError([message]);
         showResult($("create-result"), message, true);
         return;
@@ -2167,8 +2167,8 @@
         showResult($("create-result"), "请填写并解析至少一个目标频道", true);
         return;
       }
-      if (targets.length > 10) {
-        showResult($("create-result"), "目标频道最多 10 个", true);
+      if (targets.length > 20) {
+        showResult($("create-result"), "目标频道最多 20 个", true);
         return;
       }
     }

@@ -623,16 +623,16 @@ def test_normalize_user_target_and_payload() -> None:
         )
 
 
-def test_target_channels_and_bots_are_limited_to_ten() -> None:
-    channels = "\n".join(f"@channel_{index:02d}" for index in range(10))
-    assert len(parse_target_channels(channels)) == 10
+def test_target_channels_and_bots_are_limited_to_twenty() -> None:
+    channels = "\n".join(f"@channel_{index:02d}" for index in range(20))
+    assert len(parse_target_channels(channels)) == 20
     with pytest.raises(ToolError):
-        parse_target_channels(channels + "\n@channel_10")
+        parse_target_channels(channels + "\n@channel_20")
 
-    bots = "\n".join(f"@bot_{index:02d}" for index in range(10))
-    assert len(parse_target_bots(bots)) == 10
+    bots = "\n".join(f"@bot_{index:02d}" for index in range(20))
+    assert len(parse_target_bots(bots)) == 20
     with pytest.raises(ToolError):
-        parse_target_bots(bots + "\n@bot_10")
+        parse_target_bots(bots + "\n@bot_20")
 
 
 def test_parse_target_channels() -> None:
