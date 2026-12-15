@@ -681,7 +681,15 @@ button { cursor: pointer; }
   font-size: 13px;
 }
 .budget-calc-row strong { color: var(--p-text); }
-.budget-calc .row.end { display: flex; justify-content: flex-end; gap: 8px; }
+.budget-calc-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  gap: 10px;
+  margin-top: 6px;
+  padding-top: 14px;
+  border-top: 1px solid var(--p-line);
+}
+.budget-calc-actions .portal-btn { min-height: 46px; font-size: 13.5px; border-radius: 12px; }
 
 .cost-box { margin-top: 6px; padding: 15px 16px; border: 1px solid var(--p-line); border-radius: 13px; background: rgba(255, 255, 255, 0.72); }
 .cost-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; color: var(--p-muted); font-size: 11.5px; }
