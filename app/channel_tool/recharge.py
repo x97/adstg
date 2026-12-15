@@ -437,6 +437,10 @@ class RechargeService:
     ) -> dict[str, Any] | None:
         if str(tx.get("to") or "") != wallet:
             return None
+        # TronGrid's trc20 history also returns Approval events; they share
+        # the USDT contract/from/to/value layout but move no tokens.
+        if str(tx.get("type") or "").strip().lower() != "transfer":
+            return None
         token = tx.get("token_info") or {}
         if not isinstance(token, dict):
             return None

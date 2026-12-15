@@ -251,7 +251,17 @@ def test_poll_payments_matches_credits_once_and_notifies(
         token = {"address": USDT_CONTRACT, "decimals": 6, "symbol": "USDT"}
         transactions = [
             {
+                "transaction_id": "tx-approval",
+                "type": "Approval",
+                "to": WALLET,
+                "from": "TPayer0",
+                "token_info": token,
+                "value": str(amount_value),
+                "block_timestamp": early_ts,
+            },
+            {
                 "transaction_id": "tx-wrong-contract",
+                "type": "Transfer",
                 "to": WALLET,
                 "from": "TPayer1",
                 "token_info": {
@@ -263,6 +273,7 @@ def test_poll_payments_matches_credits_once_and_notifies(
             },
             {
                 "transaction_id": "tx-wrong-amount",
+                "type": "Transfer",
                 "to": WALLET,
                 "from": "TPayer2",
                 "token_info": token,
@@ -271,6 +282,7 @@ def test_poll_payments_matches_credits_once_and_notifies(
             },
             {
                 "transaction_id": "tx-early",
+                "type": "Transfer",
                 "to": WALLET,
                 "from": "TPayer3",
                 "token_info": token,
@@ -279,6 +291,7 @@ def test_poll_payments_matches_credits_once_and_notifies(
             },
             {
                 "transaction_id": "tx-wrong-to",
+                "type": "Transfer",
                 "to": WALLET_2,
                 "from": "TPayer4",
                 "token_info": token,
@@ -287,6 +300,7 @@ def test_poll_payments_matches_credits_once_and_notifies(
             },
             {
                 "transaction_id": "tx-ok",
+                "type": "Transfer",
                 "to": WALLET,
                 "from": "TPayer5",
                 "token_info": token,
