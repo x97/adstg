@@ -29,14 +29,14 @@ def test_portal_bot_welcome_keyboard_has_miniapp_and_support() -> None:
     assert keyboard is not None
     buttons = [button for row in keyboard.inline_keyboard for button in row]
     assert [button.text for button in buttons] == [
-        "启动小程序",
-        "电脑访问",
-        "联系客服",
+        "💬 联系客服",
+        "💻 电脑访问",
+        "🚀 启动小程序",
     ]
-    assert buttons[0].url == "https://t.me/adstgorgbot/miniapp"
+    assert buttons[0].url == "https://t.me/adstgkf"
     assert buttons[1].callback_data == "desktop"
     assert buttons[1].url is None
-    assert buttons[2].url == "https://t.me/adstgkf"
+    assert buttons[2].url == "https://t.me/adstgorgbot/miniapp"
 
 
 def test_portal_bot_welcome_keyboard_can_be_empty() -> None:
@@ -109,14 +109,14 @@ def test_portal_bot_answers_start_with_name_and_balance() -> None:
         for button in row
     ]
     assert [button.text for button in buttons] == [
-        "启动小程序",
-        "电脑访问",
-        "联系客服",
+        "💬 联系客服",
+        "💻 电脑访问",
+        "🚀 启动小程序",
     ]
-    assert buttons[0].url == "https://t.me/adstgorgbot/miniapp"
+    assert buttons[0].url == "https://t.me/adstgkf"
     assert buttons[1].callback_data == "desktop"
     assert buttons[1].url is None
-    assert buttons[2].url == "https://t.me/adstgkf"
+    assert buttons[2].url == "https://t.me/adstgorgbot/miniapp"
 
 
 def test_portal_bot_desktop_button_sends_browser_hint() -> None:

@@ -59,20 +59,27 @@ def welcome_keyboard(
     recharge_enabled: bool = False,
 ) -> InlineKeyboardMarkup | None:
     rows: list[list[InlineKeyboardButton]] = []
-    if miniapp_url:
-        rows.append(
-            [InlineKeyboardButton(text="启动小程序", url=miniapp_url)]
-        )
+    top_row: list[InlineKeyboardButton] = []
     if recharge_enabled:
-        rows.append(
-            [InlineKeyboardButton(text="充值", callback_data="recharge:menu")]
-        )
-    if website_url:
-        rows.append(
-            [InlineKeyboardButton(text="电脑访问", callback_data="desktop")]
+        top_row.append(
+            InlineKeyboardButton(
+                text="💰 充值", callback_data="recharge:menu"
+            )
         )
     if support_url:
-        rows.append([InlineKeyboardButton(text="联系客服", url=support_url)])
+        top_row.append(
+            InlineKeyboardButton(text="💬 联系客服", url=support_url)
+        )
+    if top_row:
+        rows.append(top_row)
+    if website_url:
+        rows.append(
+            [InlineKeyboardButton(text="💻 电脑访问", callback_data="desktop")]
+        )
+    if miniapp_url:
+        rows.append(
+            [InlineKeyboardButton(text="🚀 启动小程序", url=miniapp_url)]
+        )
     if not rows:
         return None
     return InlineKeyboardMarkup(inline_keyboard=rows)
