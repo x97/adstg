@@ -3090,8 +3090,12 @@
         actions.append(remove);
       }
     } else {
-      if (needsBudget) {
-        const addBudget = el("button", "portal-btn primary small", "增加预算");
+      if (order.can_add_budget) {
+        const addBudget = el(
+          "button",
+          `portal-btn small ${needsBudget ? "primary" : "soft"}`,
+          "追加预算"
+        );
         addBudget.type = "button";
         addBudget.addEventListener("click", () =>
           openOrderBudgetDialog(order)
@@ -3590,7 +3594,7 @@
       ? "点击追加预算"
       : budgetUnavailableMessage(order);
     $("order-page-budget-sub").textContent = permissions.budget
-      ? "点击追加预算"
+      ? "＋ 点击追加预算"
       : "当前状态不可追加";
     const budgetHint = $("order-page-budget-hint");
     budgetHint.hidden = permissions.budget;
