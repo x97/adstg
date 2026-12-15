@@ -181,6 +181,7 @@ def test_create_order_unique_amounts_reuse_rotation_and_limits(
         reused = await service.create_order(int(user1["id"]), "10.00")
         assert reused["id"] == first["id"]
         assert reused["pay_amount_usdt"] == first["pay_amount_usdt"]
+        assert reused["expires_at"] == first["expires_at"]
 
         second = await service.create_order(int(user2["id"]), "10")
         assert second["id"] != first["id"]
@@ -202,6 +203,39 @@ def test_create_order_unique_amounts_reuse_rotation_and_limits(
         old_row = await store.get_portal_recharge_order(int(first["id"]))
         assert old_row is not None and old_row["status"] == "expired"
         await service.close()
+
+    asyncio.run(run())
+
+
+def test_reusing_pending_order_refreshes_expiry(tmp_path: Any) -> None:
+    settings = _settings(tmp_path)
+    store = ChannelStore(settings.channel_tool_db_path)
+
+    async def run() -> None:
+        await store.init()
+        user = await store.upsert_portal_user(tg_user_id=19)
+        common = {
+            "user_id": int(user["id"]),
+            "base_amount_usdt": "100",
+            "rate_ton_per_usdt": "1.99",
+            "market_price_usdt": "0.5",
+            "markup_percent": "0.5",
+            "ton_amount": "199",
+            "wallets": [WALLET],
+            "ttl_minutes": 15,
+        }
+        order = await store.create_portal_recharge_order(
+            **common, now="2026-12-15T00:00:00+00:00"
+        )
+        assert order["expires_at"] == "2026-12-15T00:15:00+00:00"
+        reused = await store.create_portal_recharge_order(
+            **common, now="2026-12-15T00:10:00+00:00"
+        )
+        assert reused["id"] == order["id"]
+        assert reused["pay_amount_usdt"] == order["pay_amount_usdt"]
+        assert reused["wallet_address"] == order["wallet_address"]
+        assert reused["expires_at"] == "2026-12-15T00:25:00+00:00"
+        assert reused["created_at"] == "2026-12-15T00:00:00+00:00"
 
     asyncio.run(run())
 

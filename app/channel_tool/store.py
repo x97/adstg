@@ -2831,8 +2831,21 @@ class ChannelStore:
                     (int(user_id), base_amount_usdt, now_iso),
                 ).fetchone()
                 if existing is not None:
+                    # Selecting the same amount again refreshes the pending
+                    # order's expiry window while keeping its locked quote,
+                    # wallet and unique pay amount.
+                    self._conn.execute(
+                        "UPDATE portal_recharge_orders SET expires_at = ?, "
+                        "updated_at = ? WHERE id = ? AND status = 'pending'",
+                        (expires_at, now_iso, int(existing["id"])),
+                    )
+                    refreshed = self._conn.execute(
+                        "SELECT * FROM portal_recharge_orders WHERE id = ?",
+                        (int(existing["id"]),),
+                    ).fetchone()
                     self._conn.commit()
-                    return dict(existing)
+                    assert refreshed is not None
+                    return dict(refreshed)
 
                 count_row = self._conn.execute(
                     "SELECT COUNT(*) AS total FROM portal_recharge_orders "
