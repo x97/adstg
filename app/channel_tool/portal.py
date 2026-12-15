@@ -751,10 +751,22 @@ class PortalService:
 
     # ---- review-rate limits ----------------------------------------------
 
-    def _link_ad_limit_message(self, limit: int) -> str:
+    @staticmethod
+    def _link_display_name(link: dict[str, Any]) -> str:
+        return str(
+            link.get("title") or link.get("username") or link.get("id") or ""
+        ).strip()
+
+    def _link_ad_limit_message(self, limit: int, link_name: str = "") -> str:
+        clean_name = (link_name or "").strip()
+        if clean_name:
+            return (
+                f"该链接 {clean_name} 已创建 {limit} 条广告达到上限，"
+                "请删除一条该链接的广告再尝试"
+            )
         return (
-            f"该推广链接最多可创建 {limit} 条广告（不含已删除），"
-            "想要再创建请先删除一条已有广告"
+            f"该链接已创建 {limit} 条广告达到上限，"
+            "请删除一条该链接的广告再尝试"
         )
 
     def _local_time(self, value: datetime) -> str:
@@ -1189,6 +1201,7 @@ class PortalService:
                 status=400,
             )
         ad_limit = int(self._settings.portal_max_ads_per_link or 0)
+        link_name = self._link_display_name(link)
         if ad_limit > 0:
             ad_count = await self._store.count_portal_link_ads(
                 user_id, int(link["id"])
@@ -1196,7 +1209,7 @@ class PortalService:
             if ad_count >= ad_limit:
                 raise ToolError(
                     "PORTAL_LINK_AD_LIMIT",
-                    self._link_ad_limit_message(ad_limit),
+                    self._link_ad_limit_message(ad_limit, link_name),
                     status=400,
                 )
 
@@ -1281,7 +1294,7 @@ class PortalService:
             await self._release_action(event)
             raise ToolError(
                 "PORTAL_LINK_AD_LIMIT",
-                self._link_ad_limit_message(exc.limit),
+                self._link_ad_limit_message(exc.limit, link_name),
                 status=400,
             ) from None
         except Exception:
@@ -2062,7 +2075,9 @@ class PortalService:
                     if ad_count >= ad_limit:
                         raise ToolError(
                             "PORTAL_LINK_AD_LIMIT",
-                            self._link_ad_limit_message(ad_limit),
+                            self._link_ad_limit_message(
+                                ad_limit, self._link_display_name(link)
+                            ),
                             status=400,
                         )
         if all(

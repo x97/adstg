@@ -390,6 +390,8 @@ button { cursor: pointer; }
 }
 .create-link:hover { border-color: var(--p-line-strong); transform: translateY(-1px); }
 .create-link.selected { border-color: rgba(47, 143, 245, 0.5); background: var(--p-mint-soft); }
+.create-link.full { border-color: rgba(192, 38, 63, 0.35); }
+.create-link-body small.link-limit-text { color: #c0263f; font-weight: 600; }
 .create-link input { position: absolute; opacity: 0; pointer-events: none; }
 .link-kind { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--p-blue-soft); color: var(--p-blue); flex-shrink: 0; }
 .link-kind svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
@@ -403,6 +405,7 @@ button { cursor: pointer; }
 
 .create-link-detail { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; padding: 11px 13px; border: 1px dashed var(--p-line-strong); border-radius: 11px; color: var(--p-muted); font-size: 11px; line-height: 1.6; }
 .create-link-detail strong { color: var(--p-muted-strong); font-weight: 600; }
+.link-limit-warning { flex-basis: 100%; margin: 4px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--p-danger-soft); color: #c0263f; font-size: 11px; line-height: 1.5; }
 .channel-chip { padding: 3px 8px; border-radius: 6px; background: rgba(47, 128, 237, 0.1); color: #1f6fd0; font-size: 10.5px; }
 
 .target-parse-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; flex-wrap: wrap; }

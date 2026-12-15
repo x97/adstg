@@ -451,6 +451,27 @@
     }
   }
 
+  function maxAdsPerLink() {
+    return Number((state.config && state.config.max_ads_per_link) || 0);
+  }
+
+  function linkDisplayName(link) {
+    return String((link && (link.title || link.username || link.id)) || "").trim();
+  }
+
+  function linkReachedAdLimit(link) {
+    const maxAds = maxAdsPerLink();
+    return Boolean(maxAds > 0 && link && Number(link.ad_count || 0) >= maxAds);
+  }
+
+  function linkAdLimitMessage(link) {
+    const maxAds = maxAdsPerLink();
+    const name = linkDisplayName(link);
+    return name
+      ? `该链接 ${name} 已创建 ${maxAds} 条广告达到上限，请删除一条该链接的广告再尝试`
+      : `该链接已创建 ${maxAds} 条广告达到上限，请删除一条该链接的广告再尝试`;
+  }
+
   function renderLinks() {
     const box = $("create-links");
     box.replaceChildren();
@@ -476,15 +497,23 @@
       body.append(el("small", null, link.entity_id
         ? `ID ${link.entity_id}`
         : "平台已审核链接"));
-      const maxAds = Number((state.config && state.config.max_ads_per_link) || 0);
+      const maxAds = maxAdsPerLink();
       if (maxAds > 0) {
+        const reached = linkReachedAdLimit(link);
         body.append(
-          el("small", null, `已创建 ${Number(link.ad_count || 0)}/${maxAds} 条广告（不含已删除）`)
+          el(
+            "small",
+            reached ? "link-limit-text" : null,
+            reached
+              ? `已创建 ${maxAds}/${maxAds} 条广告（已达上限）`
+              : `已创建 ${Number(link.ad_count || 0)}/${maxAds} 条广告（不含已删除）`
+          )
         );
       }
       const check = el("span", "create-link-check");
       append(card, input, icon, body, check);
       card.classList.toggle("selected", link.id === state.selectedLinkId);
+      card.classList.toggle("full", linkReachedAdLimit(link));
       box.append(card);
     }
     renderLinkDetail();
@@ -546,6 +575,11 @@
     }
     if (link.description) {
       box.append(el("span", null, ` · ${link.description}`));
+    }
+    if (linkReachedAdLimit(link)) {
+      box.append(
+        el("p", "link-limit-warning", linkAdLimitMessage(link))
+      );
     }
   }
 
@@ -1741,10 +1775,10 @@
     $("create-budget").min = String(config.min_budget_gram || "1");
     const limitHint = $("create-links-limit-hint");
     if (limitHint) {
-      const maxAds = Number(config.max_ads_per_link || 0);
+      const maxAds = maxAdsPerLink();
       limitHint.hidden = !(maxAds > 0);
       if (maxAds > 0) {
-        limitHint.textContent = `每个推广链接最多创建 ${maxAds} 条广告（不含已删除），达到上限后请先删除一条`;
+        limitHint.textContent = `每个推广链接最多创建 ${maxAds} 条广告（不含已删除），达到上限后请删除一条该链接的广告再尝试`;
       }
     }
     const contact = $("create-links-contact");
@@ -2193,6 +2227,12 @@
     const config = state.config || {};
     if (!link) {
       showResult($("create-result"), "请先选择一个推广链接", true);
+      return;
+    }
+    if (linkReachedAdLimit(link)) {
+      const message = linkAdLimitMessage(link);
+      showResult($("create-result"), message, true);
+      toast(message, "error");
       return;
     }
     if (!title) {

@@ -1455,6 +1455,7 @@ async def test_portal_link_ad_limit_blocks_until_deleted(
         with pytest.raises(ToolError) as error:
             await _create_portal_order(service, user, link, budget="1")
         assert error.value.code == "PORTAL_LINK_AD_LIMIT"
+        assert "测试频道" in error.value.message
         assert "2 条" in error.value.message
         assert "删除" in error.value.message
         await service.order_action(
