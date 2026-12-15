@@ -1178,14 +1178,27 @@ button { cursor: pointer; }
 .preview-dialog-body .preview-tips { display: none; }
 .preview-dialog-body .tg-preview { max-width: none; }
 
-.recharge-dialog { width: min(460px, calc(100% - 28px)); }
 .recharge-body { display: flex; flex-direction: column; gap: 14px; }
 .recharge-copy { margin: 0; color: var(--p-muted-strong); font-size: 13px; line-height: 1.7; }
-.recharge-rate-line { margin: 0; color: var(--p-muted-strong); font-size: 13px; }
-.recharge-rate-line strong { color: var(--p-text); font-size: 15px; }
-.recharge-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.recharge-panel { display: flex; flex-direction: column; gap: 16px; max-width: 760px; }
+#recharge-auto, #recharge-manual { display: flex; flex-direction: column; gap: 14px; }
+.recharge-rate-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 18px 20px;
+  border: 1px solid rgba(47, 143, 245, 0.3);
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 92% 10%, rgba(47, 143, 245, 0.18), transparent 45%),
+    linear-gradient(135deg, rgba(237, 247, 255, 0.96), rgba(224, 241, 255, 0.82));
+}
+.recharge-rate-label { color: var(--p-muted-strong); font-size: 12px; font-weight: 600; }
+.recharge-rate-card strong { color: #1d5fa8; font-size: clamp(22px, 3vw, 30px); letter-spacing: -0.02em; line-height: 1.2; }
+.recharge-rate-updated { color: var(--p-muted); font-size: 11px; }
+.recharge-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 9px; }
 .recharge-amount-btn {
-  min-height: 42px;
+  min-height: 44px;
   border: 1px solid rgba(47, 143, 245, 0.28);
   border-radius: 11px;
   background: rgba(255, 255, 255, 0.82);
@@ -1196,6 +1209,7 @@ button { cursor: pointer; }
   transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
 }
 .recharge-amount-btn:hover { border-color: rgba(47, 143, 245, 0.55); background: var(--p-mint-soft); transform: translateY(-1px); }
+.recharge-amount-btn.selected { border-color: rgba(47, 143, 245, 0.72); background: var(--p-mint-soft); color: #1d5fa8; box-shadow: 0 0 0 2px rgba(47, 143, 245, 0.1); }
 .recharge-custom-row { display: flex; gap: 8px; }
 .recharge-custom-row input {
   flex: 1;
@@ -1210,11 +1224,25 @@ button { cursor: pointer; }
 }
 .recharge-custom-row input:focus { border-color: rgba(47, 143, 245, 0.5); box-shadow: 0 0 0 3px rgba(47, 143, 245, 0.08); }
 .recharge-custom-row .portal-btn { min-height: 40px; flex: 0 0 auto; }
+.recharge-preview {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 15px;
+  border: 1px solid rgba(47, 143, 245, 0.22);
+  border-radius: 12px;
+  background: rgba(240, 248, 255, 0.75);
+  color: var(--p-muted-strong);
+  font-size: 12.5px;
+}
+.recharge-preview strong { color: #1d5fa8; font-size: 18px; letter-spacing: -0.01em; }
+.recharge-preview small { color: var(--p-muted); font-size: 11px; margin-left: auto; }
 .recharge-order {
   display: flex;
   flex-direction: column;
   gap: 11px;
-  padding: 15px;
+  padding: 16px;
   border: 1px solid rgba(47, 143, 245, 0.26);
   border-radius: 14px;
   background: rgba(240, 248, 255, 0.78);
@@ -1225,6 +1253,8 @@ button { cursor: pointer; }
 .recharge-status.expired { color: #b4233c; }
 .recharge-order-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 12.5px; color: var(--p-muted-strong); }
 .recharge-order-row strong { color: var(--p-text); font-size: 14px; }
+.recharge-order-row.highlight { padding-top: 4px; }
+.recharge-order-row.highlight strong { color: #1d5fa8; font-size: 19px; letter-spacing: -0.01em; }
 .recharge-address-box {
   display: flex;
   flex-direction: column;
@@ -1244,6 +1274,21 @@ button { cursor: pointer; }
 .recharge-history-status { font-style: normal; font-size: 11px; color: var(--p-muted); }
 .recharge-history-status.status-paid { color: #0f7a4f; }
 .recharge-history-status.status-expired { color: #b4233c; }
+.recharge-help {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px dashed rgba(47, 143, 245, 0.32);
+  border-radius: 13px;
+  background: rgba(247, 251, 255, 0.82);
+}
+.recharge-help > div { display: flex; flex-direction: column; gap: 3px; }
+.recharge-help strong { font-size: 13px; }
+.recharge-help p { margin: 0; color: var(--p-muted-strong); font-size: 12px; line-height: 1.6; }
+.recharge-help .portal-btn { flex: 0 0 auto; text-decoration: none; }
 .recharge-support {
   margin: 0;
   padding: 13px 15px;

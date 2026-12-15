@@ -139,6 +139,9 @@
     currentOrder: null,
     orderPageOrder: null,
     orderBudgetOrder: null,
+    rechargeConfig: null,
+    rechargeAmount: "",
+    rechargePreviewTon: null,
     rechargeOrders: [],
     rechargeOrder: null,
     rechargePollTimer: null,
@@ -281,6 +284,8 @@
     $("header-balance").textContent = text;
     $("dashboard-balance").textContent = fmtMoney(state.balance);
     $("transactions-balance").textContent = text;
+    const rechargeBalance = $("recharge-balance");
+    if (rechargeBalance) rechargeBalance.textContent = text;
     $("cost-balance").textContent = text;
     updateCost();
   }
@@ -4128,6 +4133,7 @@
 
   async function showPortalView(name) {
     if (name !== "order") state.orderPageOrder = null;
+    if (name !== "recharge") stopRechargeTimers();
     if (name === "create" && !state.config) {
       await loadDashboard(false);
     }
@@ -4141,6 +4147,8 @@
     }
     if (name === "dashboard") {
       await loadDashboard(false);
+    } else if (name === "recharge") {
+      await loadRecharge();
     } else if (name === "create") {
       await loadLinks();
       updateCreateConfig();
@@ -4197,9 +4205,11 @@
       : "Gram 与 TON 1:1 计价 · 在线充值暂未开放，请联系客服充值";
   }
 
-  function renderRechargeFallback() {
+  function updateRechargeSupportLinks() {
     const config = state.config || {};
     const username = String(config.support_username || "").replace(/^@/, "");
+    const url =
+      config.support_url || (username ? `https://t.me/${username}` : "");
     const support = $("recharge-support");
     const contact = $("recharge-contact");
     const empty = $("recharge-empty");
@@ -4207,7 +4217,7 @@
       support.textContent = `客服：@${username}`;
       support.hidden = false;
       contact.hidden = false;
-      contact.href = config.support_url || `https://t.me/${username}`;
+      contact.href = url;
       empty.hidden = true;
     } else {
       support.hidden = true;
@@ -4215,10 +4225,81 @@
       contact.removeAttribute("href");
       empty.hidden = false;
     }
+    const help = $("recharge-help-contact");
+    if (help) {
+      help.href = url || "#";
+      help.hidden = !url;
+      help.textContent = username ? `联系客服 @${username}` : "联系客服";
+    }
+  }
+
+  function renderRechargeFallback() {
+    updateRechargeSupportLinks();
     $("recharge-auto").hidden = true;
     $("recharge-manual").hidden = false;
+    $("recharge-help").hidden = true;
     $("recharge-subtitle").textContent = "在线充值暂未开放，请联系客服充值。";
     stopRechargeTimers();
+  }
+
+  function syncRechargeSelectedButton() {
+    for (const button of document.querySelectorAll(".recharge-amount-btn")) {
+      button.classList.toggle(
+        "selected",
+        button.dataset.amount === state.rechargeAmount
+      );
+    }
+  }
+
+  function updateRechargePreview(overrideTon = null) {
+    const box = $("recharge-preview");
+    if (!box) return;
+    const config = state.rechargeConfig || {};
+    const rate = Number(config.rate_ton_per_usdt || 0);
+    const amount = Number(state.rechargeAmount);
+    let ton = null;
+    if (
+      overrideTon !== null &&
+      overrideTon !== undefined &&
+      Number.isFinite(Number(overrideTon))
+    ) {
+      ton = Number(overrideTon);
+    } else if (
+      Number.isFinite(rate) &&
+      rate > 0 &&
+      Number.isFinite(amount) &&
+      amount > 0
+    ) {
+      ton = Number((amount * rate).toFixed(9));
+    }
+    if (ton === null || !Number.isFinite(ton) || ton <= 0) {
+      box.hidden = true;
+      return;
+    }
+    $("recharge-preview-ton").textContent = `${fmtMoney(ton, 9)} TON`;
+    $("recharge-preview-detail").textContent =
+      Number.isFinite(amount) && amount > 0
+        ? `${fmtMoney(amount, 2)} USDT`
+        : "";
+    box.hidden = false;
+  }
+
+  function selectRechargeAmount(amount, create = false) {
+    state.rechargeAmount = String(amount ?? "").trim();
+    syncRechargeSelectedButton();
+    updateRechargePreview();
+    if (create) {
+      void createRechargeOrder(state.rechargeAmount);
+    }
+  }
+
+  function submitRechargeCustom() {
+    const input = $("recharge-custom-input");
+    const value = String(input.value || "").trim();
+    state.rechargeAmount = value;
+    syncRechargeSelectedButton();
+    updateRechargePreview();
+    void createRechargeOrder(value);
   }
 
   function renderRechargeHistory(orders) {
@@ -4325,6 +4406,11 @@
     $("recharge-order-address").textContent = order.wallet_address || "";
     $("recharge-copy").disabled = status !== "pending";
     $("recharge-new-order").hidden = status === "pending";
+    state.rechargeAmount = String(
+      order.base_amount_usdt || state.rechargeAmount || ""
+    );
+    syncRechargeSelectedButton();
+    updateRechargePreview(order.ton_amount);
     if (status === "pending") {
       startRechargeTimers();
     } else {
@@ -4339,23 +4425,33 @@
       renderRechargeFallback();
       return;
     }
+    state.rechargeConfig = config;
     $("recharge-auto").hidden = false;
     $("recharge-manual").hidden = true;
+    $("recharge-help").hidden = false;
+    updateRechargeSupportLinks();
     $("recharge-subtitle").textContent = "USDT（TRC20）自动充值 TON";
     const rate = String(config.rate_ton_per_usdt || "").trim();
     $("recharge-rate").textContent = rate
       ? `1 USDT = ${rate} TON`
       : "暂未更新";
+    $("recharge-rate-updated").textContent = config.rate_updated_at
+      ? `更新于 ${fmtTime(config.rate_updated_at)}`
+      : "";
     const presets = $("recharge-presets");
     presets.replaceChildren();
     for (const amount of config.presets || []) {
       const button = el("button", "recharge-amount-btn", `${amount} USDT`);
       button.type = "button";
-      button.addEventListener("click", () => void createRechargeOrder(amount));
+      button.dataset.amount = String(amount);
+      button.addEventListener("click", () =>
+        selectRechargeAmount(amount, true)
+      );
       presets.append(button);
     }
     const input = $("recharge-custom-input");
     input.placeholder = `自定义金额（${config.min_usdt || 1}-${config.max_usdt || 10000} USDT）`;
+    input.value = "";
     state.rechargeOrders = orders || [];
     renderRechargeHistory(state.rechargeOrders);
     const active = state.rechargeOrders.find(
@@ -4365,12 +4461,18 @@
       showRechargeOrder(active);
     } else {
       state.rechargeOrder = null;
+      state.rechargeAmount = "";
+      state.rechargePreviewTon = null;
+      syncRechargeSelectedButton();
+      updateRechargePreview();
       $("recharge-order").hidden = true;
       stopRechargeTimers();
     }
   }
 
   async function loadRecharge() {
+    const error = $("recharge-error");
+    if (error) error.hidden = true;
     try {
       const data = await api("/portal/api/recharge");
       const config = data.config || {};
@@ -4405,6 +4507,7 @@
         order,
         ...state.rechargeOrders.filter((item) => item.id !== order.id),
       ];
+      state.rechargeAmount = String(order.base_amount_usdt || value);
       showRechargeOrder(order);
       renderRechargeHistory(state.rechargeOrders);
       $("recharge-custom-input").value = "";
@@ -4447,20 +4550,6 @@
       }
     }
     toast(copied ? "收款地址已复制" : "复制失败，请手动选择地址复制", copied ? "success" : "error");
-  }
-
-  async function openRechargeDialog() {
-    const dialog = $("recharge-dialog");
-    if (!dialog.open) dialog.showModal();
-    const error = $("recharge-error");
-    if (error) error.hidden = true;
-    await loadRecharge();
-  }
-
-  function closeRechargeDialog() {
-    stopRechargeTimers();
-    const dialog = $("recharge-dialog");
-    if (dialog.open) dialog.close();
   }
 
   function openPreviewDialog() {
@@ -4569,6 +4658,7 @@
     $("create-ai-open").addEventListener("click", openAiDialog);
     openTelegramLink($("create-links-contact"));
     openTelegramLink($("recharge-contact"));
+    openTelegramLink($("recharge-help-contact"));
     $("create-form").addEventListener("submit", submitOrder);
     $("create-copy-exit").addEventListener("click", () => resetCopyMode(true));
 
@@ -4719,23 +4809,24 @@
     });
 
     for (const button of document.querySelectorAll("[data-open-recharge]")) {
-      button.addEventListener("click", openRechargeDialog);
+      button.addEventListener("click", () => {
+        void showPortalView("recharge");
+      });
     }
-    $("recharge-dialog-close").addEventListener("click", closeRechargeDialog);
-    $("recharge-dialog").addEventListener("click", (event) => {
-      if (event.target === $("recharge-dialog")) closeRechargeDialog();
-    });
-    $("recharge-dialog").addEventListener("cancel", (event) => {
-      event.preventDefault();
-      closeRechargeDialog();
-    });
     $("recharge-custom-submit").addEventListener("click", () => {
-      void createRechargeOrder($("recharge-custom-input").value);
+      submitRechargeCustom();
+    });
+    $("recharge-custom-input").addEventListener("input", (event) => {
+      state.rechargeAmount = String(event.currentTarget.value || "").trim();
+      syncRechargeSelectedButton();
+      updateRechargePreview();
+      const error = $("recharge-error");
+      if (error) error.hidden = true;
     });
     $("recharge-custom-input").addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
-        void createRechargeOrder(event.currentTarget.value);
+        submitRechargeCustom();
       }
     });
     $("recharge-copy").addEventListener("click", () => {
@@ -4744,11 +4835,14 @@
     $("recharge-new-order").addEventListener("click", () => {
       stopRechargeTimers();
       state.rechargeOrder = null;
+      state.rechargeAmount = "";
+      state.rechargePreviewTon = null;
       $("recharge-order").hidden = true;
       $("recharge-custom-input").value = "";
+      syncRechargeSelectedButton();
+      updateRechargePreview();
       const error = $("recharge-error");
       if (error) error.hidden = true;
-      updateRechargeHint();
     });
 
     $("portal-confirm-cancel").addEventListener("click", () =>
@@ -4773,7 +4867,7 @@
     $("ai-balance-cancel").addEventListener("click", closeAiBalanceDialog);
     $("ai-balance-recharge").addEventListener("click", () => {
       closeAiBalanceDialog();
-      openRechargeDialog();
+      void showPortalView("recharge");
     });
     $("ai-balance-dialog").addEventListener("click", (event) => {
       if (event.target === $("ai-balance-dialog")) {

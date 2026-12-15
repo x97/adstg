@@ -102,6 +102,7 @@ def test_rate_refresh_applies_markup_only_to_display(tmp_path: Any) -> None:
         assert config["enabled"] is True
         assert config["rate_ton_per_usdt"] == "1.99"
         assert config["presets"] == ["10", "20", "50", "100", "300"]
+        assert config["ttl_minutes"] == 15
         assert "markup" not in str(config).lower()
 
         user = await store.upsert_portal_user(tg_user_id=1, first_name="A")
@@ -465,7 +466,11 @@ def test_bot_start_marks_interaction_and_recharge_flow(tmp_path: Any) -> None:
                 callback_query=_make_callback(user, "recharge:menu", 77),
             ),
         )
-        assert "请选择充值金额" in bot.sent[-1]["text"]
+        menu_text = bot.sent[-1]["text"]
+        assert "请选择充值金额" in menu_text
+        assert "联系客服充值" in menu_text
+        assert "虚拟货币、微信、支付宝" in menu_text
+        assert "@adstgkf" in menu_text
         menu_buttons = [
             button
             for row_buttons in bot.sent[-1]["reply_markup"].inline_keyboard

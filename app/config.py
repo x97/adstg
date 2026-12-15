@@ -131,7 +131,7 @@ class Settings(BaseSettings):
     )
     recharge_rate_refresh_seconds: int = Field(default=300, ge=30, le=3600)
     recharge_poll_interval_seconds: int = Field(default=20, ge=5, le=300)
-    recharge_order_ttl_minutes: int = Field(default=30, ge=5, le=1440)
+    recharge_order_ttl_minutes: int = Field(default=15, ge=5, le=1440)
     recharge_amounts: str = "10,20,50,100,300"
     recharge_min_usdt: Decimal = Field(default=Decimal("1"), gt=0)
     recharge_max_usdt: Decimal = Field(default=Decimal("10000"), gt=0)

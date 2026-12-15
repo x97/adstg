@@ -458,7 +458,7 @@ class PortalService:
             "max_usdt": "10000",
             "rate_ton_per_usdt": "",
             "rate_updated_at": None,
-            "ttl_minutes": 30,
+            "ttl_minutes": 15,
         }
 
     async def _recharge_config(self) -> dict[str, Any]:

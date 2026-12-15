@@ -78,12 +78,20 @@ def welcome_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def recharge_menu_text(config: dict[str, Any]) -> str:
+def recharge_menu_text(
+    config: dict[str, Any], support_username: str = ""
+) -> str:
     rate = str(config.get("rate_ton_per_usdt") or "").strip()
     lines = ["USDT 充值", "请选择充值金额（USDT）"]
     if rate:
         lines.append(f"当前汇率：1 USDT = {rate} TON")
     lines.append("仅支持 TRC20 网络")
+    lines.append("")
+    lines.append("也可以联系客服充值")
+    lines.append("客服支持虚拟货币、微信、支付宝充值")
+    username = support_username.strip().lstrip("@")
+    if username:
+        lines.append(f"客服：@{username}")
     return "\n".join(lines)
 
 
@@ -140,6 +148,8 @@ def recharge_order_text(order: dict[str, Any]) -> str:
         lines.append("订单已过期，请重新创建。")
     else:
         lines.append("请使用 TRC20 网络并精确转账支付金额，否则无法自动到账。")
+    lines.append("")
+    lines.append("其他充值方式可联系客服（支持虚拟货币、微信、支付宝充值）。")
     return "\n".join(lines)
 
 
@@ -414,7 +424,11 @@ class PortalBotRuntime:
             )
             return
         if not self._recharge_enabled():
-            await self._send_text(bot, chat_id, "自动充值暂未开放，请联系客服。")
+            await self._send_text(
+                bot,
+                chat_id,
+                "自动充值暂未开放，请联系客服（支持虚拟货币、微信、支付宝充值）。",
+            )
             return
         row = await self._ensure_portal_user(user)
         if data == "recharge:menu":
@@ -423,7 +437,7 @@ class PortalBotRuntime:
             await self._send_text(
                 bot,
                 chat_id,
-                recharge_menu_text(config),
+                recharge_menu_text(config, self._support_username()),
                 reply_markup=recharge_amount_keyboard(config),
             )
             return
@@ -505,7 +519,11 @@ class PortalBotRuntime:
         chat_id = int(message.chat.id)
         if not self._recharge_enabled():
             self._awaiting_amount.discard(user_id)
-            await self._send_text(bot, chat_id, "自动充值暂未开放，请联系客服。")
+            await self._send_text(
+                bot,
+                chat_id,
+                "自动充值暂未开放，请联系客服（支持虚拟货币、微信、支付宝充值）。",
+            )
             return
         row = await self._ensure_portal_user(user)
         try:
@@ -557,8 +575,13 @@ class PortalBotRuntime:
             or "https://www.adstg.org"
         )
 
+    def _support_username(self) -> str:
+        return (
+            str(getattr(self._settings, "support_username", "") or "")
+            .strip()
+            .lstrip("@")
+        )
+
     def _support_url(self) -> str:
-        username = str(
-            getattr(self._settings, "support_username", "") or ""
-        ).strip().lstrip("@")
+        username = self._support_username()
         return f"https://t.me/{username}" if username else ""

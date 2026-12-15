@@ -94,8 +94,10 @@ SUPPORT_USERNAME=adstgkf   # 充值客服，不带 @
 和 portal 机器人里可选择 10/20/50/100/300 USDT 或自定义金额。系统每 5 分钟抓取
 一次 USDT→TON/Gram 汇率，展示与下单使用的汇率已包含
 `RECHARGE_RATE_MARKUP_PERCENT`（默认 0.5%）的点差；用户按订单显示的精确支付
-金额转账到 TRC20 地址，后台轮询 TronGrid 确认到账后自动加 TON 余额。未配置钱包
-时「充值」仍引导用户到 `https://t.me/<SUPPORT_USERNAME>` 联系客服手动充值。
+金额转账到 TRC20 地址，后台轮询 TronGrid 确认到账后自动加 TON 余额；订单默认
+15 分钟过期（`RECHARGE_ORDER_TTL_MINUTES`）。未配置钱包时「充值」仍引导用户到
+`https://t.me/<SUPPORT_USERNAME>` 联系客服手动充值；网页和机器人充值页面都会提示
+可以联系客服充值，客服支持虚拟货币、微信、支付宝充值。
 服务器发往 tonapi.io / CoinGecko / TronGrid 的网络如需代理，可设置
 `RECHARGE_API_PROXY`；`TRONGRID_API_KEY` 可选，用于提高 TronGrid 配额。
 

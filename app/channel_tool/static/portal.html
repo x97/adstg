@@ -25,6 +25,7 @@
 
     <nav class="portal-tabs" aria-label="用户中心导航">
       <button type="button" class="portal-tab active" data-portal-view="dashboard">总览</button>
+      <button type="button" class="portal-tab" data-portal-view="recharge">充值</button>
       <button type="button" class="portal-tab" data-portal-view="create">创建投流</button>
       <button type="button" class="portal-tab" data-portal-view="orders">我的投流</button>
       <button type="button" class="portal-tab" data-portal-view="transactions">资金明细</button>
@@ -763,6 +764,75 @@
         <div id="transactions-list" class="transactions-list"></div>
       </section>
     </section>
+
+    <!-- 充值 -->
+    <section id="pv-recharge" class="portal-view" hidden>
+      <div class="portal-welcome compact">
+        <div>
+          <span class="portal-kicker">RECHARGE</span>
+          <h1>账户充值</h1>
+          <p id="recharge-subtitle">USDT（TRC20）自动充值 TON</p>
+        </div>
+        <div class="transactions-balance">
+          <span>可用余额</span>
+          <strong id="recharge-balance">— TON</strong>
+        </div>
+      </div>
+
+      <section class="portal-panel recharge-panel">
+        <div id="recharge-auto" hidden>
+          <div class="recharge-rate-card">
+            <span class="recharge-rate-label">当前汇率</span>
+            <strong id="recharge-rate">—</strong>
+            <span id="recharge-rate-updated" class="recharge-rate-updated"></span>
+          </div>
+          <p class="recharge-copy">选择充值金额后按提示向收款地址转账，到账后自动增加 TON 余额。仅支持 USDT（TRC20）网络。</p>
+          <div id="recharge-presets" class="recharge-presets"></div>
+          <div class="recharge-custom-row">
+            <input id="recharge-custom-input" type="text" inputmode="decimal" placeholder="自定义金额（USDT）" autocomplete="off">
+            <button type="button" id="recharge-custom-submit" class="portal-btn primary small">确定</button>
+          </div>
+          <div id="recharge-preview" class="recharge-preview" hidden>
+            <span>预计到账</span>
+            <strong id="recharge-preview-ton">— TON</strong>
+            <small id="recharge-preview-detail"></small>
+          </div>
+          <p id="recharge-error" class="portal-result error" hidden></p>
+          <div id="recharge-order" class="recharge-order" hidden>
+            <div class="recharge-order-head">
+              <span id="recharge-order-status" class="recharge-status">等待支付</span>
+              <span id="recharge-order-countdown" class="portal-muted small"></span>
+            </div>
+            <div class="recharge-order-row"><span>订单号</span><strong id="recharge-order-id">—</strong></div>
+            <div class="recharge-order-row"><span>支付金额</span><strong id="recharge-order-pay">—</strong></div>
+            <div class="recharge-order-row highlight"><span>到账金额</span><strong id="recharge-order-ton">—</strong></div>
+            <div class="recharge-address-box">
+              <span>收款地址（TRC20）</span>
+              <code id="recharge-order-address">—</code>
+              <button type="button" id="recharge-copy" class="portal-btn ghost small">复制地址</button>
+            </div>
+            <p class="recharge-copy">请使用 <strong>TRC20</strong> 网络，并精确转账<strong>支付金额</strong>；转账其他金额或其他网络无法自动到账。</p>
+            <button type="button" id="recharge-new-order" class="portal-btn ghost block">重新选择金额</button>
+          </div>
+          <div id="recharge-orders-history" class="recharge-history"></div>
+        </div>
+        <div id="recharge-manual">
+          <p class="recharge-copy">客服会为你核对金额并手动充值；客服支持虚拟货币、微信、支付宝充值，到账后即可创建投流。</p>
+          <p id="recharge-support" class="recharge-support">客服：@—</p>
+          <a id="recharge-contact" class="portal-btn primary block" target="_blank" rel="noreferrer">
+            联系客服
+          </a>
+          <p id="recharge-empty" class="portal-muted small" hidden>客服账号暂未配置，请联系管理员。</p>
+        </div>
+        <div id="recharge-help" class="recharge-help" hidden>
+          <div>
+            <strong>也可以联系客服充值</strong>
+            <p>客服支持虚拟货币、微信、支付宝充值。</p>
+          </div>
+          <a id="recharge-help-contact" class="portal-btn soft small" target="_blank" rel="noreferrer">联系客服</a>
+        </div>
+      </section>
+    </section>
   </main>
 
   <footer class="portal-footer">
@@ -947,50 +1017,6 @@
       <div class="portal-confirm-actions">
         <button type="button" id="ai-balance-cancel" class="portal-btn ghost">暂不充值</button>
         <button type="button" id="ai-balance-recharge" class="portal-btn primary">去充值</button>
-      </div>
-    </div>
-  </dialog>
-
-  <dialog id="recharge-dialog" class="portal-dialog recharge-dialog">
-    <div class="dialog-head">
-      <div><h2>充值</h2><p id="recharge-subtitle">USDT（TRC20）自动充值 TON</p></div>
-      <button type="button" id="recharge-dialog-close" class="dialog-close" aria-label="关闭">×</button>
-    </div>
-    <div class="recharge-body">
-      <div id="recharge-auto" hidden>
-        <p class="recharge-rate-line">当前汇率：<strong id="recharge-rate">—</strong></p>
-        <p class="recharge-copy">选择充值金额后，按提示向收款地址转账，到账后自动增加 TON 余额。仅支持 USDT（TRC20）网络。</p>
-        <div id="recharge-presets" class="recharge-presets"></div>
-        <div class="recharge-custom-row">
-          <input id="recharge-custom-input" type="text" inputmode="decimal" placeholder="自定义金额（USDT）" autocomplete="off">
-          <button type="button" id="recharge-custom-submit" class="portal-btn primary small">确定</button>
-        </div>
-        <p id="recharge-error" class="portal-result error" hidden></p>
-        <div id="recharge-order" class="recharge-order" hidden>
-          <div class="recharge-order-head">
-            <span id="recharge-order-status" class="recharge-status">等待支付</span>
-            <span id="recharge-order-countdown" class="portal-muted small"></span>
-          </div>
-          <div class="recharge-order-row"><span>订单号</span><strong id="recharge-order-id">—</strong></div>
-          <div class="recharge-order-row"><span>支付金额</span><strong id="recharge-order-pay">—</strong></div>
-          <div class="recharge-order-row"><span>到账金额</span><strong id="recharge-order-ton">—</strong></div>
-          <div class="recharge-address-box">
-            <span>收款地址（TRC20）</span>
-            <code id="recharge-order-address">—</code>
-            <button type="button" id="recharge-copy" class="portal-btn ghost small">复制地址</button>
-          </div>
-          <p class="recharge-copy">请使用 <strong>TRC20</strong> 网络，并精确转账<strong>支付金额</strong>；转账其他金额或其他网络无法自动到账。</p>
-          <button type="button" id="recharge-new-order" class="portal-btn ghost block">重新选择金额</button>
-        </div>
-        <div id="recharge-orders-history" class="recharge-history"></div>
-      </div>
-      <div id="recharge-manual">
-        <p class="recharge-copy">客服会为你核对金额并手动充值，到账后即可创建投流。</p>
-        <p id="recharge-support" class="recharge-support">客服：@—</p>
-        <a id="recharge-contact" class="portal-btn primary block" target="_blank" rel="noreferrer">
-          联系客服
-        </a>
-        <p id="recharge-empty" class="portal-muted small" hidden>客服账号暂未配置，请联系管理员。</p>
       </div>
     </div>
   </dialog>
