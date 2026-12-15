@@ -24,7 +24,11 @@ import structlog
 
 from app.channel_tool.money import money_str, to_money
 from app.channel_tool.service import ToolError
-from app.channel_tool.store import ChannelStore, InsufficientPortalBalance
+from app.channel_tool.store import (
+    ChannelStore,
+    InsufficientPortalBalance,
+    PortalLinkAdLimitExceeded,
+)
 from app.config import Settings
 
 logger = structlog.get_logger(__name__)
@@ -243,6 +247,7 @@ class PortalService:
             ),
             "is_active": bool(row.get("is_active")),
             "user_count": int(row.get("user_count") or 0),
+            "ad_count": int(row.get("ad_count") or 0),
             "created_at": row.get("created_at"),
         }
 
@@ -438,6 +443,9 @@ class PortalService:
             "max_cpm_gram": money_str(self._settings.portal_max_cpm_gram),
             "max_budget_gram": money_str(
                 self._settings.portal_max_budget_gram
+            ),
+            "max_ads_per_link": str(
+                self._settings.portal_max_ads_per_link
             ),
             "support_username": support_username,
             "support_url": (
@@ -742,6 +750,12 @@ class PortalService:
             logger.exception("portal_refund_failed", user_id=user_id)
 
     # ---- review-rate limits ----------------------------------------------
+
+    def _link_ad_limit_message(self, limit: int) -> str:
+        return (
+            f"该推广链接最多可创建 {limit} 条广告（不含已删除），"
+            "想要再创建请先删除一条已有广告"
+        )
 
     def _local_time(self, value: datetime) -> str:
         try:
@@ -1174,6 +1188,17 @@ class PortalService:
                 "每日展示次数必须在 1–4 之间",
                 status=400,
             )
+        ad_limit = int(self._settings.portal_max_ads_per_link or 0)
+        if ad_limit > 0:
+            ad_count = await self._store.count_portal_link_ads(
+                user_id, int(link["id"])
+            )
+            if ad_count >= ad_limit:
+                raise ToolError(
+                    "PORTAL_LINK_AD_LIMIT",
+                    self._link_ad_limit_message(ad_limit),
+                    status=400,
+                )
 
         event = await self._reserve_action(
             user_id,
@@ -1245,11 +1270,19 @@ class PortalService:
                 impression_frequency=impression_frequency,
                 debit_amount=clean_budget,
                 debit_description=f"投流下单：{link.get('title') or '推广链接'}",
+                link_ad_limit=ad_limit,
             )
         except InsufficientPortalBalance as exc:
             await self._release_action(event)
             raise ToolError(
                 "PORTAL_BALANCE_LOW", str(exc), status=400
+            ) from None
+        except PortalLinkAdLimitExceeded as exc:
+            await self._release_action(event)
+            raise ToolError(
+                "PORTAL_LINK_AD_LIMIT",
+                self._link_ad_limit_message(exc.limit),
+                status=400,
             ) from None
         except Exception:
             await self._release_action(event)
@@ -2019,6 +2052,19 @@ class PortalService:
                     "link_url": promote_url_patch,
                     "promote_url": promote_url_patch,
                 }
+                ad_limit = int(self._settings.portal_max_ads_per_link or 0)
+                if ad_limit > 0:
+                    ad_count = await self._store.count_portal_link_ads(
+                        user_id,
+                        int(link["id"]),
+                        exclude_order_id=order_id,
+                    )
+                    if ad_count >= ad_limit:
+                        raise ToolError(
+                            "PORTAL_LINK_AD_LIMIT",
+                            self._link_ad_limit_message(ad_limit),
+                            status=400,
+                        )
         if all(
             value is None
             for value in (clean_title, clean_text, clean_cpm, impression_frequency)

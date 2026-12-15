@@ -476,6 +476,12 @@
       body.append(el("small", null, link.entity_id
         ? `ID ${link.entity_id}`
         : "平台已审核链接"));
+      const maxAds = Number((state.config && state.config.max_ads_per_link) || 0);
+      if (maxAds > 0) {
+        body.append(
+          el("small", null, `已创建 ${Number(link.ad_count || 0)}/${maxAds} 条广告（不含已删除）`)
+        );
+      }
       const check = el("span", "create-link-check");
       append(card, input, icon, body, check);
       card.classList.toggle("selected", link.id === state.selectedLinkId);
@@ -1733,6 +1739,14 @@
     $("budget-hint").textContent = `最低 ${fmtMoney(config.min_budget_gram)} TON · 消耗完自动停止`;
     $("create-cpm").min = String(config.min_cpm_gram || "0.1");
     $("create-budget").min = String(config.min_budget_gram || "1");
+    const limitHint = $("create-links-limit-hint");
+    if (limitHint) {
+      const maxAds = Number(config.max_ads_per_link || 0);
+      limitHint.hidden = !(maxAds > 0);
+      if (maxAds > 0) {
+        limitHint.textContent = `每个推广链接最多创建 ${maxAds} 条广告（不含已删除），达到上限后请先删除一条`;
+      }
+    }
     const contact = $("create-links-contact");
     if (contact) {
       const username = String(config.support_username || "").replace(/^@/, "");
@@ -4262,7 +4276,7 @@
     } else if (name === "recharge") {
       await loadRecharge();
     } else if (name === "create") {
-      await loadLinks();
+      await loadLinks(true);
       updateCreateConfig();
       updatePreview();
       updateCost();

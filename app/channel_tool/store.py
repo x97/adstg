@@ -471,6 +471,17 @@ class InsufficientPortalBalance(StoreError):
         )
 
 
+class PortalLinkAdLimitExceeded(StoreError):
+    """A user already has the maximum number of ads on a promotion link."""
+
+    def __init__(self, limit: int, count: int = 0) -> None:
+        self.limit = int(limit)
+        self.count = int(count)
+        super().__init__(
+            f"promotion link ad limit reached ({self.count}/{self.limit})"
+        )
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -509,6 +520,28 @@ def _ensure_columns(
     for column, declaration in columns:
         if column not in existing:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+
+
+def _portal_link_ad_count(
+    conn: sqlite3.Connection,
+    *,
+    user_id: int,
+    link_id: int,
+    exclude_order_id: int | None = None,
+) -> int:
+    """Count a user's non-deleted ads for one promotion link."""
+    sql = (
+        "SELECT COUNT(*) AS total FROM portal_orders "
+        "WHERE user_id = ? AND link_id = ? "
+        "AND status NOT IN ('deleted', 'failed', 'revoked') "
+        "AND deleted_at IS NULL"
+    )
+    params: list[Any] = [int(user_id), int(link_id)]
+    if exclude_order_id:
+        sql += " AND id <> ?"
+        params.append(int(exclude_order_id))
+    row = conn.execute(sql, tuple(params)).fetchone()
+    return int(row["total"] or 0) if row else 0
 
 
 def _upsert_entity_photo_tx(
@@ -698,8 +731,8 @@ class ChannelStore:
             (("link_id", "INTEGER"),),
         )
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_portal_action_events_link "
-            "ON portal_action_events (link_id, created_at)"
+            "CREATE INDEX IF NOT EXISTS idx_portal_action_events_user_link "
+            "ON portal_action_events (user_id, link_id, created_at)"
         )
         # Backfill link_id for events recorded before limits moved to links.
         conn.execute(
@@ -3080,6 +3113,24 @@ class ChannelStore:
 
     # ---- portal action rate limits ---------------------------------------
 
+    async def count_portal_link_ads(
+        self,
+        user_id: int,
+        link_id: int,
+        *,
+        exclude_order_id: int | None = None,
+    ) -> int:
+        def do() -> int:
+            assert self._conn is not None
+            return _portal_link_ad_count(
+                self._conn,
+                user_id=int(user_id),
+                link_id=int(link_id),
+                exclude_order_id=exclude_order_id,
+            )
+
+        return await self._call(do)
+
     async def reserve_portal_action(
         self,
         *,
@@ -3090,12 +3141,13 @@ class ChannelStore:
         cooldown_seconds: int = 0,
         limit_24h: int = 0,
     ) -> tuple[dict[str, Any] | None, str | None, int]:
-        """Reserve a portal action slot, enforcing per-link limits.
+        """Reserve a portal action slot, enforcing per-(user, link) limits.
 
-        Cooldowns and the rolling 24h quota are scoped to the promotion link
-        (``link_id``) so a user with several links gets one quota per link.
-        When an older order has no link, the scope falls back to the order (or
-        user for creation).
+        Cooldowns and the rolling 24h quota are scoped to ``user_id`` and the
+        promotion link (``link_id``): a user with several links gets one quota
+        per link, and different users promoting the same link do not share a
+        quota.  When an older order has no link, the scope falls back to the
+        order (or user for creation).
 
         Returns ``(event_row, deny_reason, wait_seconds)``.  ``deny_reason`` is
         ``"cooldown"`` or ``"limit"`` when the action is refused.  The caller
@@ -3107,6 +3159,7 @@ class ChannelStore:
             assert self._conn is not None
             now = datetime.now(UTC)
             now_iso = now.isoformat(timespec="seconds")
+            user_key = int(user_id)
             link_key = int(link_id or 0)
             order_key = int(order_id or 0)
             self._conn.execute("BEGIN IMMEDIATE")
@@ -3116,17 +3169,20 @@ class ChannelStore:
                         timespec="seconds"
                     )
                     if link_key > 0:
-                        scope_sql, scope_value = "link_id = ?", link_key
+                        scope_sql = "user_id = ? AND link_id = ?"
+                        scope_params: tuple[Any, ...] = (user_key, link_key)
                     elif order_key > 0:
-                        scope_sql, scope_value = "order_id = ?", order_key
+                        scope_sql = "user_id = ? AND order_id = ?"
+                        scope_params = (user_key, order_key)
                     else:
-                        scope_sql, scope_value = "user_id = ?", int(user_id)
+                        scope_sql = "user_id = ?"
+                        scope_params = (user_key,)
                     row = self._conn.execute(
                         "SELECT COUNT(*) AS total, MIN(created_at) AS oldest "
                         f"FROM portal_action_events WHERE {scope_sql} "
                         "AND created_at >= ? "
                         "AND action IN ('create', 'submit')",
-                        (scope_value, since),
+                        (*scope_params, since),
                     ).fetchone()
                     total = int(row["total"] or 0) if row else 0
                     if total >= limit_24h:
@@ -3148,37 +3204,43 @@ class ChannelStore:
                 if cooldown_seconds > 0:
                     if action == "create":
                         if link_key > 0:
-                            scope_sql, scope_value = "link_id = ?", link_key
+                            scope_sql = "user_id = ? AND link_id = ?"
+                            scope_params = (user_key, link_key)
                         else:
-                            scope_sql, scope_value = "user_id = ?", int(user_id)
+                            scope_sql = "user_id = ?"
+                            scope_params = (user_key,)
                         row = self._conn.execute(
                             "SELECT created_at FROM portal_action_events "
                             f"WHERE {scope_sql} AND action = 'create' "
                             "ORDER BY created_at DESC LIMIT 1",
-                            (scope_value,),
+                            scope_params,
                         ).fetchone()
                     elif action == "submit":
                         if link_key > 0:
-                            scope_sql, scope_value = "link_id = ?", link_key
+                            scope_sql = "user_id = ? AND link_id = ?"
+                            scope_params = (user_key, link_key)
                         else:
-                            scope_sql, scope_value = "order_id = ?", order_key
+                            scope_sql = "user_id = ? AND order_id = ?"
+                            scope_params = (user_key, order_key)
                         row = self._conn.execute(
                             "SELECT created_at FROM portal_action_events "
                             f"WHERE {scope_sql} "
                             "AND action IN ('create', 'submit') "
                             "ORDER BY created_at DESC LIMIT 1",
-                            (scope_value,),
+                            scope_params,
                         ).fetchone()
                     else:
                         if link_key > 0:
-                            scope_sql, scope_value = "link_id = ?", link_key
+                            scope_sql = "user_id = ? AND link_id = ?"
+                            scope_params = (user_key, link_key)
                         else:
-                            scope_sql, scope_value = "order_id = ?", order_key
+                            scope_sql = "user_id = ? AND order_id = ?"
+                            scope_params = (user_key, order_key)
                         row = self._conn.execute(
                             "SELECT created_at FROM portal_action_events "
                             f"WHERE {scope_sql} AND action = ? "
                             "ORDER BY created_at DESC LIMIT 1",
-                            (scope_value, action),
+                            (*scope_params, action),
                         ).fetchone()
                     if row:
                         try:
@@ -3485,7 +3547,12 @@ class ChannelStore:
             assert self._conn is not None
             active = "AND l.is_active = 1" if active_only else ""
             rows = self._conn.execute(
-                "SELECT l.* FROM portal_user_links ul "
+                "SELECT l.*, ("
+                "SELECT COUNT(*) FROM portal_orders o "
+                "WHERE o.user_id = ul.user_id AND o.link_id = l.id "
+                "AND o.status NOT IN ('deleted', 'failed', 'revoked') "
+                "AND o.deleted_at IS NULL"
+                ") AS ad_count FROM portal_user_links ul "
                 "JOIN portal_links l ON l.id = ul.link_id "
                 f"WHERE ul.user_id = ? {active} ORDER BY l.id DESC",
                 (int(user_id),),
@@ -3603,8 +3670,13 @@ class ChannelStore:
         debit_amount: object = "0",
         debit_description: str = "",
         allow_negative: bool = False,
+        link_ad_limit: int = 0,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        """Create an order; when ``debit_amount`` > 0 debit the wallet atomically."""
+        """Create an order; when ``debit_amount`` > 0 debit the wallet atomically.
+
+        ``link_ad_limit`` enforces the per-user, per-link ad capacity inside the
+        same transaction so concurrent creates cannot exceed the cap.
+        """
         debit = to_money(debit_amount)
 
         def do() -> tuple[dict[str, Any], dict[str, Any] | None]:
@@ -3612,6 +3684,14 @@ class ChannelStore:
             now = _now()
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                if link_ad_limit > 0 and link_id:
+                    count = _portal_link_ad_count(
+                        self._conn,
+                        user_id=int(user_id),
+                        link_id=int(link_id),
+                    )
+                    if count >= link_ad_limit:
+                        raise PortalLinkAdLimitExceeded(link_ad_limit, count)
                 columns = (
                     "user_id",
                     "source",

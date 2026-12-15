@@ -1319,6 +1319,16 @@ async def test_portal_create_cooldown_is_per_link(tmp_path: Any) -> None:
         with pytest.raises(ToolError) as error:
             await _create_portal_order(service, user, link)
         assert error.value.code == "PORTAL_RATE_LIMITED"
+        other_user = await store.upsert_portal_user(
+            tg_user_id=77, username="user77", first_name="Bob"
+        )
+        await store.adjust_portal_balance(
+            int(other_user["id"]), 100, kind="recharge", description="seed"
+        )
+        await store.assign_portal_link(
+            int(other_user["id"]), int(link["id"])
+        )
+        await _create_portal_order(service, other_user, link)
     finally:
         await store.close()
 
@@ -1407,7 +1417,7 @@ async def test_portal_review_limit_24h_is_per_link(tmp_path: Any) -> None:
         await store.close()
 
 
-async def test_portal_review_limit_is_shared_per_link_across_users(
+async def test_portal_review_limit_not_shared_across_users_same_link(
     tmp_path: Any,
 ) -> None:
     store, ads, service, user, link = await _seed_portal_service(
@@ -1424,9 +1434,75 @@ async def test_portal_review_limit_is_shared_per_link_across_users(
             int(other_user["id"]), int(link["id"])
         )
         await _create_portal_order(service, user, link)
+        # Different users promoting the same link do not share the quota.
+        await _create_portal_order(service, other_user, link)
         with pytest.raises(ToolError) as error:
-            await _create_portal_order(service, other_user, link)
+            await _create_portal_order(service, user, link)
         assert error.value.code == "PORTAL_REVIEW_LIMIT"
+    finally:
+        await store.close()
+
+
+async def test_portal_link_ad_limit_blocks_until_deleted(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path, portal_max_ads_per_link=2
+    )
+    try:
+        first = await _create_portal_order(service, user, link, budget="1")
+        await _create_portal_order(service, user, link, budget="1")
+        with pytest.raises(ToolError) as error:
+            await _create_portal_order(service, user, link, budget="1")
+        assert error.value.code == "PORTAL_LINK_AD_LIMIT"
+        assert "2 条" in error.value.message
+        assert "删除" in error.value.message
+        await service.order_action(
+            int(user["id"]), int(first["order"]["id"]), "delete"
+        )
+        created = await _create_portal_order(service, user, link, budget="1")
+        assert int(created["order"]["id"]) > int(first["order"]["id"])
+    finally:
+        await store.close()
+
+
+async def test_portal_link_ad_limit_is_per_user_and_link(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path, portal_max_ads_per_link=1
+    )
+    try:
+        other_link = await store.create_portal_link(
+            title="第二个频道",
+            url="https://t.me/second_channel",
+            kind="channel",
+            entity_id=5552,
+            username="second_channel",
+            source="test",
+        )
+        await store.assign_portal_link(
+            int(user["id"]), int(other_link["id"])
+        )
+        other_user = await store.upsert_portal_user(
+            tg_user_id=77, username="user77", first_name="Bob"
+        )
+        await store.adjust_portal_balance(
+            int(other_user["id"]), 100, kind="recharge", description="seed"
+        )
+        await store.assign_portal_link(
+            int(other_user["id"]), int(link["id"])
+        )
+        await _create_portal_order(service, user, link, budget="1")
+        # Same user on another link has its own capacity.
+        await _create_portal_order(service, user, other_link, budget="1")
+        # Another user on the same link has their own capacity.
+        await _create_portal_order(service, other_user, link, budget="1")
+        with pytest.raises(ToolError) as error:
+            await _create_portal_order(service, other_user, link, budget="1")
+        assert error.value.code == "PORTAL_LINK_AD_LIMIT"
+        links = await service.list_links(int(other_user["id"]))
+        assert links[0]["ad_count"] == 1
     finally:
         await store.close()
 
