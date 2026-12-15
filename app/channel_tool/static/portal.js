@@ -2970,7 +2970,7 @@
       }
       card.append(grid);
       card.append(el("span", "skeleton-line skeleton-bar"));
-      nodes.append(card);
+      nodes.push(card);
     }
     list.replaceChildren(...nodes);
   }
