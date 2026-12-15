@@ -354,6 +354,7 @@ CREATE INDEX IF NOT EXISTS idx_portal_assets_user
 CREATE TABLE IF NOT EXISTS portal_action_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
+    link_id INTEGER,
     order_id INTEGER,
     action TEXT NOT NULL,
     created_at TEXT NOT NULL
@@ -690,6 +691,22 @@ class ChannelStore:
                 ("target_type", "TEXT NOT NULL DEFAULT 'channels'"),
                 ("target_config", "TEXT NOT NULL DEFAULT '{}'"),
             ),
+        )
+        _ensure_columns(
+            conn,
+            "portal_action_events",
+            (("link_id", "INTEGER"),),
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_portal_action_events_link "
+            "ON portal_action_events (link_id, created_at)"
+        )
+        # Backfill link_id for events recorded before limits moved to links.
+        conn.execute(
+            "UPDATE portal_action_events SET link_id = ("
+            "SELECT portal_orders.link_id FROM portal_orders "
+            "WHERE portal_orders.id = portal_action_events.order_id"
+            ") WHERE link_id IS NULL AND order_id IS NOT NULL"
         )
         # The old index only covered admin_share; recreate it so a transferred
         # ad cannot also be shared (or transferred twice).
@@ -3067,12 +3084,18 @@ class ChannelStore:
         self,
         *,
         user_id: int,
+        link_id: int | None = None,
         action: str,
         order_id: int | None = None,
         cooldown_seconds: int = 0,
         limit_24h: int = 0,
     ) -> tuple[dict[str, Any] | None, str | None, int]:
-        """Reserve a portal action slot, enforcing cooldown and 24h limit.
+        """Reserve a portal action slot, enforcing per-link limits.
+
+        Cooldowns and the rolling 24h quota are scoped to the promotion link
+        (``link_id``) so a user with several links gets one quota per link.
+        When an older order has no link, the scope falls back to the order (or
+        user for creation).
 
         Returns ``(event_row, deny_reason, wait_seconds)``.  ``deny_reason`` is
         ``"cooldown"`` or ``"limit"`` when the action is refused.  The caller
@@ -3084,18 +3107,26 @@ class ChannelStore:
             assert self._conn is not None
             now = datetime.now(UTC)
             now_iso = now.isoformat(timespec="seconds")
+            link_key = int(link_id or 0)
+            order_key = int(order_id or 0)
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 if limit_24h > 0:
                     since = (now - timedelta(hours=24)).isoformat(
                         timespec="seconds"
                     )
+                    if link_key > 0:
+                        scope_sql, scope_value = "link_id = ?", link_key
+                    elif order_key > 0:
+                        scope_sql, scope_value = "order_id = ?", order_key
+                    else:
+                        scope_sql, scope_value = "user_id = ?", int(user_id)
                     row = self._conn.execute(
                         "SELECT COUNT(*) AS total, MIN(created_at) AS oldest "
-                        "FROM portal_action_events WHERE user_id = ? "
+                        f"FROM portal_action_events WHERE {scope_sql} "
                         "AND created_at >= ? "
                         "AND action IN ('create', 'submit')",
-                        (int(user_id), since),
+                        (scope_value, since),
                     ).fetchone()
                     total = int(row["total"] or 0) if row else 0
                     if total >= limit_24h:
@@ -3116,26 +3147,38 @@ class ChannelStore:
                         return None, "limit", wait
                 if cooldown_seconds > 0:
                     if action == "create":
+                        if link_key > 0:
+                            scope_sql, scope_value = "link_id = ?", link_key
+                        else:
+                            scope_sql, scope_value = "user_id = ?", int(user_id)
                         row = self._conn.execute(
                             "SELECT created_at FROM portal_action_events "
-                            "WHERE user_id = ? AND action = 'create' "
+                            f"WHERE {scope_sql} AND action = 'create' "
                             "ORDER BY created_at DESC LIMIT 1",
-                            (int(user_id),),
+                            (scope_value,),
                         ).fetchone()
                     elif action == "submit":
+                        if link_key > 0:
+                            scope_sql, scope_value = "link_id = ?", link_key
+                        else:
+                            scope_sql, scope_value = "order_id = ?", order_key
                         row = self._conn.execute(
                             "SELECT created_at FROM portal_action_events "
-                            "WHERE order_id = ? "
+                            f"WHERE {scope_sql} "
                             "AND action IN ('create', 'submit') "
                             "ORDER BY created_at DESC LIMIT 1",
-                            (int(order_id or 0),),
+                            (scope_value,),
                         ).fetchone()
                     else:
+                        if link_key > 0:
+                            scope_sql, scope_value = "link_id = ?", link_key
+                        else:
+                            scope_sql, scope_value = "order_id = ?", order_key
                         row = self._conn.execute(
                             "SELECT created_at FROM portal_action_events "
-                            "WHERE order_id = ? AND action = ? "
+                            f"WHERE {scope_sql} AND action = ? "
                             "ORDER BY created_at DESC LIMIT 1",
-                            (int(order_id or 0), action),
+                            (scope_value, action),
                         ).fetchone()
                     if row:
                         try:
@@ -3155,11 +3198,12 @@ class ChannelStore:
                                 return None, "cooldown", wait
                 cursor = self._conn.execute(
                     "INSERT INTO portal_action_events "
-                    "(user_id, order_id, action, created_at) "
-                    "VALUES (?, ?, ?, ?)",
+                    "(user_id, link_id, order_id, action, created_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
                     (
                         int(user_id),
-                        int(order_id) if order_id else None,
+                        link_key if link_key > 0 else None,
+                        order_key if order_key > 0 else None,
                         action,
                         now_iso,
                     ),

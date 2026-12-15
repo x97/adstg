@@ -757,10 +757,12 @@ class PortalService:
         action: str,
         cooldown_seconds: int,
         limit_24h: int,
+        link_id: int | None = None,
         order_id: int | None = None,
     ) -> dict[str, Any]:
         event, deny, wait = await self._store.reserve_portal_action(
             user_id=user_id,
+            link_id=link_id,
             action=action,
             order_id=order_id,
             cooldown_seconds=int(cooldown_seconds or 0),
@@ -769,7 +771,7 @@ class PortalService:
         if deny == "cooldown":
             raise ToolError(
                 "PORTAL_RATE_LIMITED",
-                f"操作过于频繁，请等待 {wait} 秒后再试",
+                f"该推广链接操作过于频繁，请等待 {wait} 秒后再试",
                 status=429,
                 wait_seconds=wait,
             )
@@ -777,7 +779,7 @@ class PortalService:
             retry_at = datetime.now(UTC) + timedelta(seconds=wait)
             raise ToolError(
                 "PORTAL_REVIEW_LIMIT",
-                "操作过于频繁：24 小时内创建或提交审核的次数"
+                "该推广链接 24 小时内创建或提交审核的次数"
                 f"已达上限（{limit_24h} 次），"
                 f"请于 {self._local_time(retry_at)} 后再试",
                 status=429,
@@ -785,7 +787,9 @@ class PortalService:
             )
         if event is None:
             raise ToolError(
-                "PORTAL_RATE_LIMITED", "操作过于频繁，请稍后再试", status=429
+                "PORTAL_RATE_LIMITED",
+                "该推广链接操作过于频繁，请稍后再试",
+                status=429,
             )
         return event
 
@@ -1173,6 +1177,7 @@ class PortalService:
 
         event = await self._reserve_action(
             user_id,
+            link_id=int(link["id"]),
             action="create",
             cooldown_seconds=self._settings.portal_create_cooldown_seconds,
             limit_24h=self._settings.portal_review_limit_24h,
@@ -1812,6 +1817,7 @@ class PortalService:
             if action == "submit_review":
                 event = await self._reserve_action(
                     user_id,
+                    link_id=int(order.get("link_id") or 0) or None,
                     action="submit",
                     order_id=order_id,
                     cooldown_seconds=(
@@ -2022,6 +2028,7 @@ class PortalService:
             )
         event = await self._reserve_action(
             user_id,
+            link_id=int(order.get("link_id") or 0) or None,
             action="edit",
             order_id=order_id,
             cooldown_seconds=self._settings.portal_edit_cooldown_seconds,

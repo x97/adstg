@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import sqlite3
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -1289,9 +1290,35 @@ async def test_portal_create_cooldown(tmp_path: Any) -> None:
         with pytest.raises(ToolError) as error:
             await _create_portal_order(service, user, link)
         assert error.value.code == "PORTAL_RATE_LIMITED"
+        assert "该推广链接" in error.value.message
         assert "秒" in error.value.message
         assert error.value.wait_seconds is not None
         assert error.value.wait_seconds > 0
+    finally:
+        await store.close()
+
+
+async def test_portal_create_cooldown_is_per_link(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path, portal_create_cooldown_seconds=300
+    )
+    try:
+        other_link = await store.create_portal_link(
+            title="第二个频道",
+            url="https://t.me/second_channel",
+            kind="channel",
+            entity_id=5552,
+            username="second_channel",
+            source="test",
+        )
+        await store.assign_portal_link(
+            int(user["id"]), int(other_link["id"])
+        )
+        await _create_portal_order(service, user, link)
+        await _create_portal_order(service, user, other_link)
+        with pytest.raises(ToolError) as error:
+            await _create_portal_order(service, user, link)
+        assert error.value.code == "PORTAL_RATE_LIMITED"
     finally:
         await store.close()
 
@@ -1344,12 +1371,104 @@ async def test_portal_review_limit_24h(tmp_path: Any) -> None:
         with pytest.raises(ToolError) as error:
             await _create_portal_order(service, user, link)
         assert error.value.code == "PORTAL_REVIEW_LIMIT"
+        assert "该推广链接" in error.value.message
         assert "1 次" in error.value.message
         assert error.value.wait_seconds is not None
         assert error.value.wait_seconds > 0
         user_row = await store.get_portal_user(int(user["id"]))
         assert user_row is not None
         assert user_row["balance_ton"] == "90"
+    finally:
+        await store.close()
+
+
+async def test_portal_review_limit_24h_is_per_link(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path, portal_review_limit_24h=1
+    )
+    try:
+        other_link = await store.create_portal_link(
+            title="第二个频道",
+            url="https://t.me/second_channel",
+            kind="channel",
+            entity_id=5552,
+            username="second_channel",
+            source="test",
+        )
+        await store.assign_portal_link(
+            int(user["id"]), int(other_link["id"])
+        )
+        await _create_portal_order(service, user, link)
+        await _create_portal_order(service, user, other_link)
+        with pytest.raises(ToolError) as error:
+            await _create_portal_order(service, user, other_link)
+        assert error.value.code == "PORTAL_REVIEW_LIMIT"
+    finally:
+        await store.close()
+
+
+async def test_portal_review_limit_is_shared_per_link_across_users(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path, portal_review_limit_24h=1
+    )
+    try:
+        other_user = await store.upsert_portal_user(
+            tg_user_id=77, username="user77", first_name="Bob"
+        )
+        await store.adjust_portal_balance(
+            int(other_user["id"]), 100, kind="recharge", description="seed"
+        )
+        await store.assign_portal_link(
+            int(other_user["id"]), int(link["id"])
+        )
+        await _create_portal_order(service, user, link)
+        with pytest.raises(ToolError) as error:
+            await _create_portal_order(service, other_user, link)
+        assert error.value.code == "PORTAL_REVIEW_LIMIT"
+    finally:
+        await store.close()
+
+
+async def test_portal_action_events_migration_backfills_link_id(
+    tmp_path: Any,
+) -> None:
+    db_path = tmp_path / "channel_tool.db"
+    store = ChannelStore(str(db_path))
+    await store.init()
+    await store.close()
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("DROP TABLE portal_action_events")
+        conn.execute(
+            "CREATE TABLE portal_action_events ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "user_id INTEGER NOT NULL, order_id INTEGER, "
+            "action TEXT NOT NULL, created_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO portal_orders "
+            "(id, user_id, link_id, created_at, updated_at) "
+            "VALUES (7, 1, 3, '2026-01-01T00:00:00+00:00', "
+            "'2026-01-01T00:00:00+00:00')"
+        )
+        conn.execute(
+            "INSERT INTO portal_action_events "
+            "(user_id, order_id, action, created_at) "
+            "VALUES (1, 7, 'create', '2026-01-01T00:00:00+00:00')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    store = ChannelStore(str(db_path))
+    await store.init()
+    try:
+        row = store._conn.execute(
+            "SELECT link_id FROM portal_action_events"
+        ).fetchone()
+        assert row is not None
+        assert int(row["link_id"]) == 3
     finally:
         await store.close()
 

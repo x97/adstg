@@ -115,7 +115,7 @@ class Settings(BaseSettings):
     portal_website_url: str = "https://www.adstg.org"
     portal_session_ttl_days: int = Field(default=30, ge=1, le=365)
     portal_sync_interval_seconds: int = Field(default=120, ge=0, le=3600)
-    # Review-action limits for portal users. 0 disables each limit.
+    # Review-action limits scoped to each promotion link. 0 disables each limit.
     portal_create_cooldown_seconds: int = Field(default=300, ge=0, le=86400)
     portal_edit_cooldown_seconds: int = Field(default=300, ge=0, le=86400)
     portal_submit_cooldown_seconds: int = Field(default=300, ge=0, le=86400)
