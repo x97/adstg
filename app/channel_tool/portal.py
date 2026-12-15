@@ -1420,13 +1420,8 @@ class PortalService:
                 "共享投流只能查看和复制，广告的编辑、暂停和删除由创建者操作",
                 status=403,
             )
-        if str(order.get("status") or "") == "in_review":
-            raise ToolError(
-                "PORTAL_ORDER_IN_REVIEW",
-                "广告审核中，暂不能追加预算",
-                status=409,
-            )
-        if str(order.get("status") or "") in {
+        status = str(order.get("status") or "")
+        if status in {
             "deleted",
             "failed",
             "revoked",
@@ -1434,7 +1429,7 @@ class PortalService:
         }:
             raise ToolError(
                 "PORTAL_ORDER_NOT_READY",
-                "该订单已结束，不能追加预算",
+                f"当前状态为「{_order_status_label(status)}」，该订单已结束，不能追加预算",
                 status=409,
             )
         ad_id = int(order.get("ad_id") or 0)

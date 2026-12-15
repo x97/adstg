@@ -601,8 +601,9 @@
                 <span class="portal-label">Current budget <em>in Gram</em></span>
                 <button type="button" id="order-page-budget" class="order-budget-button">
                   <strong id="order-page-budget-value">—</strong>
-                  <small>点击追加预算</small>
+                  <small id="order-page-budget-sub">点击追加预算</small>
                 </button>
+                <span id="order-page-budget-hint" class="field-hint" hidden></span>
               </div>
             </div>
             <label class="portal-field">
@@ -616,9 +617,12 @@
             </label>
 
             <div id="order-page-status-actions" class="order-page-actions">
-              <button type="button" id="order-page-pause" class="portal-btn ghost" hidden>暂停投放</button>
               <button type="button" id="order-page-submit" class="portal-btn primary" hidden>提交审核</button>
               <button type="button" id="order-page-copy" class="portal-btn ghost" hidden>复制投放</button>
+            </div>
+
+            <div id="order-page-pause-row" class="order-page-resume-row" hidden>
+              <button type="button" id="order-page-pause" class="portal-btn soft block">暂停投放</button>
             </div>
 
             <div id="order-page-resume-row" class="order-page-resume-row" hidden>

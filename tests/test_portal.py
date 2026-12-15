@@ -2106,7 +2106,7 @@ async def test_approved_order_can_edit_only_allowed_fields(
         await store.close()
 
 
-async def test_in_review_order_cannot_edit_or_add_budget(
+async def test_in_review_order_can_add_budget_but_not_edit(
     tmp_path: Any,
 ) -> None:
     store, ads, service, user, link = await _seed_portal_service(tmp_path)
@@ -2128,11 +2128,15 @@ async def test_in_review_order_cannot_edit_or_add_budget(
             )
         assert error.value.code == "PORTAL_ORDER_IN_REVIEW"
 
-        with pytest.raises(ToolError) as error:
-            await service.add_order_budget(
-                int(user["id"]), order_id, "20"
-            )
-        assert error.value.code == "PORTAL_ORDER_IN_REVIEW"
+        added = await service.add_order_budget(int(user["id"]), order_id, "20")
+        assert added["added_ton"] == "10"
+        assert added["order"]["budget_input"] == "20"
+        assert added["order"]["status"] == "in_review"
+        assert added["balance_ton"] == "80"
+        calls = [
+            call for call in ads.calls if call[0] == "increase_ad_budget"
+        ]
+        assert len(calls) == 1
     finally:
         await store.close()
 

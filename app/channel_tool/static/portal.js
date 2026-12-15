@@ -3259,6 +3259,17 @@
     if (dialog && dialog.open) dialog.close();
   }
 
+  const BUDGET_ALLOWED_LABELS =
+    "投放中、已暂停、已搁置、已停止、审核中、审核未通过、待提交审核";
+
+  function budgetUnavailableMessage(order) {
+    if (order.shared) {
+      return "官方共享投流不能追加预算；如需自行管理，请让管理员转让。";
+    }
+    const label = order.status_label || order.status || "未知";
+    return `当前状态：${label}；仅${BUDGET_ALLOWED_LABELS}状态的订单可追加预算。`;
+  }
+
   function orderPagePermissions(order) {
     const status = String(order.status || "");
     const shared = Boolean(order.shared);
@@ -3281,11 +3292,7 @@
         ["active", "paused", "on_hold", "stopped"].includes(status),
       submit:
         !shared && ["ready_for_review", "declined"].includes(status),
-      budget:
-        !shared &&
-        (approved.has(status) ||
-          status === "declined" ||
-          status === "ready_for_review"),
+      budget: !shared && Boolean(order.can_add_budget),
       delete: !shared && Boolean(order.can_delete),
       copy: shared && Boolean(order.can_copy),
       inReview: status === "in_review",
@@ -3563,7 +3570,7 @@
       }
     }
 
-    $("order-page-pause").hidden = !(
+    $("order-page-pause-row").hidden = !(
       permissions.status && order.status === "active"
     );
     $("order-page-resume-row").hidden = !(
@@ -3573,9 +3580,7 @@
     $("order-page-submit").hidden = !permissions.submit;
     $("order-page-copy").hidden = !permissions.copy;
     $("order-page-status-actions").hidden =
-      $("order-page-pause").hidden &&
-      $("order-page-submit").hidden &&
-      $("order-page-copy").hidden;
+      $("order-page-submit").hidden && $("order-page-copy").hidden;
     $("order-page-save").hidden = !permissions.basics;
     $("order-page-delete").hidden = !permissions.delete;
     $("order-page-save-row").hidden =
@@ -3583,9 +3588,15 @@
     $("order-page-budget").disabled = !permissions.budget;
     $("order-page-budget").title = permissions.budget
       ? "点击追加预算"
-      : permissions.inReview
-        ? "审核中暂不能追加预算"
-        : "当前状态不能追加预算";
+      : budgetUnavailableMessage(order);
+    $("order-page-budget-sub").textContent = permissions.budget
+      ? "点击追加预算"
+      : "当前状态不可追加";
+    const budgetHint = $("order-page-budget-hint");
+    budgetHint.hidden = permissions.budget;
+    budgetHint.textContent = permissions.budget
+      ? ""
+      : budgetUnavailableMessage(order);
 
     const lockNote = $("order-page-lock-note");
     if (permissions.shared) {
@@ -3595,7 +3606,7 @@
     } else if (permissions.inReview) {
       lockNote.hidden = false;
       lockNote.textContent =
-        "广告审核中，暂不可修改；审核结束后可修改 CPM、订单名称和每日展示次数。";
+        "广告审核中，暂不可修改；可正常追加预算，审核结束后可修改 CPM、订单名称和每日展示次数。";
     } else if (permissions.approved) {
       lockNote.hidden = false;
       lockNote.textContent =
@@ -3647,7 +3658,7 @@
     if (!order) return;
     const permissions = orderPagePermissions(order);
     if (!permissions.budget) {
-      toast("当前状态不能追加预算", "error");
+      toast(budgetUnavailableMessage(order), "error");
       return;
     }
     state.orderBudgetOrder = order;
@@ -4721,7 +4732,9 @@
         });
       }
     });
-    $("order-page-budget").addEventListener("click", openOrderBudgetDialog);
+    $("order-page-budget").addEventListener("click", () =>
+      openOrderBudgetDialog()
+    );
     $("order-page-pause").addEventListener("click", (event) => {
       if (!state.orderPageOrder) return;
       void runOrderAction(
