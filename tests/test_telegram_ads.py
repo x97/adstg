@@ -623,6 +623,31 @@ def test_normalize_user_target_and_payload() -> None:
         )
 
 
+def test_normalize_user_target_limits_audience_channels_to_twenty() -> None:
+    channels = [f"@audience_{index:02d}" for index in range(20)]
+    config = normalize_user_target(
+        {"country_codes": ["CN"], "channel_ids": channels}
+    )
+    assert len(config["channel_ids"]) == 20
+    with pytest.raises(ToolError) as error:
+        normalize_user_target(
+            {
+                "country_codes": ["CN"],
+                "channel_ids": channels + ["@audience_20"],
+            }
+        )
+    assert error.value.code == "PORTAL_TARGET_LIMIT"
+    with pytest.raises(ToolError) as error:
+        normalize_user_target(
+            {
+                "country_codes": ["CN"],
+                "channel_ids": channels[:15],
+                "exclude_channel_ids": channels[15:] + ["@audience_20"],
+            }
+        )
+    assert error.value.code == "PORTAL_TARGET_LIMIT"
+
+
 def test_target_channels_and_bots_are_limited_to_twenty() -> None:
     channels = "\n".join(f"@channel_{index:02d}" for index in range(20))
     assert len(parse_target_channels(channels)) == 20
@@ -633,6 +658,16 @@ def test_target_channels_and_bots_are_limited_to_twenty() -> None:
     assert len(parse_target_bots(bots)) == 20
     with pytest.raises(ToolError):
         parse_target_bots(bots + "\n@bot_20")
+
+
+def test_parse_target_channels_supports_custom_limit() -> None:
+    channels = "\n".join(f"@channel_{index:03d}" for index in range(100))
+    assert len(parse_target_channels(channels, max_count=100)) == 100
+    with pytest.raises(ToolError) as error:
+        parse_target_channels(
+            channels + "\n@channel_100", max_count=100
+        )
+    assert error.value.code == "ADS_CHANNEL_LIMIT"
 
 
 def test_parse_target_channels() -> None:

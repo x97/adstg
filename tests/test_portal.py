@@ -158,8 +158,9 @@ class _FakeAds:
         promote_url: str = "",
         channel_links: str = "",
         for_excluding: bool = False,
+        max_channels: int = 20,
     ) -> dict[str, Any]:
-        del for_excluding
+        del for_excluding, max_channels
         self.calls.append(
             ("resolve_channels", account_id, promote_url, channel_links)
         )
@@ -629,6 +630,27 @@ async def test_portal_creates_order_with_bot_target(tmp_path: Any) -> None:
         payload = create_calls[-1][2]
         assert payload["target_type"] == "bots"
         assert payload["target_config"]["bot_ids"] == ["@BotFather"]
+    finally:
+        await store.close()
+
+
+async def test_portal_resolves_up_to_hundred_audience_channels(
+    tmp_path: Any,
+) -> None:
+    store, _ads, service, user, _link = await _seed_portal_service(tmp_path)
+    try:
+        raw = "\n".join(f"@audience_{index:03d}" for index in range(100))
+        resolved = await service.resolve_targets(
+            raw, user_id=int(user["id"])
+        )
+        assert resolved["requested"] == 100
+        assert len(resolved["channels"]) == 100
+        assert resolved["errors"] == []
+        with pytest.raises(ToolError) as error:
+            await service.resolve_targets(
+                raw + "\n@audience_100", user_id=int(user["id"])
+            )
+        assert error.value.code == "ADS_CHANNEL_LIMIT"
     finally:
         await store.close()
 

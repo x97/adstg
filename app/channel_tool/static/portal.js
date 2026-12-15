@@ -1331,6 +1331,9 @@
         kind === "exclude" ? "audienceTargets" : "excludeAudienceTargets";
       const otherNames = new Set(state[otherKey].map(targetKey));
       const overlap = [];
+      const skipped = [];
+      const maxAudienceChannels = 20;
+      let accepted = 0;
       for (const channel of data.channels || []) {
         const key = targetKey(channel);
         if (!key) continue;
@@ -1339,8 +1342,15 @@
           continue;
         }
         if (known.has(key)) continue;
+        if (
+          list.length + (state[otherKey] || []).length >= maxAudienceChannels
+        ) {
+          skipped.push(channel);
+          continue;
+        }
         known.add(key);
         list.push(channel);
+        accepted += 1;
       }
       state[cfg.errorsKey] = data.errors || [];
       renderAudienceChips(kind);
@@ -1350,12 +1360,38 @@
       if (overlap.length) {
         errors.push(`以下频道已在另一组中：${overlap.join("、")}`);
       }
+      if (skipped.length) {
+        const names = skipped
+          .map(
+            (item) =>
+              item.channel ||
+              (item.username ? `@${item.username}` : "")
+          )
+          .filter(Boolean);
+        errors.push(
+          `${names.join("、")}：频道受众与排除频道合计最多 ${maxAudienceChannels} 个`
+        );
+      }
       showAudienceError(kind, errors);
-      if ((data.channels || []).length) {
-        input.value = (data.errors || [])
-          .map((item) => item.channel)
-          .join("\n");
-        toast(`已解析 ${(data.channels || []).length} 个${cfg.label}`, "success");
+      const remainingChannels = [
+        ...(data.errors || []).map((item) => item.channel),
+        ...skipped
+          .map(
+            (item) =>
+              item.channel ||
+              (item.username ? `@${item.username}` : "")
+          )
+          .filter(Boolean),
+      ];
+      if (accepted) {
+        input.value = remainingChannels.join("\n");
+        toast(`已解析 ${accepted} 个${cfg.label}`, "success");
+      } else if (skipped.length) {
+        input.value = remainingChannels.join("\n");
+        toast(
+          `频道受众与排除频道合计最多 ${maxAudienceChannels} 个`,
+          "error"
+        );
       } else if (errors.length) {
         toast("频道解析失败，请检查链接", "error");
       }
@@ -2234,6 +2270,15 @@
         state.userTarget.countries.length !== 1
       ) {
         const message = "选择目标地区时只能选择 1 个国家/地区";
+        showUserTargetError([message]);
+        showResult($("create-result"), message, true);
+        return;
+      }
+      if (
+        state.audienceTargets.length + state.excludeAudienceTargets.length >
+        20
+      ) {
+        const message = "频道受众与排除频道合计最多 20 个";
         showUserTargetError([message]);
         showResult($("create-result"), message, true);
         return;

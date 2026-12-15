@@ -919,12 +919,18 @@ class PortalService:
                 "kind": "bots",
             }
 
-        from app.channel_tool.ads_service import parse_target_channels
+        from app.channel_tool.ads_service import (
+            AD_RESOLVE_CHANNEL_MAX,
+            parse_target_channels,
+        )
 
-        channels = parse_target_channels(raw)
+        channels = parse_target_channels(
+            raw, max_count=AD_RESOLVE_CHANNEL_MAX
+        )
         account = await self._first_account()
         resolve_kwargs: dict[str, Any] = {
             "channel_links": "\n".join(channels),
+            "max_channels": AD_RESOLVE_CHANNEL_MAX,
         }
         if for_excluding:
             resolve_kwargs["for_excluding"] = True

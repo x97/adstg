@@ -48,6 +48,8 @@ _AD_URL_MAX = 256
 _AD_PHOTO_MAX_BYTES = 5 * 1024 * 1024
 _AD_PHOTO_SIZE = (640, 360)
 _AD_CHANNEL_MAX = 20
+AD_AUDIENCE_CHANNEL_MAX = 20
+AD_RESOLVE_CHANNEL_MAX = 100
 _CHANNEL_CACHE_SECONDS = 300.0
 _CHANNEL_ERROR_MESSAGES = {
     "CHANNEL_TOO_SMALL": (
@@ -244,10 +246,13 @@ def normalize_user_target(raw: Any) -> dict[str, Any]:
     exclude_channel_ids = parse_channels(
         "exclude_channel_ids", "排除频道受众"
     )
-    if len(channel_ids) + len(exclude_channel_ids) > 100:
+    if (
+        len(channel_ids) + len(exclude_channel_ids)
+        > AD_AUDIENCE_CHANNEL_MAX
+    ):
         raise ToolError(
             "PORTAL_TARGET_LIMIT",
-            "频道受众与排除频道合计最多 100 个",
+            f"频道受众与排除频道合计最多 {AD_AUDIENCE_CHANNEL_MAX} 个",
             status=400,
         )
     if set(channel_ids) & set(exclude_channel_ids):
@@ -1312,6 +1317,7 @@ class AdsService:
         promote_url: str = "",
         channel_links: str = "",
         for_excluding: bool = False,
+        max_channels: int = _AD_CHANNEL_MAX,
     ) -> dict[str, Any]:
         """Resolve the promoted object and every target channel.
 
@@ -1322,7 +1328,7 @@ class AdsService:
         """
         account = await self._resolve_account(account_id)
         targets = (
-            parse_target_channels(channel_links)
+            parse_target_channels(channel_links, max_count=max_channels)
             if (channel_links or "").strip()
             else []
         )
@@ -2076,7 +2082,9 @@ def validate_ad_url(value: str) -> str:
     return clean
 
 
-def parse_target_channels(value: str) -> list[str]:
+def parse_target_channels(
+    value: str, *, max_count: int = _AD_CHANNEL_MAX
+) -> list[str]:
     """Parse t.me links/@usernames separated by whitespace, commas or newlines."""
     parts = [part for part in re.split(r"[\s,，;；]+", value or "") if part]
     if not parts:
@@ -2093,10 +2101,10 @@ def parse_target_channels(value: str) -> list[str]:
         if key not in seen:
             seen.add(key)
             channels.append(channel)
-    if len(channels) > _AD_CHANNEL_MAX:
+    if len(channels) > max_count:
         raise ToolError(
             "ADS_CHANNEL_LIMIT",
-            f"目标频道最多 {_AD_CHANNEL_MAX} 个",
+            f"目标频道最多 {max_count} 个",
             status=400,
         )
     return channels
