@@ -904,8 +904,56 @@ button { cursor: pointer; }
 .orders-filter-btn:hover { color: var(--p-text); border-color: var(--p-line-strong); }
 .orders-filter-btn.active { border-color: rgba(47, 143, 245, 0.36); background: var(--p-mint-soft); color: #1d5fa8; }
 .orders-list { display: flex; flex-direction: column; gap: 10px; }
-.order-card { padding: 20px 22px; border: 1px solid var(--p-line); border-radius: 18px; background: var(--p-panel); transition: border-color 0.18s ease; }
-.order-card:hover { border-color: var(--p-line-strong); }
+.order-card { padding: 20px 22px; border: 1px solid var(--p-line); border-radius: 18px; background: var(--p-panel); cursor: pointer; transition: border-color 0.18s ease, box-shadow 0.18s ease; }
+.order-card:hover { border-color: var(--p-line-strong); box-shadow: 0 10px 26px rgba(31, 80, 140, 0.08); }
+.order-card:focus-visible { outline: 2px solid rgba(47, 143, 245, 0.55); outline-offset: 2px; }
+.orders-loading-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 2px;
+  color: var(--p-muted-strong);
+  font-size: 12px;
+  font-weight: 600;
+}
+.orders-loading-spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid rgba(47, 143, 245, 0.2);
+  border-top-color: var(--p-mint);
+  border-radius: 50%;
+  animation: orders-spin 0.8s linear infinite;
+}
+@keyframes orders-spin { to { transform: rotate(360deg); } }
+.order-card-skeleton {
+  cursor: default;
+  pointer-events: none;
+  background: var(--p-panel);
+}
+.order-card-skeleton:hover { border-color: var(--p-line); box-shadow: none; }
+.skeleton-line {
+  display: block;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(37, 99, 163, 0.08) 20%, rgba(47, 143, 245, 0.17) 45%, rgba(37, 99, 163, 0.08) 70%);
+  background-size: 220% 100%;
+  animation: skeleton-shimmer 1.25s ease-in-out infinite;
+}
+.skeleton-card-head { display: flex; align-items: center; gap: 10px; }
+.skeleton-badge { width: 62px; height: 16px; }
+.skeleton-title { flex: 1; max-width: 240px; height: 20px; }
+.skeleton-pill { width: 58px; height: 22px; margin-left: auto; }
+.skeleton-card-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
+.skeleton-metric { display: flex; flex-direction: column; gap: 7px; padding: 11px 12px; border: 1px solid var(--p-line); border-radius: 12px; background: rgba(255, 255, 255, 0.5); }
+.skeleton-label { width: 46%; height: 9px; }
+.skeleton-value { width: 72%; height: 14px; }
+.skeleton-bar { width: 100%; height: 8px; margin-top: 16px; }
+@keyframes skeleton-shimmer {
+  0% { background-position: 120% 0; }
+  100% { background-position: -120% 0; }
+}
+@media (max-width: 760px) {
+  .skeleton-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .order-card.order-target-channels {
   border-color: rgba(47, 128, 237, 0.28);
   background: linear-gradient(135deg, rgba(47, 128, 237, 0.09), rgba(255, 255, 255, 0.92) 62%);

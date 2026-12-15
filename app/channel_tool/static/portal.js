@@ -2921,14 +2921,58 @@
       renderOrders();
       return;
     }
+    renderOrdersLoading();
     try {
       const data = await api("/portal/api/orders");
       state.orders = data.orders || [];
       state.ordersLoaded = true;
       renderOrders();
     } catch (error) {
+      if (!state.ordersLoaded) {
+        $("orders-list").replaceChildren(
+          el("div", "portal-empty", "加载失败，请点击“刷新数据”重试")
+        );
+      } else {
+        renderOrders();
+      }
       toast(error.message, "error");
     }
+  }
+
+  function renderOrdersLoading() {
+    const list = $("orders-list");
+    $("orders-empty").hidden = true;
+    const status = el("div", "orders-loading-status");
+    status.setAttribute("role", "status");
+    status.append(
+      el("span", "orders-loading-spinner"),
+      el("span", null, "正在加载投流列表…")
+    );
+    const nodes = [status];
+    for (let index = 0; index < 3; index += 1) {
+      const card = el("div", "order-card order-card-skeleton");
+      card.setAttribute("aria-hidden", "true");
+      const head = el("div", "skeleton-card-head");
+      head.append(
+        el("span", "skeleton-line skeleton-badge"),
+        el("span", "skeleton-line skeleton-title"),
+        el("span", "skeleton-line skeleton-pill")
+      );
+      card.append(head);
+      const grid = el("div", "skeleton-card-grid");
+      for (let cell = 0; cell < 5; cell += 1) {
+        const metric = el("div", "skeleton-metric");
+        metric.append(
+          el("span", "skeleton-line skeleton-label"),
+          el("span", "skeleton-line skeleton-value")
+        );
+        grid.append(metric);
+      }
+      card.append(grid);
+      card.append(el("span", "skeleton-line skeleton-bar"));
+      nodes.append(card);
+    }
+    list.replaceChildren(...nodes);
   }
 
   function filterOrders() {
@@ -2978,6 +3022,18 @@
       "article",
       `order-card order-target-${targetType}`
     );
+    card.tabIndex = 0;
+    card.setAttribute("role", "link");
+    card.addEventListener("click", (event) => {
+      if (event.target.closest("button, a, input, select, textarea")) return;
+      void openOrderDialog(order.id);
+    });
+    card.addEventListener("keydown", (event) => {
+      if (event.target !== card) return;
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      void openOrderDialog(order.id);
+    });
     const head = el("div", "order-card-head");
     const titleBox = el("div", "order-card-title");
     titleBox.append(
@@ -3066,10 +3122,6 @@
     }
 
     const actions = el("div", "order-actions");
-    const detail = el("button", "portal-btn ghost small", "查看/编辑");
-    detail.type = "button";
-    detail.addEventListener("click", () => void openOrderDialog(order.id));
-    actions.append(detail);
     const similar = el("button", "portal-btn ghost small", "创建相似");
     similar.type = "button";
     similar.addEventListener("click", () => {
