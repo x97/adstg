@@ -447,9 +447,9 @@ class PortalBotRuntime:
             await self._send_text(
                 bot,
                 chat_id,
-                "请输入自定义充值金额（USDT）\n"
+                "请输入自定义充值金额（整数 USDT）\n"
                 f"范围：{config.get('min_usdt')} - {config.get('max_usdt')} "
-                "USDT，最多两位小数\n发送 /start 可取消",
+                "USDT\n发送 /start 可取消",
             )
             return
         if data.startswith("recharge:amount:"):

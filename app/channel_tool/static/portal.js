@@ -4237,7 +4237,7 @@
     updateRechargeSupportLinks();
     $("recharge-auto").hidden = true;
     $("recharge-manual").hidden = false;
-    $("recharge-help").hidden = true;
+    $("recharge-help").hidden = false;
     $("recharge-subtitle").textContent = "在线充值暂未开放，请联系客服充值。";
     stopRechargeTimers();
   }
@@ -4295,7 +4295,8 @@
 
   function submitRechargeCustom() {
     const input = $("recharge-custom-input");
-    const value = String(input.value || "").trim();
+    const value = String(input.value || "").replace(/[^\d]/g, "");
+    if (value !== input.value) input.value = value;
     state.rechargeAmount = value;
     syncRechargeSelectedButton();
     updateRechargePreview();
@@ -4428,7 +4429,6 @@
     state.rechargeConfig = config;
     $("recharge-auto").hidden = false;
     $("recharge-manual").hidden = true;
-    $("recharge-help").hidden = false;
     updateRechargeSupportLinks();
     $("recharge-subtitle").textContent = "USDT（TRC20）自动充值 TON";
     const rate = String(config.rate_ton_per_usdt || "").trim();
@@ -4450,7 +4450,7 @@
       presets.append(button);
     }
     const input = $("recharge-custom-input");
-    input.placeholder = `自定义金额（${config.min_usdt || 1}-${config.max_usdt || 10000} USDT）`;
+    input.placeholder = `自定义金额（${config.min_usdt || 1}-${config.max_usdt || 10000} 整数 USDT）`;
     input.value = "";
     state.rechargeOrders = orders || [];
     renderRechargeHistory(state.rechargeOrders);
@@ -4816,8 +4816,16 @@
     $("recharge-custom-submit").addEventListener("click", () => {
       submitRechargeCustom();
     });
+    $("recharge-custom-input").addEventListener("keydown", (event) => {
+      if ([".", ",", "e", "E", "+", "-"].includes(event.key)) {
+        event.preventDefault();
+      }
+    });
     $("recharge-custom-input").addEventListener("input", (event) => {
-      state.rechargeAmount = String(event.currentTarget.value || "").trim();
+      const input = event.currentTarget;
+      const digits = String(input.value || "").replace(/[^\d]/g, "");
+      if (digits !== input.value) input.value = digits;
+      state.rechargeAmount = digits;
       syncRechargeSelectedButton();
       updateRechargePreview();
       const error = $("recharge-error");

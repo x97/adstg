@@ -767,6 +767,13 @@
 
     <!-- 充值 -->
     <section id="pv-recharge" class="portal-view" hidden>
+      <div id="recharge-help" class="recharge-help">
+        <div>
+          <strong>也可以联系客服充值</strong>
+          <p>客服支持虚拟货币、微信、支付宝充值。</p>
+        </div>
+        <a id="recharge-help-contact" class="portal-btn primary small" target="_blank" rel="noreferrer">联系客服</a>
+      </div>
       <div class="portal-welcome compact">
         <div>
           <span class="portal-kicker">RECHARGE</span>
@@ -789,7 +796,7 @@
           <p class="recharge-copy">选择充值金额后按提示向收款地址转账，到账后自动增加 TON 余额。仅支持 USDT（TRC20）网络。</p>
           <div id="recharge-presets" class="recharge-presets"></div>
           <div class="recharge-custom-row">
-            <input id="recharge-custom-input" type="text" inputmode="decimal" placeholder="自定义金额（USDT）" autocomplete="off">
+            <input id="recharge-custom-input" type="text" inputmode="numeric" maxlength="8" placeholder="自定义金额（整数 USDT）" autocomplete="off">
             <button type="button" id="recharge-custom-submit" class="portal-btn primary small">确定</button>
           </div>
           <div id="recharge-preview" class="recharge-preview" hidden>
@@ -817,19 +824,12 @@
           <div id="recharge-orders-history" class="recharge-history"></div>
         </div>
         <div id="recharge-manual">
-          <p class="recharge-copy">客服会为你核对金额并手动充值；客服支持虚拟货币、微信、支付宝充值，到账后即可创建投流。</p>
+          <p class="recharge-copy">客服会为你核对金额并手动充值，到账后即可创建投流。</p>
           <p id="recharge-support" class="recharge-support">客服：@—</p>
           <a id="recharge-contact" class="portal-btn primary block" target="_blank" rel="noreferrer">
             联系客服
           </a>
           <p id="recharge-empty" class="portal-muted small" hidden>客服账号暂未配置，请联系管理员。</p>
-        </div>
-        <div id="recharge-help" class="recharge-help" hidden>
-          <div>
-            <strong>也可以联系客服充值</strong>
-            <p>客服支持虚拟货币、微信、支付宝充值。</p>
-          </div>
-          <a id="recharge-help-contact" class="portal-btn soft small" target="_blank" rel="noreferrer">联系客服</a>
         </div>
       </section>
     </section>

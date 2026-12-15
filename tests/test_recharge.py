@@ -186,10 +186,10 @@ def test_create_order_unique_amounts_reuse_rotation_and_limits(
         assert second["id"] != first["id"]
         assert second["pay_amount_usdt"] != first["pay_amount_usdt"]
 
-        custom = await service.create_order(int(user1["id"]), "12.5")
-        assert custom["base_amount_usdt"] == "12.5"
+        custom = await service.create_order(int(user1["id"]), "12")
+        assert custom["base_amount_usdt"] == "12"
 
-        for bad in ("0", "-1", "abc", "10.123", "0.5", "501"):
+        for bad in ("0", "-1", "abc", "10.123", "12.5", "0.5", "501"):
             with pytest.raises(ToolError) as exc:
                 await service.create_order(int(user1["id"]), bad)
             assert exc.value.code == "RECHARGE_AMOUNT_INVALID"
@@ -516,6 +516,14 @@ def test_bot_start_marks_interaction_and_recharge_flow(tmp_path: Any) -> None:
             bot,
             Update(
                 update_id=6,
+                message=_make_message(user, "10.5", 77),
+            ),
+        )
+        assert "充值金额只能输入整数" in bot.sent[-1]["text"]
+        await runtime._handle_update(
+            bot,
+            Update(
+                update_id=7,
                 message=_make_message(user, "20", 77),
             ),
         )

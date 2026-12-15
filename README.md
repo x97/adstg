@@ -91,7 +91,7 @@ SUPPORT_USERNAME=adstgkf   # 充值客服，不带 @
 
 在线充值支持 USDT（TRC20）自动到账：在 `.env` 配置
 `RECHARGE_WALLET_ADDRESS`（可用逗号分隔多个 TRON 地址轮换）后，网站 `/portal`
-和 portal 机器人里可选择 10/20/50/100/300 USDT 或自定义金额。系统每 5 分钟抓取
+和 portal 机器人里可选择 10/20/50/100/300 USDT 或整数自定义金额。系统每 5 分钟抓取
 一次 USDT→TON/Gram 汇率，展示与下单使用的汇率已包含
 `RECHARGE_RATE_MARKUP_PERCENT`（默认 0.5%）的点差；用户按订单显示的精确支付
 金额转账到 TRC20 地址，后台轮询 TronGrid 确认到账后自动加 TON 余额；订单默认

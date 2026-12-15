@@ -26,7 +26,6 @@ logger = structlog.get_logger(__name__)
 
 _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _RATE_QUANT = Decimal("0.000001")
-_USDT_QUANT = Decimal("0.01")
 _DEFAULT_PRESETS = ("10", "20", "50", "100", "300")
 
 Notifier = Callable[[int, str], Awaitable[None]]
@@ -300,27 +299,21 @@ class RechargeService:
             raise ToolError(
                 "RECHARGE_AMOUNT_INVALID", "充值金额必须大于 0", status=400
             )
-        try:
-            quantized = base.quantize(_USDT_QUANT)
-        except InvalidOperation:
-            raise ToolError(
-                "RECHARGE_AMOUNT_INVALID", "充值金额格式不正确", status=400
-            ) from None
-        if quantized != base:
+        if base != base.to_integral_value():
             raise ToolError(
                 "RECHARGE_AMOUNT_INVALID",
-                "充值金额最多保留两位小数",
+                "充值金额只能输入整数",
                 status=400,
             )
         min_usdt = Decimal(str(self._settings.recharge_min_usdt))
         max_usdt = Decimal(str(self._settings.recharge_max_usdt))
-        if quantized < min_usdt:
+        if base < min_usdt:
             raise ToolError(
                 "RECHARGE_AMOUNT_INVALID",
                 f"最低充值 {_decimal_text(min_usdt)} USDT",
                 status=400,
             )
-        if quantized > max_usdt:
+        if base > max_usdt:
             raise ToolError(
                 "RECHARGE_AMOUNT_INVALID",
                 f"最高充值 {_decimal_text(max_usdt)} USDT",
@@ -338,14 +331,14 @@ class RechargeService:
                 "汇率暂未更新，请稍后再试",
                 status=503,
             )
-        ton_amount = to_money(quantized * display_rate)
+        ton_amount = to_money(base * display_rate)
         if ton_amount <= 0:
             raise ToolError(
                 "RECHARGE_AMOUNT_INVALID", "充值金额过小", status=400
             )
         order = await self._store.create_portal_recharge_order(
             user_id=int(user_id),
-            base_amount_usdt=_decimal_text(quantized),
+            base_amount_usdt=_decimal_text(base),
             rate_ton_per_usdt=_decimal_text(display_rate),
             market_price_usdt=str(rate_row.get("price_usdt") or ""),
             markup_percent=str(rate_row.get("markup_percent") or ""),
