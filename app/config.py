@@ -121,6 +121,25 @@ class Settings(BaseSettings):
     portal_submit_cooldown_seconds: int = Field(default=300, ge=0, le=86400)
     portal_review_limit_24h: int = Field(default=15, ge=0, le=1000)
 
+    # ---- USDT (TRC20) auto recharge -----------------------------------
+    # One or more TRON receiving addresses (comma/space separated). Empty
+    # disables automatic recharge and keeps the manual support fallback.
+    recharge_wallet_address: str = ""
+    # The advertised rate is multiplied by (1 - percent/100) before display.
+    recharge_rate_markup_percent: Decimal = Field(
+        default=Decimal("0.5"), ge=0, lt=100
+    )
+    recharge_rate_refresh_seconds: int = Field(default=300, ge=30, le=3600)
+    recharge_poll_interval_seconds: int = Field(default=20, ge=5, le=300)
+    recharge_order_ttl_minutes: int = Field(default=30, ge=5, le=1440)
+    recharge_amounts: str = "10,20,50,100,300"
+    recharge_min_usdt: Decimal = Field(default=Decimal("1"), gt=0)
+    recharge_max_usdt: Decimal = Field(default=Decimal("10000"), gt=0)
+    recharge_usdt_contract: str = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+    trongrid_api_base: str = "https://api.trongrid.io"
+    trongrid_api_key: SecretStr = SecretStr("")
+    recharge_api_proxy: str = ""
+
     @property
     def webhook_url(self) -> str:
         base = self.webhook_base_url.rstrip("/")

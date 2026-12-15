@@ -45,6 +45,9 @@ def test_portal_bot_welcome_keyboard_can_be_empty() -> None:
 
 def test_portal_bot_answers_start_with_name_and_balance() -> None:
     class _Store:
+        def __init__(self) -> None:
+            self.marked: list[int] = []
+
         async def get_portal_user_by_tg_id(self, tg_id: int) -> dict[str, Any]:
             assert tg_id == 7
             return {
@@ -52,6 +55,18 @@ def test_portal_bot_answers_start_with_name_and_balance() -> None:
                 "last_name": "",
                 "username": "ming",
                 "balance_ton": "12.5",
+            }
+
+        async def mark_portal_user_bot_started(
+            self, tg_id: int
+        ) -> dict[str, Any]:
+            self.marked.append(tg_id)
+            return {
+                "first_name": "小明",
+                "last_name": "",
+                "username": "ming",
+                "balance_ton": "12.5",
+                "bot_started_at": "2026-12-15T00:00:00+00:00",
             }
 
     class _Bot:
@@ -66,9 +81,10 @@ def test_portal_bot_answers_start_with_name_and_balance() -> None:
         portal_website_url="https://www.adstg.org",
         support_username="adstgkf",
     )
+    store = _Store()
     runtime = PortalBotRuntime(
         telegram_login=SimpleNamespace(),
-        store=_Store(),
+        store=store,
         settings=settings,
     )
     bot = _Bot()
@@ -82,6 +98,7 @@ def test_portal_bot_answers_start_with_name_and_balance() -> None:
     asyncio.run(
         runtime._handle_update(bot, Update(update_id=1, message=message))
     )
+    assert store.marked == [7]
     assert len(bot.sent) == 1
     sent = bot.sent[0]
     assert sent["chat_id"] == 7

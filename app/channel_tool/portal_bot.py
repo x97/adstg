@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from datetime import UTC, datetime
 from typing import Any
 
 import structlog
@@ -31,12 +32,19 @@ from aiogram.types import (
 )
 
 from app.channel_tool.money import money_str
+from app.channel_tool.service import ToolError
 
 logger = structlog.get_logger(__name__)
 
 POLL_TIMEOUT = 10
 POLL_REQUEST_TIMEOUT = 15
 MAX_POLL_BACKOFF = 15
+
+_RECHARGE_STATUS_LABELS = {
+    "pending": "等待支付",
+    "paid": "已到账",
+    "expired": "已过期",
+}
 
 
 def welcome_text(name: str, balance: str) -> str:
@@ -47,11 +55,17 @@ def welcome_keyboard(
     miniapp_url: str,
     support_url: str,
     website_url: str = "",
+    *,
+    recharge_enabled: bool = False,
 ) -> InlineKeyboardMarkup | None:
     rows: list[list[InlineKeyboardButton]] = []
     if miniapp_url:
         rows.append(
             [InlineKeyboardButton(text="启动小程序", url=miniapp_url)]
+        )
+    if recharge_enabled:
+        rows.append(
+            [InlineKeyboardButton(text="充值", callback_data="recharge:menu")]
         )
     if website_url:
         rows.append(
@@ -62,6 +76,71 @@ def welcome_keyboard(
     if not rows:
         return None
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def recharge_menu_text(config: dict[str, Any]) -> str:
+    rate = str(config.get("rate_ton_per_usdt") or "").strip()
+    lines = ["USDT 充值", "请选择充值金额（USDT）"]
+    if rate:
+        lines.append(f"当前汇率：1 USDT = {rate} TON")
+    lines.append("仅支持 TRC20 网络")
+    return "\n".join(lines)
+
+
+def recharge_amount_keyboard(config: dict[str, Any]) -> InlineKeyboardMarkup:
+    presets = [
+        str(item)
+        for item in (config.get("presets") or ["10", "20", "50", "100", "300"])
+    ]
+    buttons = [
+        InlineKeyboardButton(
+            text=f"{amount} USDT",
+            callback_data=f"recharge:amount:{amount}",
+        )
+        for amount in presets
+    ]
+    rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
+    rows.append(
+        [InlineKeyboardButton(text="自定义金额", callback_data="recharge:custom")]
+    )
+    rows.append(
+        [InlineKeyboardButton(text="取消", callback_data="recharge:cancel")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _format_expiry(value: object) -> str:
+    try:
+        parsed = datetime.fromisoformat(str(value))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone().strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return str(value or "")
+
+
+def recharge_order_text(order: dict[str, Any]) -> str:
+    status = str(order.get("status") or "pending")
+    status_label = _RECHARGE_STATUS_LABELS.get(status, status)
+    lines = [
+        f"充值订单 #{order.get('id')}",
+        f"状态：{status_label}",
+        "",
+        f"充值金额：{order.get('base_amount_usdt')} USDT",
+        f"支付金额：{order.get('pay_amount_usdt')} USDT",
+        f"到账金额：{order.get('ton_amount')} TON",
+        f"汇率：1 USDT = {order.get('rate_ton_per_usdt')} TON",
+        f"收款地址（TRC20）：\n{order.get('wallet_address')}",
+        "",
+        f"过期时间：{_format_expiry(order.get('expires_at'))}",
+    ]
+    if status == "paid":
+        lines.append("已到账，TON 余额已更新。")
+    elif status == "expired":
+        lines.append("订单已过期，请重新创建。")
+    else:
+        lines.append("请使用 TRC20 网络并精确转账支付金额，否则无法自动到账。")
+    return "\n".join(lines)
 
 
 def _display_name(message: Message, row: dict[str, Any]) -> str:
@@ -84,14 +163,17 @@ class PortalBotRuntime:
         telegram_login: Any,
         store: Any,
         settings: Any,
+        recharge: Any = None,
     ) -> None:
         self._telegram_login = telegram_login
         self._store = store
         self._settings = settings
+        self._recharge = recharge
         self._task: asyncio.Task[None] | None = None
         self._bot: Bot | None = None
         self._offset = 0
         self._stopping = False
+        self._awaiting_amount: set[int] = set()
 
     @property
     def running(self) -> bool:
@@ -209,10 +291,14 @@ class PortalBotRuntime:
         text = (message.text or "").strip()
         if not text:
             return
+        user_id = int(message.from_user.id)
         command = text.split(maxsplit=1)[0].split("@", 1)[0].lower()
-        if command != "/start":
+        if command == "/start":
+            self._awaiting_amount.discard(user_id)
+            await self._send_welcome(bot, message)
             return
-        await self._send_welcome(bot, message)
+        if user_id in self._awaiting_amount:
+            await self._handle_custom_amount(bot, message, text)
 
     async def _answer_callback(self, bot: Bot, callback_id: str) -> None:
         try:
@@ -224,13 +310,25 @@ class PortalBotRuntime:
         self, bot: Bot, callback: CallbackQuery
     ) -> None:
         await self._answer_callback(bot, callback.id)
-        if callback.data != "desktop":
+        data = str(callback.data or "")
+        if data == "desktop":
+            await self._handle_desktop(bot, callback)
             return
-        chat_id = 0
+        if data.startswith("recharge:"):
+            await self._handle_recharge_callback(bot, callback, data)
+
+    @staticmethod
+    def _callback_chat_id(callback: CallbackQuery) -> int:
         if callback.message is not None:
-            chat_id = callback.message.chat.id
-        elif callback.from_user is not None:
-            chat_id = callback.from_user.id
+            return int(callback.message.chat.id)
+        if callback.from_user is not None:
+            return int(callback.from_user.id)
+        return 0
+
+    async def _handle_desktop(
+        self, bot: Bot, callback: CallbackQuery
+    ) -> None:
+        chat_id = self._callback_chat_id(callback)
         website_url = self._website_url()
         if not chat_id or not website_url:
             return
@@ -249,9 +347,46 @@ class PortalBotRuntime:
                 "portal_bot_desktop_send_failed", error=str(exc)
             )
 
-    async def _send_welcome(self, bot: Bot, message: Message) -> None:
-        user = message.from_user
-        assert user is not None
+    def _recharge_enabled(self) -> bool:
+        return self._recharge is not None and bool(
+            getattr(self._recharge, "enabled", False)
+        )
+
+    async def _send_text(
+        self,
+        bot: Bot,
+        chat_id: int,
+        text: str,
+        *,
+        reply_markup: InlineKeyboardMarkup | None = None,
+    ) -> None:
+        try:
+            await bot.send_message(
+                chat_id=int(chat_id),
+                text=text,
+                reply_markup=reply_markup,
+                parse_mode=None,
+            )
+        except TelegramBadRequest as exc:
+            logger.warning("portal_bot_send_failed", error=str(exc))
+
+    async def send_notice(self, tg_user_id: int, text: str) -> None:
+        """Push a recharge result notice to a user who started the bot."""
+        bot = self._bot
+        if bot is None:
+            return
+        try:
+            await bot.send_message(
+                chat_id=int(tg_user_id), text=text, parse_mode=None
+            )
+        except TelegramBadRequest as exc:
+            logger.warning("portal_bot_notice_failed", error=str(exc))
+        except Exception as exc:  # noqa: BLE001 - notice is best effort
+            logger.warning(
+                "portal_bot_notice_failed", error_type=type(exc).__name__
+            )
+
+    async def _ensure_portal_user(self, user: Any) -> dict[str, Any]:
         row = await self._store.get_portal_user_by_tg_id(int(user.id))
         if row is None:
             row = await self._store.upsert_portal_user(
@@ -260,20 +395,156 @@ class PortalBotRuntime:
                 first_name=user.first_name or "",
                 last_name=user.last_name or "",
             )
+        return row
+
+    async def _handle_recharge_callback(
+        self, bot: Bot, callback: CallbackQuery, data: str
+    ) -> None:
+        user = callback.from_user
+        if user is None:
+            return
+        chat_id = self._callback_chat_id(callback)
+        if not chat_id:
+            return
+        user_id = int(user.id)
+        if data == "recharge:cancel":
+            self._awaiting_amount.discard(user_id)
+            await self._send_text(
+                bot, chat_id, "已取消充值。发送 /start 返回主菜单。"
+            )
+            return
+        if not self._recharge_enabled():
+            await self._send_text(bot, chat_id, "自动充值暂未开放，请联系客服。")
+            return
+        row = await self._ensure_portal_user(user)
+        if data == "recharge:menu":
+            self._awaiting_amount.discard(user_id)
+            config = await self._recharge.public_config()
+            await self._send_text(
+                bot,
+                chat_id,
+                recharge_menu_text(config),
+                reply_markup=recharge_amount_keyboard(config),
+            )
+            return
+        if data == "recharge:custom":
+            self._awaiting_amount.add(user_id)
+            config = await self._recharge.public_config()
+            await self._send_text(
+                bot,
+                chat_id,
+                "请输入自定义充值金额（USDT）\n"
+                f"范围：{config.get('min_usdt')} - {config.get('max_usdt')} "
+                "USDT，最多两位小数\n发送 /start 可取消",
+            )
+            return
+        if data.startswith("recharge:amount:"):
+            self._awaiting_amount.discard(user_id)
+            amount = data.split(":", 2)[2]
+            await self._create_and_send_order(
+                bot, chat_id, int(row["id"]), amount
+            )
+            return
+        if data.startswith("recharge:order:"):
+            try:
+                order_id = int(data.split(":", 2)[2])
+                order = await self._recharge.get_order(
+                    int(row["id"]), order_id
+                )
+            except ToolError as exc:
+                await self._send_text(bot, chat_id, exc.message)
+                return
+            except (TypeError, ValueError):
+                return
+            await self._send_recharge_order(bot, chat_id, order)
+
+    async def _create_and_send_order(
+        self, bot: Bot, chat_id: int, user_id: int, amount: str
+    ) -> None:
+        try:
+            order = await self._recharge.create_order(user_id, amount)
+        except ToolError as exc:
+            await self._send_text(bot, chat_id, exc.message)
+            return
+        except Exception:  # noqa: BLE001 - bot must answer
+            logger.exception("portal_bot_recharge_failed")
+            await self._send_text(bot, chat_id, "创建充值订单失败，请稍后重试。")
+            return
+        await self._send_recharge_order(bot, chat_id, order)
+
+    async def _send_recharge_order(
+        self, bot: Bot, chat_id: int, order: dict[str, Any]
+    ) -> None:
+        status = str(order.get("status") or "pending")
+        rows: list[list[InlineKeyboardButton]] = []
+        if status == "pending":
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="刷新状态",
+                        callback_data=f"recharge:order:{order.get('id')}",
+                    )
+                ]
+            )
+        rows.append(
+            [InlineKeyboardButton(text="返回", callback_data="recharge:menu")]
+        )
+        await self._send_text(
+            bot,
+            chat_id,
+            recharge_order_text(order),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        )
+
+    async def _handle_custom_amount(
+        self, bot: Bot, message: Message, text: str
+    ) -> None:
+        user = message.from_user
+        assert user is not None
+        user_id = int(user.id)
+        chat_id = int(message.chat.id)
+        if not self._recharge_enabled():
+            self._awaiting_amount.discard(user_id)
+            await self._send_text(bot, chat_id, "自动充值暂未开放，请联系客服。")
+            return
+        row = await self._ensure_portal_user(user)
+        try:
+            order = await self._recharge.create_order(int(row["id"]), text)
+        except ToolError as exc:
+            await self._send_text(
+                bot,
+                chat_id,
+                f"{exc.message}\n请重新输入金额，或发送 /start 返回。",
+            )
+            return
+        except Exception:  # noqa: BLE001 - bot must answer
+            logger.exception("portal_bot_recharge_custom_failed")
+            await self._send_text(bot, chat_id, "创建充值订单失败，请稍后重试。")
+            return
+        self._awaiting_amount.discard(user_id)
+        await self._send_recharge_order(bot, chat_id, order)
+
+    async def _send_welcome(self, bot: Bot, message: Message) -> None:
+        user = message.from_user
+        assert user is not None
+        row = await self._ensure_portal_user(user)
+        marked = await self._store.mark_portal_user_bot_started(int(user.id))
+        if marked is not None:
+            row = marked
         balance = money_str(row.get("balance_ton") or "0")
         website_url = self._website_url()
         keyboard = welcome_keyboard(
-            self._miniapp_url(), self._support_url(), website_url
+            self._miniapp_url(),
+            self._support_url(),
+            website_url,
+            recharge_enabled=self._recharge_enabled(),
         )
-        try:
-            await bot.send_message(
-                chat_id=message.chat.id,
-                text=welcome_text(_display_name(message, row), balance),
-                reply_markup=keyboard,
-                parse_mode=None,
-            )
-        except TelegramBadRequest as exc:
-            logger.warning("portal_bot_send_failed", error=str(exc))
+        await self._send_text(
+            bot,
+            message.chat.id,
+            welcome_text(_display_name(message, row), balance),
+            reply_markup=keyboard,
+        )
 
     def _miniapp_url(self) -> str:
         return str(

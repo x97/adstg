@@ -9,6 +9,7 @@ an asyncio lock and all blocking sqlite calls run in a worker thread.
 from __future__ import annotations
 
 import asyncio
+import random
 import sqlite3
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -212,6 +213,7 @@ CREATE TABLE IF NOT EXISTS portal_users (
     balance_ton TEXT NOT NULL DEFAULT '0',
     is_blocked INTEGER NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '',
+    bot_started_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     last_login_at TEXT
@@ -361,6 +363,42 @@ CREATE INDEX IF NOT EXISTS idx_portal_action_events_user
     ON portal_action_events (user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_portal_action_events_order
     ON portal_action_events (order_id, created_at);
+
+CREATE TABLE IF NOT EXISTS portal_recharge_rates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    price_usdt TEXT NOT NULL,
+    rate_ton_per_usdt TEXT NOT NULL,
+    markup_percent TEXT NOT NULL DEFAULT '0.5',
+    source TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS portal_recharge_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    wallet_address TEXT NOT NULL,
+    base_amount_usdt TEXT NOT NULL,
+    pay_amount_usdt TEXT NOT NULL,
+    rate_ton_per_usdt TEXT NOT NULL,
+    market_price_usdt TEXT NOT NULL DEFAULT '',
+    markup_percent TEXT NOT NULL DEFAULT '',
+    ton_amount TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    txid TEXT UNIQUE,
+    from_address TEXT NOT NULL DEFAULT '',
+    paid_at TEXT,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_portal_recharge_orders_user
+    ON portal_recharge_orders (user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_portal_recharge_orders_status
+    ON portal_recharge_orders (status, expires_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_portal_recharge_orders_pending_amount
+    ON portal_recharge_orders (pay_amount_usdt)
+    WHERE status = 'pending';
 """
 
 _UPSERT_ACCOUNT_SQL = """
@@ -434,6 +472,13 @@ class InsufficientPortalBalance(StoreError):
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _decimal_text(value: Decimal) -> str:
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
 
 
 def _display_name(
@@ -623,6 +668,11 @@ class ChannelStore:
                 ("photo_url", "TEXT NOT NULL DEFAULT ''"),
                 ("source", "TEXT NOT NULL DEFAULT ''"),
             ),
+        )
+        _ensure_columns(
+            conn,
+            "portal_users",
+            (("bot_started_at", "TEXT"),),
         )
         _ensure_columns(
             conn,
@@ -2520,6 +2570,27 @@ class ChannelStore:
 
         return await self._call(do)
 
+    async def mark_portal_user_bot_started(
+        self, tg_user_id: int
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            now = _now()
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE portal_users SET "
+                    "bot_started_at = COALESCE(bot_started_at, ?), "
+                    "updated_at = ? WHERE tg_user_id = ?",
+                    (now, now, int(tg_user_id)),
+                )
+                row = self._conn.execute(
+                    "SELECT * FROM portal_users WHERE tg_user_id = ?",
+                    (int(tg_user_id),),
+                ).fetchone()
+                return self._portal_user(row)
+
+        return await self._call(do)
+
     async def list_portal_users(self) -> list[dict[str, Any]]:
         def do() -> list[dict[str, Any]]:
             assert self._conn is not None
@@ -2664,6 +2735,316 @@ class ChannelStore:
                 tuple(params),
             ).fetchall()
             return [dict(row) for row in rows]
+
+        return await self._call(do)
+
+    # ---- USDT auto recharge ----------------------------------------------
+
+    async def save_portal_recharge_rate(
+        self,
+        *,
+        price_usdt: str,
+        rate_ton_per_usdt: str,
+        markup_percent: str,
+        source: str,
+        fetched_at: str | None = None,
+    ) -> dict[str, Any]:
+        def do() -> dict[str, Any]:
+            assert self._conn is not None
+            fetched = fetched_at or _now()
+            with self._conn:
+                cursor = self._conn.execute(
+                    "INSERT INTO portal_recharge_rates ("
+                    "price_usdt, rate_ton_per_usdt, markup_percent, "
+                    "source, fetched_at"
+                    ") VALUES (?, ?, ?, ?, ?)",
+                    (
+                        price_usdt,
+                        rate_ton_per_usdt,
+                        markup_percent,
+                        source[:64],
+                        fetched,
+                    ),
+                )
+                row = self._conn.execute(
+                    "SELECT * FROM portal_recharge_rates WHERE id = ?",
+                    (int(cursor.lastrowid or 0),),
+                ).fetchone()
+                assert row is not None
+                return dict(row)
+
+        return await self._call(do)
+
+    async def get_latest_portal_recharge_rate(
+        self,
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM portal_recharge_rates "
+                "ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._call(do)
+
+    async def create_portal_recharge_order(
+        self,
+        *,
+        user_id: int,
+        base_amount_usdt: str,
+        rate_ton_per_usdt: str,
+        market_price_usdt: str,
+        markup_percent: str,
+        ton_amount: str,
+        wallets: list[str],
+        ttl_minutes: int,
+        amount_decimals: int = 2,
+        now: str | None = None,
+    ) -> dict[str, Any]:
+        if not wallets:
+            raise StoreError("no recharge wallet configured")
+
+        def do() -> dict[str, Any]:
+            assert self._conn is not None
+            now_iso = now or _now()
+            now_dt = datetime.fromisoformat(now_iso)
+            if now_dt.tzinfo is None:
+                now_dt = now_dt.replace(tzinfo=UTC)
+            expires_at = (now_dt + timedelta(minutes=ttl_minutes)).isoformat(
+                timespec="seconds"
+            )
+            base = Decimal(base_amount_usdt)
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "UPDATE portal_recharge_orders SET status = 'expired', "
+                    "updated_at = ? WHERE status = 'pending' "
+                    "AND expires_at <= ?",
+                    (now_iso, now_iso),
+                )
+                existing = self._conn.execute(
+                    "SELECT * FROM portal_recharge_orders "
+                    "WHERE user_id = ? AND base_amount_usdt = ? "
+                    "AND status = 'pending' AND expires_at > ? "
+                    "ORDER BY id DESC LIMIT 1",
+                    (int(user_id), base_amount_usdt, now_iso),
+                ).fetchone()
+                if existing is not None:
+                    self._conn.commit()
+                    return dict(existing)
+
+                count_row = self._conn.execute(
+                    "SELECT COUNT(*) AS total FROM portal_recharge_orders "
+                    "WHERE user_id = ?",
+                    (int(user_id),),
+                ).fetchone()
+                wallet = wallets[int(count_row["total"]) % len(wallets)]
+
+                pay_amount: str | None = None
+                for decimals in range(max(amount_decimals, 1), 7):
+                    scale_int = 10**decimals
+                    step = Decimal(1) / Decimal(scale_int)
+                    for _ in range(200):
+                        suffix = (
+                            Decimal(random.randint(1, scale_int - 1))
+                            / Decimal(scale_int)
+                        )
+                        candidate = (base + suffix).quantize(step)
+                        candidate_text = _decimal_text(candidate)
+                        conflict = self._conn.execute(
+                            "SELECT 1 FROM portal_recharge_orders "
+                            "WHERE pay_amount_usdt = ? AND status = 'pending' "
+                            "AND expires_at > ? LIMIT 1",
+                            (candidate_text, now_iso),
+                        ).fetchone()
+                        if conflict is None:
+                            pay_amount = candidate_text
+                            break
+                    if pay_amount is not None:
+                        break
+                if pay_amount is None:
+                    raise StoreError("生成唯一支付金额失败，请稍后重试")
+
+                cursor = self._conn.execute(
+                    "INSERT INTO portal_recharge_orders ("
+                    "user_id, wallet_address, base_amount_usdt, "
+                    "pay_amount_usdt, rate_ton_per_usdt, market_price_usdt, "
+                    "markup_percent, ton_amount, status, expires_at, "
+                    "created_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
+                    (
+                        int(user_id),
+                        wallet,
+                        base_amount_usdt,
+                        pay_amount,
+                        rate_ton_per_usdt,
+                        market_price_usdt,
+                        markup_percent,
+                        ton_amount,
+                        expires_at,
+                        now_iso,
+                        now_iso,
+                    ),
+                )
+                row = self._conn.execute(
+                    "SELECT * FROM portal_recharge_orders WHERE id = ?",
+                    (int(cursor.lastrowid or 0),),
+                ).fetchone()
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            assert row is not None
+            return dict(row)
+
+        return await self._call(do)
+
+    async def list_portal_recharge_orders(
+        self, user_id: int, *, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        def do() -> list[dict[str, Any]]:
+            assert self._conn is not None
+            rows = self._conn.execute(
+                "SELECT * FROM portal_recharge_orders WHERE user_id = ? "
+                "ORDER BY id DESC LIMIT ?",
+                (int(user_id), int(limit)),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._call(do)
+
+    async def get_portal_recharge_order(
+        self, order_id: int
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM portal_recharge_orders WHERE id = ?",
+                (int(order_id),),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._call(do)
+
+    async def list_pending_portal_recharge_orders(self) -> list[dict[str, Any]]:
+        def do() -> list[dict[str, Any]]:
+            assert self._conn is not None
+            rows = self._conn.execute(
+                "SELECT * FROM portal_recharge_orders "
+                "WHERE status = 'pending' ORDER BY id ASC"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._call(do)
+
+    async def expire_portal_recharge_orders(
+        self, now: str | None = None
+    ) -> int:
+        def do() -> int:
+            assert self._conn is not None
+            now_iso = now or _now()
+            with self._conn:
+                cursor = self._conn.execute(
+                    "UPDATE portal_recharge_orders SET status = 'expired', "
+                    "updated_at = ? WHERE status = 'pending' "
+                    "AND expires_at <= ?",
+                    (now_iso, now_iso),
+                )
+                return int(cursor.rowcount or 0)
+
+        return await self._call(do)
+
+    async def settle_portal_recharge_order(
+        self,
+        order_id: int,
+        *,
+        txid: str,
+        from_address: str = "",
+        paid_at: str | None = None,
+    ) -> tuple[
+        dict[str, Any] | None,
+        dict[str, Any] | None,
+        dict[str, Any] | None,
+    ]:
+        """Mark a pending order paid and credit TON exactly once."""
+
+        def do() -> tuple[
+            dict[str, Any] | None,
+            dict[str, Any] | None,
+            dict[str, Any] | None,
+        ]:
+            assert self._conn is not None
+            now = _now()
+            paid_iso = paid_at or now
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT * FROM portal_recharge_orders WHERE id = ?",
+                    (int(order_id),),
+                ).fetchone()
+                if row is None or str(row["status"]) != "pending":
+                    self._conn.rollback()
+                    return None, None, None
+                if str(row["expires_at"]) <= now:
+                    self._conn.execute(
+                        "UPDATE portal_recharge_orders SET status = 'expired', "
+                        "updated_at = ? WHERE id = ? AND status = 'pending'",
+                        (now, int(order_id)),
+                    )
+                    self._conn.commit()
+                    return None, None, None
+                duplicate = self._conn.execute(
+                    "SELECT 1 FROM portal_recharge_orders "
+                    "WHERE txid = ? AND id <> ? LIMIT 1",
+                    (txid, int(order_id)),
+                ).fetchone()
+                if duplicate is not None:
+                    self._conn.rollback()
+                    return None, None, None
+                cursor = self._conn.execute(
+                    "UPDATE portal_recharge_orders SET status = 'paid', "
+                    "txid = ?, from_address = ?, paid_at = ?, updated_at = ? "
+                    "WHERE id = ? AND status = 'pending'",
+                    (
+                        txid,
+                        from_address[:128],
+                        paid_iso,
+                        now,
+                        int(order_id),
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    self._conn.rollback()
+                    return None, None, None
+                order_row = self._conn.execute(
+                    "SELECT * FROM portal_recharge_orders WHERE id = ?",
+                    (int(order_id),),
+                ).fetchone()
+                assert order_row is not None
+                _, transaction = self._adjust_portal_balance_tx(
+                    self._conn,
+                    user_id=int(order_row["user_id"]),
+                    amount=to_money(order_row["ton_amount"]),
+                    kind="recharge",
+                    description=(
+                        f"USDT 充值 {order_row['base_amount_usdt']} USDT"
+                        f"（订单 #{int(order_id)}）"
+                    ),
+                )
+                user_row = self._conn.execute(
+                    "SELECT * FROM portal_users WHERE id = ?",
+                    (int(order_row["user_id"]),),
+                ).fetchone()
+                self._conn.commit()
+                return (
+                    dict(order_row),
+                    transaction,
+                    dict(user_row) if user_row is not None else None,
+                )
+            except Exception:
+                self._conn.rollback()
+                raise
 
         return await self._call(do)
 

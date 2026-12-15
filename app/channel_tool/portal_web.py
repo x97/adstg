@@ -102,6 +102,10 @@ class PortalOrderBudgetBody(BaseModel):
     budget: str = Field(min_length=1, max_length=32)
 
 
+class PortalRechargeBody(BaseModel):
+    amount_usdt: str = Field(min_length=1, max_length=32)
+
+
 class PortalTargetsBody(BaseModel):
     targets: str = Field(min_length=1, max_length=20000)
     for_excluding: bool = False
@@ -548,6 +552,36 @@ def register_portal_routes(app: FastAPI) -> None:
             int(user["id"]), days=days
         )
         return {"ok": True, "data": {"transactions": data}}
+
+    @app.get("/portal/api/recharge")
+    async def portal_recharge(
+        request: Request,
+        user: dict[str, Any] = Depends(_logged_in_user),  # noqa: B008
+    ) -> dict[str, Any]:
+        data = await _service(request).recharge_overview(int(user["id"]))
+        return {"ok": True, "data": data}
+
+    @app.post("/portal/api/recharge/orders")
+    async def portal_recharge_create(
+        request: Request,
+        body: PortalRechargeBody,
+        user: dict[str, Any] = Depends(_logged_in_user),  # noqa: B008
+    ) -> dict[str, Any]:
+        order = await _service(request).create_recharge_order(
+            int(user["id"]), body.amount_usdt
+        )
+        return {"ok": True, "data": {"order": order}}
+
+    @app.get("/portal/api/recharge/orders/{order_id}")
+    async def portal_recharge_order(
+        request: Request,
+        order_id: int,
+        user: dict[str, Any] = Depends(_logged_in_user),  # noqa: B008
+    ) -> dict[str, Any]:
+        order = await _service(request).get_recharge_order(
+            int(user["id"]), order_id
+        )
+        return {"ok": True, "data": {"order": order}}
 
     @app.get("/portal/api/ai/config")
     async def portal_ai_config(

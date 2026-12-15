@@ -146,11 +146,14 @@ class PortalService:
         store: ChannelStore,
         ads_service: Any = None,
         ai_service: Any = None,
+        *,
+        recharge: Any = None,
     ) -> None:
         self._settings = settings
         self._store = store
         self._ads = ads_service
         self._ai = ai_service
+        self._recharge = recharge
 
     # ---- helpers ---------------------------------------------------------
 
@@ -219,6 +222,7 @@ class PortalService:
             "balance_ton": money_str(row.get("balance_ton") or "0"),
             "is_blocked": bool(row.get("is_blocked")),
             "note": str(row.get("note") or ""),
+            "bot_started_at": row.get("bot_started_at"),
             "created_at": row.get("created_at"),
             "last_login_at": row.get("last_login_at"),
         }
@@ -441,7 +445,30 @@ class PortalService:
                 if support_username
                 else ""
             ),
+            "recharge": await self._recharge_config(),
         }
+
+    @staticmethod
+    def _disabled_recharge_config() -> dict[str, Any]:
+        return {
+            "enabled": False,
+            "network": "TRC20",
+            "presets": ["10", "20", "50", "100", "300"],
+            "min_usdt": "1",
+            "max_usdt": "10000",
+            "rate_ton_per_usdt": "",
+            "rate_updated_at": None,
+            "ttl_minutes": 30,
+        }
+
+    async def _recharge_config(self) -> dict[str, Any]:
+        if self._recharge is None:
+            return self._disabled_recharge_config()
+        try:
+            return await self._recharge.public_config()
+        except Exception:  # noqa: BLE001 - portal must still render
+            logger.warning("portal_recharge_config_failed")
+            return self._disabled_recharge_config()
 
     async def dashboard(self, user_id: int) -> dict[str, Any]:
         user = await self._user(user_id)
@@ -550,6 +577,38 @@ class PortalService:
             user_id, limit=limit, since=since
         )
         return [self._public_transaction(row) for row in rows]
+
+    # ---- USDT (TRC20) recharge -------------------------------------------
+
+    async def recharge_overview(self, user_id: int) -> dict[str, Any]:
+        await self._user(user_id)
+        config = await self._recharge_config()
+        if self._recharge is None:
+            return {"config": config, "orders": []}
+        return {
+            "config": config,
+            "orders": await self._recharge.list_orders(user_id, limit=20),
+        }
+
+    async def create_recharge_order(
+        self, user_id: int, amount: object
+    ) -> dict[str, Any]:
+        await self._user(user_id)
+        if self._recharge is None:
+            raise ToolError(
+                "RECHARGE_DISABLED", "自动充值暂未开放", status=400
+            )
+        return await self._recharge.create_order(user_id, amount)
+
+    async def get_recharge_order(
+        self, user_id: int, order_id: int
+    ) -> dict[str, Any]:
+        await self._user(user_id)
+        if self._recharge is None:
+            raise ToolError(
+                "RECHARGE_DISABLED", "自动充值暂未开放", status=400
+            )
+        return await self._recharge.get_order(user_id, order_id)
 
     # ---- AI image --------------------------------------------------------
 

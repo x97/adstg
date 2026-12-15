@@ -59,6 +59,7 @@ from app.channel_tool.portal import PortalService
 from app.channel_tool.portal_bot import PortalBotRuntime
 from app.channel_tool.portal_web import register_portal_routes
 from app.channel_tool.posts import DEFAULT_POST_LIMIT, MAX_POST_LIMIT
+from app.channel_tool.recharge import RechargeService
 from app.channel_tool.service import (
     MAX_PHOTO_BYTES,
     ToolError,
@@ -461,6 +462,23 @@ async def _portal_sync_loop(portal: PortalService, interval: float) -> None:
             )
 
 
+async def _recharge_loop(recharge: RechargeService, interval: float) -> None:
+    """Refresh the USDT rate and credit confirmed TRC20 recharges."""
+    while True:
+        try:
+            await recharge.tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - keep the loop alive
+            logger.warning(
+                "recharge_tick_failed", error_type=type(exc).__name__
+            )
+        try:
+            await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            raise
+
+
 def create_app(
     settings: Settings | None = None,
     manager: Any = None,
@@ -570,10 +588,24 @@ def create_app(
         app.state.traffic_service = traffic
         app.state.traffic_scheduler = traffic_scheduler
 
+        recharge: RechargeService | None = None
+        if store is not None and settings.portal_enabled:
+            try:
+                recharge = RechargeService(settings, store)
+            except Exception as exc:
+                logger.warning(
+                    "channel_tool_recharge_service_unavailable",
+                    error_type=type(exc).__name__,
+                )
+                recharge = None
+        app.state.recharge_service = recharge
+
         portal: PortalService | None = None
         if store is not None and settings.portal_enabled:
             try:
-                portal = PortalService(settings, store, ads, ai)
+                portal = PortalService(
+                    settings, store, ads, ai, recharge=recharge
+                )
             except Exception as exc:
                 logger.warning(
                     "channel_tool_portal_service_unavailable",
@@ -589,6 +621,7 @@ def create_app(
                     telegram_login=app.state.telegram_login,
                     store=store,
                     settings=settings,
+                    recharge=recharge,
                 )
                 await portal_bot.start()
             except Exception as exc:
@@ -597,7 +630,18 @@ def create_app(
                     error_type=type(exc).__name__,
                 )
                 portal_bot = None
+            if recharge is not None and portal_bot is not None:
+                recharge.set_notifier(portal_bot.send_notice)
         app.state.portal_bot = portal_bot
+
+        recharge_task: asyncio.Task[None] | None = None
+        if recharge is not None and recharge.enabled and enable_automation:
+            recharge_task = asyncio.create_task(
+                _recharge_loop(
+                    recharge, float(settings.recharge_poll_interval_seconds)
+                ),
+                name="portal-recharge",
+            )
 
         portal_sync_task: asyncio.Task[None] | None = None
         if (
@@ -671,6 +715,13 @@ def create_app(
             if traffic is not None:
                 with suppress(Exception):
                     await traffic.close()
+            if recharge_task is not None:
+                recharge_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await recharge_task
+            if recharge is not None:
+                with suppress(Exception):
+                    await recharge.close()
             if portal_sync_task is not None:
                 portal_sync_task.cancel()
                 with suppress(asyncio.CancelledError, Exception):

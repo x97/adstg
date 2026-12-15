@@ -139,6 +139,10 @@
     currentOrder: null,
     orderPageOrder: null,
     orderBudgetOrder: null,
+    rechargeOrders: [],
+    rechargeOrder: null,
+    rechargePollTimer: null,
+    rechargeCountdownTimer: null,
     confirmResolve: null,
     previewSticky: null,
     previewStickyOrigin: null,
@@ -317,6 +321,7 @@
       renderUser(data.user);
       renderDashboard(data);
       updateCreateConfig();
+      updateRechargeHint();
       return data;
     } catch (error) {
       if (showError) toast(error.message, "error");
@@ -4172,7 +4177,27 @@
     $("portal-tooltip").hidden = true;
   }
 
-  function openRechargeDialog() {
+  function rechargeStatusLabel(status) {
+    return (
+      { pending: "等待支付", paid: "已到账", expired: "已过期" }[status] ||
+      status
+    );
+  }
+
+  function updateRechargeHint() {
+    const hint = $("balance-hint");
+    if (!hint) return;
+    const enabled = Boolean(
+      state.config &&
+        state.config.recharge &&
+        state.config.recharge.enabled
+    );
+    hint.textContent = enabled
+      ? "Gram 与 TON 1:1 计价 · 支持 USDT（TRC20）自动充值"
+      : "Gram 与 TON 1:1 计价 · 在线充值暂未开放，请联系客服充值";
+  }
+
+  function renderRechargeFallback() {
     const config = state.config || {};
     const username = String(config.support_username || "").replace(/^@/, "");
     const support = $("recharge-support");
@@ -4190,11 +4215,250 @@
       contact.removeAttribute("href");
       empty.hidden = false;
     }
+    $("recharge-auto").hidden = true;
+    $("recharge-manual").hidden = false;
+    $("recharge-subtitle").textContent = "在线充值暂未开放，请联系客服充值。";
+    stopRechargeTimers();
+  }
+
+  function renderRechargeHistory(orders) {
+    const box = $("recharge-orders-history");
+    if (!box) return;
+    box.replaceChildren();
+    const recent = (orders || []).slice(0, 5);
+    if (!recent.length) return;
+    box.append(el("p", "recharge-history-title", "最近充值"));
+    for (const order of recent) {
+      const row = el("div", "recharge-history-row");
+      row.append(
+        el(
+          "span",
+          null,
+          `${order.base_amount_usdt} USDT → ${fmtMoney(order.ton_amount)} TON`
+        ),
+        el(
+          "em",
+          `recharge-history-status status-${order.status}`,
+          rechargeStatusLabel(order.status)
+        )
+      );
+      box.append(row);
+    }
+  }
+
+  function stopRechargeTimers() {
+    window.clearInterval(state.rechargePollTimer);
+    window.clearInterval(state.rechargeCountdownTimer);
+    state.rechargePollTimer = null;
+    state.rechargeCountdownTimer = null;
+  }
+
+  function updateRechargeCountdown() {
+    const order = state.rechargeOrder;
+    const node = $("recharge-order-countdown");
+    if (!node) return;
+    if (!order || order.status !== "pending") {
+      node.textContent = "";
+      return;
+    }
+    const expires = new Date(order.expires_at).getTime();
+    const left = Number.isFinite(expires)
+      ? Math.max(0, Math.floor((expires - Date.now()) / 1000))
+      : 0;
+    if (left <= 0) {
+      node.textContent = "即将过期";
+      return;
+    }
+    const minutes = Math.floor(left / 60);
+    const seconds = left % 60;
+    node.textContent = `剩余 ${minutes}:${String(seconds).padStart(2, "0")}`;
+  }
+
+  async function pollRechargeOrder() {
+    const order = state.rechargeOrder;
+    if (!order || order.status !== "pending") return;
+    try {
+      const data = await api(`/portal/api/recharge/orders/${order.id}`);
+      const updated = data && data.order;
+      if (!updated) return;
+      if (updated.status !== "pending") {
+        state.rechargeOrder = updated;
+        showRechargeOrder(updated);
+        if (updated.status === "paid") {
+          toast("充值已到账，TON 余额已更新", "success");
+          await loadDashboard(false);
+        }
+      }
+    } catch (error) {
+      // Transient polling errors are retried by the next tick.
+    }
+  }
+
+  function startRechargeTimers() {
+    stopRechargeTimers();
+    if (!state.rechargeOrder || state.rechargeOrder.status !== "pending") return;
+    updateRechargeCountdown();
+    state.rechargeCountdownTimer = window.setInterval(
+      updateRechargeCountdown,
+      1000
+    );
+    state.rechargePollTimer = window.setInterval(
+      () => void pollRechargeOrder(),
+      5000
+    );
+  }
+
+  function showRechargeOrder(order) {
+    state.rechargeOrder = order;
+    const status = String(order.status || "pending");
+    const box = $("recharge-order");
+    box.hidden = false;
+    const statusNode = $("recharge-order-status");
+    statusNode.textContent =
+      status === "pending"
+        ? "等待支付"
+        : rechargeStatusLabel(status);
+    statusNode.className = `recharge-status ${status}`;
+    $("recharge-order-id").textContent = `#${order.id}`;
+    $("recharge-order-pay").textContent = `${order.pay_amount_usdt} USDT`;
+    $("recharge-order-ton").textContent = `${fmtMoney(order.ton_amount, 9)} TON`;
+    $("recharge-order-address").textContent = order.wallet_address || "";
+    $("recharge-copy").disabled = status !== "pending";
+    $("recharge-new-order").hidden = status === "pending";
+    if (status === "pending") {
+      startRechargeTimers();
+    } else {
+      stopRechargeTimers();
+      updateRechargeCountdown();
+    }
+  }
+
+  function renderRecharge(config, orders) {
+    const enabled = Boolean(config && config.enabled);
+    if (!enabled) {
+      renderRechargeFallback();
+      return;
+    }
+    $("recharge-auto").hidden = false;
+    $("recharge-manual").hidden = true;
+    $("recharge-subtitle").textContent = "USDT（TRC20）自动充值 TON";
+    const rate = String(config.rate_ton_per_usdt || "").trim();
+    $("recharge-rate").textContent = rate
+      ? `1 USDT = ${rate} TON`
+      : "暂未更新";
+    const presets = $("recharge-presets");
+    presets.replaceChildren();
+    for (const amount of config.presets || []) {
+      const button = el("button", "recharge-amount-btn", `${amount} USDT`);
+      button.type = "button";
+      button.addEventListener("click", () => void createRechargeOrder(amount));
+      presets.append(button);
+    }
+    const input = $("recharge-custom-input");
+    input.placeholder = `自定义金额（${config.min_usdt || 1}-${config.max_usdt || 10000} USDT）`;
+    state.rechargeOrders = orders || [];
+    renderRechargeHistory(state.rechargeOrders);
+    const active = state.rechargeOrders.find(
+      (order) => order.status === "pending"
+    );
+    if (active) {
+      showRechargeOrder(active);
+    } else {
+      state.rechargeOrder = null;
+      $("recharge-order").hidden = true;
+      stopRechargeTimers();
+    }
+  }
+
+  async function loadRecharge() {
+    try {
+      const data = await api("/portal/api/recharge");
+      const config = data.config || {};
+      if (state.config) state.config.recharge = config;
+      renderRecharge(config, data.orders || []);
+      updateRechargeHint();
+    } catch (error) {
+      renderRechargeFallback();
+    }
+  }
+
+  async function createRechargeOrder(amount) {
+    const value = String(amount ?? "").trim();
+    const error = $("recharge-error");
+    if (error) error.hidden = true;
+    if (!value) {
+      if (error) {
+        error.textContent = "请输入充值金额";
+        error.hidden = false;
+      }
+      return;
+    }
+    $("recharge-custom-submit").disabled = true;
+    try {
+      const data = await api("/portal/api/recharge/orders", {
+        method: "POST",
+        body: { amount_usdt: value },
+      });
+      const order = data && data.order;
+      if (!order) return;
+      state.rechargeOrders = [
+        order,
+        ...state.rechargeOrders.filter((item) => item.id !== order.id),
+      ];
+      showRechargeOrder(order);
+      renderRechargeHistory(state.rechargeOrders);
+      $("recharge-custom-input").value = "";
+    } catch (err) {
+      if (error) {
+        error.textContent = err.message;
+        error.hidden = false;
+      }
+    } finally {
+      $("recharge-custom-submit").disabled = false;
+    }
+  }
+
+  async function copyRechargeAddress() {
+    const address = String(
+      (state.rechargeOrder && state.rechargeOrder.wallet_address) || ""
+    );
+    if (!address) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(address);
+        copied = true;
+      }
+    } catch (error) {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const proxy = document.createElement("textarea");
+        proxy.value = address;
+        proxy.style.position = "fixed";
+        proxy.style.opacity = "0";
+        document.body.append(proxy);
+        proxy.select();
+        copied = document.execCommand("copy");
+        proxy.remove();
+      } catch (error) {
+        copied = false;
+      }
+    }
+    toast(copied ? "收款地址已复制" : "复制失败，请手动选择地址复制", copied ? "success" : "error");
+  }
+
+  async function openRechargeDialog() {
     const dialog = $("recharge-dialog");
     if (!dialog.open) dialog.showModal();
+    const error = $("recharge-error");
+    if (error) error.hidden = true;
+    await loadRecharge();
   }
 
   function closeRechargeDialog() {
+    stopRechargeTimers();
     const dialog = $("recharge-dialog");
     if (dialog.open) dialog.close();
   }
@@ -4460,6 +4724,31 @@
     $("recharge-dialog-close").addEventListener("click", closeRechargeDialog);
     $("recharge-dialog").addEventListener("click", (event) => {
       if (event.target === $("recharge-dialog")) closeRechargeDialog();
+    });
+    $("recharge-dialog").addEventListener("cancel", (event) => {
+      event.preventDefault();
+      closeRechargeDialog();
+    });
+    $("recharge-custom-submit").addEventListener("click", () => {
+      void createRechargeOrder($("recharge-custom-input").value);
+    });
+    $("recharge-custom-input").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        void createRechargeOrder(event.currentTarget.value);
+      }
+    });
+    $("recharge-copy").addEventListener("click", () => {
+      void copyRechargeAddress();
+    });
+    $("recharge-new-order").addEventListener("click", () => {
+      stopRechargeTimers();
+      state.rechargeOrder = null;
+      $("recharge-order").hidden = true;
+      $("recharge-custom-input").value = "";
+      const error = $("recharge-error");
+      if (error) error.hidden = true;
+      updateRechargeHint();
     });
 
     $("portal-confirm-cancel").addEventListener("click", () =>

@@ -87,8 +87,21 @@ SUPPORT_USERNAME=adstgkf   # 充值客服，不带 @
 
 用户中心下单时，用户看到的 CPM 和初始预算保持其输入值；系统按
 `PORTAL_ORDER_FACTOR` 折扣后调用 Telegram Ads 创建订单，并按用户输入的初始预算
-预扣 TON 余额。删除订单后，上游未消耗预算会按比例退回用户余额。在线充值暂未开放，
-点击「充值」会引导用户到 `https://t.me/<SUPPORT_USERNAME>` 联系客服手动充值。
+预扣 TON 余额。删除订单后，上游未消耗预算会按比例退回用户余额。
+
+在线充值支持 USDT（TRC20）自动到账：在 `.env` 配置
+`RECHARGE_WALLET_ADDRESS`（可用逗号分隔多个 TRON 地址轮换）后，网站 `/portal`
+和 portal 机器人里可选择 10/20/50/100/300 USDT 或自定义金额。系统每 5 分钟抓取
+一次 USDT→TON/Gram 汇率，展示与下单使用的汇率已包含
+`RECHARGE_RATE_MARKUP_PERCENT`（默认 0.5%）的点差；用户按订单显示的精确支付
+金额转账到 TRC20 地址，后台轮询 TronGrid 确认到账后自动加 TON 余额。未配置钱包
+时「充值」仍引导用户到 `https://t.me/<SUPPORT_USERNAME>` 联系客服手动充值。
+服务器发往 tonapi.io / CoinGecko / TronGrid 的网络如需代理，可设置
+`RECHARGE_API_PROXY`；`TRONGRID_API_KEY` 可选，用于提高 TronGrid 配额。
+
+> 注意：Tron 地址只能使用 ASCII 字符，不要从网页复制到西里尔字母等相似字符。
+> portal 机器人的 `/start` 会在 `portal_users.bot_started_at` 记录用户已与机器人
+> 交互，充值到账后据此向用户发送 Telegram 通知。
 
 在 Telegram 内以 Mini App（小程序）方式打开用户中心时，页面会用
 Telegram WebApp 的 `initData` 自动验证并直接登录，无需再次点击授权；普通浏览器
