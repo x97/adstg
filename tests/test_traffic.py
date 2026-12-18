@@ -12,7 +12,11 @@ from fastapi.testclient import TestClient
 
 from app.channel_tool.service import ToolError
 from app.channel_tool.store import ChannelStore
-from app.channel_tool.traffic import TrafficService, normalize_target_key
+from app.channel_tool.traffic import (
+    TrafficService,
+    normalize_post_link_key,
+    normalize_target_key,
+)
 from app.channel_tool.traffic_web import register_traffic_routes
 
 
@@ -214,6 +218,222 @@ async def test_traffic_orders_matching_channel_and_bot_targets(tmp_path: Any) ->
             ] == [bot_order["id"]]
             assert client.get("/api/channels/123/traffic").status_code == 404
             assert client.get("/api/bots/999/traffic").status_code == 404
+    finally:
+        await service.close()
+        await store.close()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("https://t.me/Example_Channel/123", "example_channel/123"),
+        ("https://t.me/Example_Channel/123?single", "example_channel/123"),
+        ("http://telegram.me/Example_Channel/123/", "example_channel/123"),
+        ("https://t.me/s/Example_Channel/123", "example_channel/123"),
+        ("t.me/Example_Channel/123", "example_channel/123"),
+        ("https://t.me/c/123456/789", "c123456/789"),
+        ("tg://resolve?domain=Example_Channel&post=123", "example_channel/123"),
+        ("https://t.me/Example_Channel", ""),
+        ("https://t.me/+invite", ""),
+        ("https://example.com/Example_Channel/123", ""),
+    ],
+)
+def test_normalize_post_link_key(value: str, expected: str) -> None:
+    assert normalize_post_link_key(value) == expected
+
+
+async def test_traffic_post_orders_count_multi_image_once(
+    tmp_path: Any,
+) -> None:
+    store = ChannelStore(str(tmp_path / "traffic.db"))
+    await store.init()
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"order": len(requests)})
+
+    service = TrafficService(
+        store, transport=httpx.MockTransport(handler), timeout=5
+    )
+    try:
+        site = await service.create_site(
+            name="SMM", base_url="https://smm.example", token="token",
+            api_path="/api/v2",
+        )
+        offering = await service.create_service(
+            site_id=site["id"], title="帖子浏览", service_id="svc-post",
+            min_quantity=10,
+        )
+        posts = [
+            {
+                "id": 100,
+                "url": "https://t.me/chan/100",
+                "order_links": [
+                    "https://t.me/chan/100",
+                    "https://t.me/chan/102",
+                ],
+            },
+            {
+                "id": 200,
+                "url": "https://t.me/chan/200",
+                "order_links": ["https://t.me/chan/200"],
+            },
+        ]
+        created = await service.create_post_orders(
+            service_row_id=offering["id"],
+            quantity=50,
+            channel_id=123,
+            post_id=100,
+            links=posts[0]["order_links"],
+        )
+        assert len(created) == 2
+        assert len(requests) == 2
+        assert [order["target_link"] for order in created] == posts[0]["order_links"]
+        assert {order["kind"] for order in created} == {"once"}
+        assert {order["post_key"] for order in created} == {"123:100"}
+        assert created[0]["post_batch"] == created[1]["post_batch"]
+
+        totals = await service.post_quantities(
+            channel_id=123, username="chan", posts=posts
+        )
+        assert totals == {100: 50, 200: 0}
+
+        await service.create_post_orders(
+            service_row_id=offering["id"],
+            quantity=25,
+            channel_id=123,
+            post_id=100,
+            links=list(reversed(posts[0]["order_links"])),
+        )
+        await service.create_post_orders(
+            service_row_id=offering["id"],
+            quantity=30,
+            channel_id=123,
+            post_id=200,
+            links=posts[1]["order_links"],
+        )
+        totals = await service.post_quantities(
+            channel_id=123, username="chan", posts=posts
+        )
+        assert totals == {100: 75, 200: 30}
+    finally:
+        await service.close()
+        await store.close()
+
+
+async def test_traffic_post_quantities_manual_orders_and_failures(
+    tmp_path: Any,
+) -> None:
+    store = ChannelStore(str(tmp_path / "traffic.db"))
+    await store.init()
+    payload: dict[str, Any] = {"order": 1}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    service = TrafficService(
+        store, transport=httpx.MockTransport(handler), timeout=5
+    )
+    try:
+        site = await service.create_site(
+            name="SMM", base_url="https://smm.example", token="token",
+            api_path="/api/v2",
+        )
+        offering = await service.create_service(
+            site_id=site["id"], title="服务", service_id="svc-1",
+            min_quantity=1,
+        )
+        posts = [{
+            "id": 100,
+            "url": "https://t.me/chan/100",
+            "order_links": [
+                "https://t.me/chan/100",
+                "https://t.me/chan/102",
+            ],
+        }]
+
+        async def manual(link: str, quantity: int) -> dict[str, Any]:
+            return await service.create_order(
+                service_row_id=offering["id"], target_link=link,
+                quantity=quantity, kind="once", days=1, daily_time=None,
+            )
+
+        await manual("https://t.me/chan/100?single", 40)
+        await manual("https://t.me/chan/102", 40)
+        await manual("https://t.me/chan/100", 10)
+        payload = {"error": "upstream rejected"}
+        await manual("https://t.me/chan/100", 999)
+        payload = {"order": 2}
+
+        totals = await service.post_quantities(
+            channel_id=123, username="chan", posts=posts
+        )
+        assert totals == {100: 50}
+    finally:
+        await service.close()
+        await store.close()
+
+
+async def test_traffic_post_order_route(tmp_path: Any) -> None:
+    store = ChannelStore(str(tmp_path / "traffic.db"))
+    await store.init()
+    service = TrafficService(
+        store,
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"order": 9})
+        ),
+    )
+    try:
+        site = await service.create_site(
+            name="SMM", base_url="https://smm.example", token="token",
+            api_path="/api/v2",
+        )
+        offering = await service.create_service(
+            site_id=site["id"], title="服务", service_id="svc-1",
+            min_quantity=1,
+        )
+        app = FastAPI()
+        app.state.manager = SimpleNamespace(store=store)
+        app.state.traffic_service = service
+        register_traffic_routes(app)
+
+        @app.exception_handler(ToolError)
+        async def handle_tool_error(_: Any, exc: ToolError) -> Any:
+            return JSONResponse(
+                status_code=exc.status,
+                content={"ok": False, "error": exc.to_dict()},
+            )
+
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/traffic/post-orders",
+                json={
+                    "service_row_id": offering["id"],
+                    "quantity": 20,
+                    "channel_id": 123,
+                    "post_id": 100,
+                    "links": [
+                        "https://t.me/chan/100",
+                        "https://t.me/chan/102",
+                    ],
+                },
+            )
+            assert response.status_code == 200
+            orders = response.json()["data"]["orders"]
+            assert len(orders) == 2
+            assert orders[0]["post_batch"] == orders[1]["post_batch"]
+            assert orders[0]["post_key"] == "123:100"
+            assert client.post(
+                "/api/traffic/post-orders",
+                json={
+                    "service_row_id": offering["id"],
+                    "quantity": 20,
+                    "channel_id": 123,
+                    "post_id": 100,
+                    "links": [],
+                },
+            ).status_code == 422
     finally:
         await service.close()
         await store.close()

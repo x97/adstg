@@ -105,6 +105,7 @@ def build_posts(
             for member in members
             if (descriptor := describe_media(member)) is not None
         ]
+        url = post_web_url(username, channel_id, message_id)
         posts.append(
             {
                 "id": message_id,
@@ -121,7 +122,13 @@ def build_posts(
                     getattr(caption, "message", None) or "",
                     getattr(caption, "entities", None),
                 ),
-                "url": post_web_url(username, channel_id, message_id),
+                "url": url,
+                "order_links": build_order_links(
+                    media,
+                    url,
+                    username=username,
+                    channel_id=channel_id,
+                ),
                 "media": media,
             }
         )
@@ -275,6 +282,33 @@ def thumbnail_arg_for(message: Any) -> Any | None:
         if isinstance(document, types.Document):
             return pick_image_thumb(document.thumbs)
     return None
+
+
+def build_order_links(
+    media: Sequence[dict[str, Any]],
+    url: str | None,
+    *,
+    username: str | None = None,
+    channel_id: int | None = None,
+) -> list[str]:
+    """Public post links used for traffic orders.
+
+    A single/media-less post uses its own link; an album orders both the
+    first and the last media item's public post link.
+    """
+    if len(media) > 1:
+        links: list[str] = []
+        for item in (media[0], media[-1]):
+            try:
+                message_id = int(item.get("message_id") or 0)
+            except (TypeError, ValueError):
+                continue
+            link = post_web_url(username, channel_id, message_id)
+            if link and link not in links:
+                links.append(link)
+        if links:
+            return links
+    return [url] if url else []
 
 
 def post_web_url(

@@ -203,6 +203,8 @@ CREATE TABLE IF NOT EXISTS traffic_orders (
     last_run_at TEXT,
     last_error TEXT,
     external_order_id TEXT,
+    post_key TEXT,
+    post_batch TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -754,6 +756,18 @@ class ChannelStore:
             conn,
             "portal_action_events",
             (("link_id", "INTEGER"),),
+        )
+        _ensure_columns(
+            conn,
+            "traffic_orders",
+            (
+                ("post_key", "TEXT"),
+                ("post_batch", "TEXT"),
+            ),
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_traffic_orders_post_key "
+            "ON traffic_orders (post_key)"
         )
         _ensure_columns(conn, "portal_recharge_orders", (("chain_txid", "TEXT"),))
         _ensure_columns(conn, "web_sessions", (("actor", "TEXT NOT NULL DEFAULT ''"),))
@@ -2386,6 +2400,48 @@ class ChannelStore:
 
         return await self._call(do)
 
+    async def list_traffic_orders_for_posts(
+        self,
+        *,
+        post_keys: list[str],
+        needles: list[str],
+    ) -> list[dict[str, Any]]:
+        clean_keys = [
+            str(value).strip()
+            for value in post_keys
+            if str(value).strip()
+        ]
+        clean_needles = [
+            str(value).strip().lower()
+            for value in needles
+            if str(value).strip()
+        ]
+        if not clean_keys and not clean_needles:
+            return []
+
+        def do() -> list[dict[str, Any]]:
+            assert self._conn is not None
+            clauses: list[str] = []
+            params: list[str] = []
+            if clean_keys:
+                placeholders = ", ".join("?" for _ in clean_keys)
+                clauses.append(f"o.post_key IN ({placeholders})")
+                params.extend(clean_keys)
+            for needle in clean_needles:
+                clauses.append("instr(lower(o.target_link), ?) > 0")
+                params.append(needle)
+            rows = self._conn.execute(
+                "SELECT o.*, t.name AS site_name "
+                "FROM traffic_orders o "
+                "LEFT JOIN traffic_sites t ON t.id = o.site_id "
+                f"WHERE {' OR '.join(clauses)} "
+                "ORDER BY o.created_at DESC, o.id DESC",
+                tuple(params),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._call(do)
+
     async def create_traffic_order(self, **fields: Any) -> dict[str, Any]:
         now = _now()
 
@@ -2407,6 +2463,8 @@ class ChannelStore:
                 "last_run_at": fields.get("last_run_at"),
                 "last_error": fields.get("last_error"),
                 "external_order_id": fields.get("external_order_id"),
+                "post_key": fields.get("post_key"),
+                "post_batch": fields.get("post_batch"),
                 "created_at": now,
                 "updated_at": now,
             }

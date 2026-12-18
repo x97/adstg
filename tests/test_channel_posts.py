@@ -89,11 +89,64 @@ def test_build_posts_album_metadata_and_links() -> None:
     assert built[0]["forwards"] == 2
     assert built[0]["edited"] is True
     assert built[0]["url"] == "https://t.me/chan/103"
+    assert built[0]["order_links"] == ["https://t.me/chan/103"]
     assert built[0]["date"] == int(
         datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC).timestamp()
     )
     assert built[1]["album"] is False
     assert built[1]["url"] == "https://t.me/chan/102"
+    assert built[1]["order_links"] == ["https://t.me/chan/102"]
+
+
+def test_build_posts_album_order_links_first_and_last() -> None:
+    photo = types.MessageMediaPhoto(
+        photo=types.Photo(
+            id=1,
+            access_hash=2,
+            file_reference=b"",
+            date=None,
+            sizes=[types.PhotoSize(type="m", w=320, h=180, size=1000)],
+            dc_id=2,
+        )
+    )
+    groups = [
+        [
+            _message(105, media=photo, grouped_id=9),
+            _message(104, media=photo, grouped_id=9),
+            _message(103, media=photo, grouped_id=9),
+        ]
+    ]
+    built = posts.build_posts(groups, username="chan", channel_id=777)
+    assert built[0]["url"] == "https://t.me/chan/103"
+    assert built[0]["order_links"] == [
+        "https://t.me/chan/103",
+        "https://t.me/chan/105",
+    ]
+
+
+def test_build_posts_private_album_order_links() -> None:
+    photo = types.MessageMediaPhoto(
+        photo=types.Photo(
+            id=1,
+            access_hash=2,
+            file_reference=b"",
+            date=None,
+            sizes=[types.PhotoSize(type="m", w=320, h=180, size=1000)],
+            dc_id=2,
+        )
+    )
+    built = posts.build_posts(
+        [[
+            _message(11, media=photo, grouped_id=4),
+            _message(10, media=photo, grouped_id=4),
+        ]],
+        username=None,
+        channel_id=123456,
+    )
+    assert built[0]["order_links"] == [
+        "https://t.me/c/123456/10",
+        "https://t.me/c/123456/11",
+    ]
 
 
 def test_build_posts_private_channel_link_and_empty_text() -> None:

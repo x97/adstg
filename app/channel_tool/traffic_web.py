@@ -32,6 +32,14 @@ class TrafficOrderBody(BaseModel):
     daily_time: str = Field(default="10:00", max_length=5)
 
 
+class TrafficPostOrderBody(BaseModel):
+    service_row_id: int = Field(gt=0)
+    quantity: int = Field(ge=1, le=10_000_000)
+    channel_id: int
+    post_id: int = Field(gt=0)
+    links: list[str] = Field(min_length=1, max_length=2)
+
+
 def _store(request: Request) -> Any:
     store = getattr(getattr(request.app.state, "manager", None), "store", None)
     if store is None:
@@ -140,6 +148,19 @@ def register_traffic_routes(app: FastAPI) -> None:
             daily_time=body.daily_time,
         )
         return {"ok": True, "data": order}
+
+    @app.post("/api/traffic/post-orders")
+    async def traffic_create_post_orders(
+        request: Request, body: TrafficPostOrderBody
+    ) -> dict[str, Any]:
+        orders = await _service(request).create_post_orders(
+            service_row_id=body.service_row_id,
+            quantity=body.quantity,
+            channel_id=body.channel_id,
+            post_id=body.post_id,
+            links=body.links,
+        )
+        return {"ok": True, "data": {"orders": orders}}
 
     @app.delete("/api/traffic/orders/{order_id}")
     async def traffic_cancel_order(

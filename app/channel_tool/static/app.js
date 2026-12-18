@@ -27,6 +27,8 @@ const state = {
   contentCampaign: null,
   postsChannelId: null,
   postsRequestSeq: 0,
+  postTrafficPost: null,
+  postTrafficChannelId: null,
   detailAboutChannelId: null,
   detailAbout: null,
   detailPhotoUrl: null,
@@ -830,7 +832,6 @@ function openChannelPosts(channel) {
   const parts = [
     channel.username ? `@${channel.username}` : `ID ${channel.id}`,
     `最近 ${POSTS_LIMIT} 条帖子`,
-    "只读",
   ];
   $("posts-subtitle").textContent = parts.join(" · ");
   $("posts-body").replaceChildren();
@@ -913,6 +914,26 @@ function renderPostCard(post) {
     );
   }
   if (post.edited) meta.append(makeEl("span", "tg-post-edit", "已编辑"));
+  const orderedQuantity = Number(post.traffic_quantity || 0);
+  if (orderedQuantity > 0) {
+    meta.append(
+      makeEl(
+        "span",
+        "tg-post-traffic-badge",
+        `已下单 ${fmtNumber(orderedQuantity)}`
+      )
+    );
+  }
+  const orderButton = makeEl(
+    "button",
+    "primary small tg-post-order-btn",
+    "引流下单"
+  );
+  orderButton.type = "button";
+  orderButton.addEventListener("click", () =>
+    void openPostTrafficDialog(post)
+  );
+  meta.append(orderButton);
   if (isPostUrl(post.url)) {
     const link = document.createElement("a");
     link.className = "tg-post-open";
@@ -925,6 +946,134 @@ function renderPostCard(post) {
   bubble.append(meta);
   card.append(bubble);
   return card;
+}
+
+function postOrderLinks(post) {
+  if (Array.isArray(post.order_links) && post.order_links.length) {
+    return post.order_links.filter(
+      (link) => typeof link === "string" && link.trim()
+    );
+  }
+  return post.url ? [post.url] : [];
+}
+
+function postTrafficSubtitle(post, links) {
+  const idPart = post.id ? `帖子 #${post.id}` : "帖子";
+  if (links.length > 1) {
+    return `${idPart} · 多图，将下单第一张和最后一张图`;
+  }
+  return `${idPart} · 将下单当前帖子`;
+}
+
+function renderPostTrafficServices() {
+  const select = $("post-traffic-service");
+  const submit = $("post-traffic-submit");
+  select.replaceChildren();
+  if (!state.trafficServices.length) {
+    select.append(new Option("没有可下单的服务，请先配置", ""));
+    select.disabled = true;
+    $("post-traffic-hint").textContent =
+      "请先在“引流 → 服务配置”添加上游网站和下单服务。";
+    submit.disabled = true;
+    return;
+  }
+  for (const service of state.trafficServices) {
+    const label = `${service.site_name || "网站"} · ${service.title}（≥${service.min_quantity}）`;
+    select.append(new Option(label, String(service.id)));
+  }
+  select.disabled = false;
+  submit.disabled = false;
+  updatePostTrafficMinHint();
+}
+
+function updatePostTrafficMinHint() {
+  const id = Number($("post-traffic-service").value || 0);
+  const service = state.trafficServices.find((item) => item.id === id);
+  if (!service) {
+    $("post-traffic-hint").textContent = "";
+    return;
+  }
+  $("post-traffic-hint").textContent =
+    `服务 ID ${service.service_id} · 最少数量 ${service.min_quantity} · 一次性下单`;
+  const quantity = $("post-traffic-quantity");
+  if (Number(quantity.value || 0) < service.min_quantity) {
+    quantity.value = String(service.min_quantity);
+  }
+  quantity.min = String(service.min_quantity);
+}
+
+async function openPostTrafficDialog(post) {
+  const links = postOrderLinks(post);
+  if (!links.length) {
+    toast("该帖子没有可下单的链接", "error");
+    return;
+  }
+  state.postTrafficPost = post;
+  state.postTrafficChannelId = state.postsChannelId;
+  $("post-traffic-subtitle").textContent = postTrafficSubtitle(post, links);
+  $("post-traffic-links").textContent = `下单链接：${links.join("、")}`;
+  const result = $("post-traffic-result");
+  result.hidden = true;
+  result.textContent = "";
+  result.classList.remove("error");
+  $("post-traffic-form").reset();
+  $("post-traffic-quantity").value = "100";
+  const dialog = $("post-traffic-dialog");
+  if (!dialog.open) dialog.showModal();
+  if (!state.trafficLoaded) await loadTraffic();
+  if (!dialog.open || state.postTrafficPost !== post) return;
+  renderPostTrafficServices();
+}
+
+async function submitPostTrafficOrder(event) {
+  event.preventDefault();
+  const post = state.postTrafficPost;
+  if (!post) return;
+  const serviceRowId = Number($("post-traffic-service").value || 0);
+  const quantity = Number($("post-traffic-quantity").value || 0);
+  const links = postOrderLinks(post);
+  if (!serviceRowId || !links.length || quantity < 1) {
+    toast("请选择服务并填写数量", "error");
+    return;
+  }
+  const button = $("post-traffic-submit");
+  const result = $("post-traffic-result");
+  setBusyButton(button, true, "下单中…");
+  result.hidden = true;
+  result.classList.remove("error");
+  try {
+    const data = await api("/api/traffic/post-orders", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        service_row_id: serviceRowId,
+        quantity,
+        channel_id: Number(state.postTrafficChannelId),
+        post_id: Number(post.id),
+        links,
+      }),
+    });
+    const orders = Array.isArray(data.orders) ? data.orders : [];
+    const failed = orders.filter((order) => order.status === "failed");
+    const submitted = orders.some((order) => order.status !== "failed");
+    state.trafficLoaded = false;
+    if (submitted && state.postsChannelId) {
+      void loadChannelPosts(state.postsChannelId);
+    }
+    if (!failed.length) {
+      toast("下单成功");
+      $("post-traffic-dialog").close();
+    } else {
+      const detail = failed
+        .map((order) => order.last_error || "上游网站返回错误")
+        .join("；");
+      showResult(result, `下单失败：${detail}`, true);
+    }
+  } catch (error) {
+    showResult(result, error.message, true);
+  } finally {
+    setBusyButton(button, false);
+  }
 }
 
 function renderPostMedia(media, postUrl) {
@@ -3585,6 +3734,27 @@ $("posts-dialog").addEventListener("close", () => {
   state.postsChannelId = null;
   setBusyButton($("posts-refresh"), false);
 });
+
+$("post-traffic-close").addEventListener("click", () => {
+  $("post-traffic-dialog").close();
+});
+$("post-traffic-cancel").addEventListener("click", () => {
+  $("post-traffic-dialog").close();
+});
+$("post-traffic-dialog").addEventListener("close", () => {
+  state.postTrafficPost = null;
+  state.postTrafficChannelId = null;
+  setBusyButton($("post-traffic-submit"), false);
+  const result = $("post-traffic-result");
+  result.hidden = true;
+  result.textContent = "";
+  result.classList.remove("error");
+});
+$("post-traffic-service").addEventListener(
+  "change",
+  updatePostTrafficMinHint
+);
+$("post-traffic-form").addEventListener("submit", submitPostTrafficOrder);
 
 // ---- managed bots -------------------------------------------------------
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -16,6 +17,65 @@ logger = structlog.get_logger(__name__)
 
 _ALLOWED_KINDS = {"once", "recurring"}
 _TELEGRAM_HOSTS = {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}
+_POST_COUNTED_STATUSES = frozenset({"submitted", "scheduled", "completed"})
+_RESERVED_TELEGRAM_PATHS = frozenset(
+    {"addstickers", "addlist", "iv", "joinchat", "proxy", "share", "s"}
+)
+
+
+def normalize_post_link_key(value: str) -> str:
+    """Return a stable channel/message key for a Telegram post link."""
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    parsed = urlsplit(raw)
+    if not parsed.scheme:
+        parsed = urlsplit("//" + raw.lstrip("/"))
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme == "tg" and host == "resolve":
+        params = parse_qs(parsed.query)
+        domain = (params.get("domain") or [""])[0].strip().lstrip("@").lower()
+        post = (params.get("post") or [""])[0].strip()
+        if domain and post.isdigit():
+            return f"{domain}/{int(post)}"
+        return ""
+    if host not in _TELEGRAM_HOSTS:
+        return ""
+    segments = [part for part in parsed.path.split("/") if part]
+    if segments and segments[0].lower() == "s":
+        segments = segments[1:]
+    if len(segments) >= 3 and segments[0].lower() == "c":
+        channel, message_id = segments[1], segments[2]
+        if channel.isdigit() and message_id.isdigit():
+            return f"c{int(channel)}/{int(message_id)}"
+        return ""
+    if len(segments) < 2:
+        return ""
+    username = segments[0].lstrip("@").lower()
+    message_id = segments[1]
+    if (
+        not username
+        or username.startswith("+")
+        or username in _RESERVED_TELEGRAM_PATHS
+        or not message_id.isdigit()
+    ):
+        return ""
+    return f"{username}/{int(message_id)}"
+
+
+def post_key_for(channel_id: int | None, post_id: int | None) -> str:
+    """Stable identity of a post inside a channel (first message id)."""
+    if channel_id is None or post_id is None:
+        return ""
+    try:
+        channel = int(channel_id)
+        post = int(post_id)
+    except (TypeError, ValueError):
+        return ""
+    if not post:
+        return ""
+    return f"{channel}:{post}"
 
 
 def normalize_target_key(value: str) -> str:
@@ -298,6 +358,150 @@ class TrafficService:
         ]
         return matched[: max(1, min(int(limit), 500))]
 
+    async def post_quantities(
+        self,
+        *,
+        channel_id: int | None,
+        username: str | None,
+        posts: list[dict[str, Any]],
+    ) -> dict[int, int]:
+        """Total ordered quantity keyed by post id for a recent-posts list.
+
+        Orders created from a post share a ``post_batch``; a batch covering
+        both the first and last album links is counted only once.
+        """
+        if not posts:
+            return {}
+        keys_by_post: dict[str, tuple[int, set[str]]] = {}
+        link_owner: dict[str, str] = {}
+        for post in posts:
+            try:
+                post_id = int(post.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            post_key = post_key_for(channel_id, post_id)
+            if not post_key:
+                continue
+            links = post.get("order_links")
+            if not isinstance(links, list) or not links:
+                url = post.get("url")
+                links = [url] if url else []
+            link_keys = {
+                key
+                for link in links
+                if (key := normalize_post_link_key(str(link or "")))
+            }
+            keys_by_post[post_key] = (post_id, link_keys)
+            for link_key in link_keys:
+                link_owner.setdefault(link_key, post_key)
+        if not keys_by_post:
+            return {}
+
+        needles: list[str] = []
+        clean_username = str(username or "").strip().lstrip("@").lower()
+        if clean_username:
+            needles.append(f"/{clean_username}/")
+        if channel_id is not None:
+            try:
+                needles.append(f"/c/{int(channel_id)}/")
+            except (TypeError, ValueError):
+                pass
+        rows = await self._store.list_traffic_orders_for_posts(
+            post_keys=sorted(keys_by_post),
+            needles=needles,
+        )
+
+        batch_quantities: dict[str, dict[str, int]] = {
+            key: {} for key in keys_by_post
+        }
+        untagged_link_quantities: dict[str, dict[str, int]] = {
+            key: {} for key in keys_by_post
+        }
+        for row in rows:
+            if str(row.get("status") or "") not in _POST_COUNTED_STATUSES:
+                continue
+            row_post_key = str(row.get("post_key") or "").strip()
+            link_key = normalize_post_link_key(
+                str(row.get("target_link") or "")
+            )
+            owner = row_post_key if row_post_key in keys_by_post else link_owner.get(link_key)
+            if not owner:
+                continue
+            try:
+                quantity = int(row.get("quantity") or 0)
+            except (TypeError, ValueError):
+                continue
+            if quantity <= 0:
+                continue
+            batch = str(row.get("post_batch") or "").strip()
+            if batch:
+                batch_quantities[owner].setdefault(batch, quantity)
+            else:
+                bucket = link_key or f"order:{row.get('id')}"
+                untagged_link_quantities[owner][bucket] = (
+                    untagged_link_quantities[owner].get(bucket, 0) + quantity
+                )
+
+        totals: dict[int, int] = {}
+        for post_key, (post_id, _) in keys_by_post.items():
+            batch_total = sum(batch_quantities[post_key].values())
+            untagged = untagged_link_quantities[post_key]
+            untagged_total = max(untagged.values(), default=0)
+            totals[post_id] = batch_total + untagged_total
+        return totals
+
+    async def create_post_orders(
+        self,
+        *,
+        service_row_id: int,
+        quantity: int,
+        channel_id: int,
+        post_id: int,
+        links: list[str],
+    ) -> list[dict[str, Any]]:
+        """Create one-time orders for a post's public link(s)."""
+        clean_links: list[str] = []
+        for raw_link in links:
+            link = str(raw_link or "").strip()
+            if not link:
+                raise ToolError(
+                    "TRAFFIC_LINK_REQUIRED", "帖子下单链接不能为空", status=400
+                )
+            if len(link) > 1000:
+                raise ToolError(
+                    "TRAFFIC_LINK_INVALID", "帖子下单链接过长", status=400
+                )
+            if link not in clean_links:
+                clean_links.append(link)
+        if not clean_links:
+            raise ToolError(
+                "TRAFFIC_LINK_REQUIRED", "帖子下单链接不能为空", status=400
+            )
+        if len(clean_links) > 2:
+            raise ToolError(
+                "TRAFFIC_LINK_INVALID", "每个帖子最多下单两个链接", status=400
+            )
+        post_key = post_key_for(channel_id, post_id)
+        if not post_key:
+            raise ToolError(
+                "TRAFFIC_POST_INVALID", "帖子信息不正确", status=400
+            )
+        batch = secrets.token_hex(16)
+        orders: list[dict[str, Any]] = []
+        for link in clean_links:
+            order = await self.create_order(
+                service_row_id=service_row_id,
+                target_link=link,
+                quantity=quantity,
+                kind="once",
+                days=1,
+                daily_time=None,
+                post_key=post_key,
+                post_batch=batch,
+            )
+            orders.append(order)
+        return orders
+
     async def create_order(
         self,
         *,
@@ -307,6 +511,8 @@ class TrafficService:
         kind: str,
         days: int,
         daily_time: str | None,
+        post_key: str | None = None,
+        post_batch: str | None = None,
     ) -> dict[str, Any]:
         if kind not in _ALLOWED_KINDS:
             raise ToolError("TRAFFIC_KIND_INVALID", "下单类型不正确", status=400)
@@ -356,6 +562,8 @@ class TrafficService:
                 remaining_days=days,
                 status="scheduled",
                 next_run_at=next_run.isoformat(timespec="seconds"),
+                post_key=post_key,
+                post_batch=post_batch,
             )
 
         external_id, error = await self._submit(site, service, link, quantity)
@@ -374,6 +582,8 @@ class TrafficService:
             last_run_at=datetime.now(UTC).isoformat(timespec="seconds"),
             last_error=error,
             external_order_id=external_id,
+            post_key=post_key,
+            post_batch=post_batch,
         )
 
     async def _submit(

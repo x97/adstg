@@ -1762,6 +1762,31 @@
           <div id="posts-body" class="tg-posts-body" aria-live="polite"></div>
         </dialog>
 
+        <dialog id="post-traffic-dialog" class="tg-dialog tg-post-traffic-dialog">
+          <div class="tg-dialog-head">
+            <div>
+              <h3>引流下单</h3>
+              <p id="post-traffic-subtitle" class="muted small-text"></p>
+            </div>
+            <button type="button" id="post-traffic-close" class="ghost">关闭</button>
+          </div>
+          <form id="post-traffic-form" class="stack">
+            <p id="post-traffic-links" class="muted small-text post-traffic-links"></p>
+            <label>服务
+              <select id="post-traffic-service" required></select>
+            </label>
+            <label>数量
+              <input id="post-traffic-quantity" type="number" min="1" value="100" required>
+            </label>
+            <p id="post-traffic-hint" class="muted small-text"></p>
+            <div class="row end">
+              <button type="button" id="post-traffic-cancel" class="ghost">取消</button>
+              <button type="submit" id="post-traffic-submit" class="primary">确认下单</button>
+            </div>
+          </form>
+          <div id="post-traffic-result" class="result" hidden></div>
+        </dialog>
+
         <dialog id="traffic-target-dialog" class="tg-dialog tg-dialog-wide tg-traffic-dialog">
           <div class="tg-dialog-head">
             <div>

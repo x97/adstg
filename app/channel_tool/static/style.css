@@ -4328,6 +4328,26 @@ tr.ads-needs-budget {
   text-decoration: underline;
 }
 
+.tg-post-traffic-badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--ok-bg);
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.tg-post-order-btn {
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.post-traffic-links {
+  margin: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
 @media (max-width: 680px) {
   .tg-posts-dialog {
     width: 96vw;

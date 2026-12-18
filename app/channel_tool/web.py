@@ -1424,6 +1424,30 @@ def create_app(
         data = await _call(
             request.app.state.manager.channel_posts(channel_id, limit=limit)
         )
+        traffic = getattr(request.app.state, "traffic_service", None)
+        posts = data.get("posts") if isinstance(data, dict) else None
+        if traffic is not None and isinstance(posts, list) and posts:
+            channel = data.get("channel") or {}
+            try:
+                totals = await _call(
+                    traffic.post_quantities(
+                        channel_id=channel.get("id") or channel_id,
+                        username=channel.get("username"),
+                        posts=posts,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - keep posts readable
+                logger.warning(
+                    "channel_posts_traffic_quantities_failed",
+                    error_type=type(exc).__name__,
+                )
+                totals = {}
+            for post in posts:
+                try:
+                    post_id = int(post.get("id") or 0)
+                except (TypeError, ValueError, AttributeError):
+                    post_id = 0
+                post["traffic_quantity"] = int(totals.get(post_id, 0))
         return {"ok": True, "data": data}
 
     @app.get("/api/channels/{channel_id}/posts/{message_id}/thumb")
