@@ -1630,12 +1630,16 @@ class AdsService:
                     f"广告图片尺寸必须是 640×360，当前图片为 {width}×{height}",
                     status=400,
                 )
-            uploaded = await self._api.upload_ad_photo(
-                account.token,
-                account.account_id,
-                photo_data,
-                image_type=image_type,
-            )
+            try:
+                uploaded = await self._api.upload_ad_photo(
+                    account.token, account.account_id, photo_data, image_type=image_type,
+                )
+            except ToolError as exc:
+                raise ToolError(
+                    "ADS_PHOTO_UPLOAD_FAILED", f"广告图片上传失败：{exc.message}",
+                    status=exc.status, wait_seconds=exc.wait_seconds,
+                    details={**(exc.details or {}), "upload_error": exc.code},
+                ) from None
             photo_id = str(uploaded.get("photo_id") or "")
             if not photo_id:
                 raise ToolError(
@@ -1969,14 +1973,7 @@ class AdsService:
         if ad_id <= 0:
             raise ToolError("ADS_AD_INVALID", "广告 ID 不正确", status=400)
         account = await self._resolve_account(account_id)
-        try:
-            raw = await self._api.get_ad_by_id(account.token, account.account_id, ad_id)
-        except ToolError as exc:
-            if returned_budget is None or exc.code != "ADS_NOT_FOUND" or (
-                (exc.details or {}).get("api_code") not in {"ADS_NOT_FOUND", "AD_NOT_FOUND"}
-            ):
-                raise
-            raw = None
+        raw = await self._api.get_ad_by_id(account.token, account.account_id, ad_id)
         if raw is None and returned_budget is not None:
             return {"ad_id": ad_id, "account_id": account_id, "deleted": True,
                     "returned_budget": returned_budget, "currency": account.currency}

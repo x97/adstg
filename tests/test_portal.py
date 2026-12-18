@@ -1285,7 +1285,12 @@ async def test_portal_sync_handles_not_found_and_transient_errors(
             item for item in transactions if item["kind"] == "refund"
         ]
 
-        ads.get_ad_error = ToolError("ADS_NOT_FOUND", "gone", status=404)
+        ads.get_ad_error = ToolError("ADS_NOT_FOUND", "account inaccessible", status=404)
+        synced = await service.get_order(int(user["id"]), order_id)
+        assert synced["status"] == "active"
+
+        ads.get_ad_error = None
+        ads.ads.clear()
         synced = await service.get_order(int(user["id"]), order_id)
         assert synced["status"] == "reconciling"
         user_row = await store.get_portal_user(int(user["id"]))
@@ -1622,9 +1627,9 @@ async def test_portal_review_limit_counts_submit(
         await store.close()
 
 
-@pytest.mark.parametrize("reconcile", [False, True])
+@pytest.mark.parametrize("code", ["ADS_API_ERROR", "ADS_PHOTO_UPLOAD_FAILED", "ADS_NETWORK_ERROR"])
 async def test_create_failure_releases_quota_and_reuses_request_key(
-    tmp_path: Any, reconcile: bool
+    tmp_path: Any, code: str,
 ) -> None:
     store, ads, service, user, link = await _seed_portal_service(
         tmp_path, portal_create_cooldown_seconds=300, portal_review_limit_24h=1,
@@ -1636,7 +1641,7 @@ async def test_create_failure_releases_quota_and_reuses_request_key(
         "request_key": "same-client-key-on-retry",
     }
     try:
-        if reconcile:
+        if code == "ADS_NETWORK_ERROR":
             ads.create_ad_error = ToolError("ADS_NETWORK_ERROR", "timeout", status=502)
             pending = await service.create_order(user_id, **params)
             old_id = pending["order"]["id"]
@@ -1645,12 +1650,12 @@ async def test_create_failure_releases_quota_and_reuses_request_key(
             )
         else:
             ads.create_ad_error = ToolError(
-                "ADS_API_ERROR", "invalid targeting", status=502,
-                details={"api_code": "INVALID_TARGET"},
+                code, "create preparation failed", status=502,
+                details={"api_code": "INVALID_TARGET"} if code == "ADS_API_ERROR" else None,
             )
             with pytest.raises(ToolError) as error:
                 await service.create_order(user_id, **params)
-            assert error.value.code == "ADS_API_ERROR"
+            assert error.value.code == code
             (old,) = await store.list_portal_orders(user_id=user_id)
             old_id = old["id"]
 
@@ -2834,3 +2839,31 @@ def test_production_finance_requires_https_and_named_admin_session(tmp_path: Any
             assert response.json()["data"]["user"]["balance_ton"] == "5"
     finally:
         asyncio.run(store.close())
+
+
+@pytest.mark.parametrize("action", ["resume_deletion", "close_deleted"])
+async def test_admin_refund_must_match_recorded_withdrawal(tmp_path: Any, action: str) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        order_id = (await _create_portal_order(service, user, link))["order"]["id"]
+        await store.update_portal_order(
+            order_id, delete_state="withdrawing", delete_attempt_budget="8",
+        )
+        if action == "close_deleted":
+            ads.ads.clear()
+        else:
+            ad = next(iter(ads.ads.values()))
+            ad["remaining_budget"] = 0
+        args = {"action": action, "actor": "telegram:100", "note": "核对上游退款"}
+        for wrong_amount in ("0.8", "10"):
+            with pytest.raises(ToolError) as error:
+                await service.admin_reconcile_order(order_id, returned_budget=wrong_amount, **args)
+            assert error.value.code == "PORTAL_REFUND_INVALID"
+            account = await store.get_portal_user(user["id"])
+            assert account and account["balance_ton"] == "90"
+        result = await service.admin_reconcile_order(order_id, returned_budget="8.0", **args)
+        assert result["status"] == "deleted"
+        account = await store.get_portal_user(user["id"])
+        assert account and account["balance_ton"] == "98"
+    finally:
+        await store.close()

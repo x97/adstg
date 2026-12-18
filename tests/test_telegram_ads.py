@@ -1867,3 +1867,63 @@ async def test_ads_service_preserves_withdrawal_retry_status(tmp_path: Any) -> N
     finally:
         await service.close()
         await store.close()
+
+
+@pytest.mark.parametrize("api_code", ["AD_NOT_FOUND", "ADS_NOT_FOUND", "NOT_FOUND"])
+async def test_ads_read_normalizes_all_supported_missing_ad_codes(api_code: str) -> None:
+    def serve(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert payload["account_id"] == "acc"
+        if request.url.path == "/getAdsList":
+            assert api_code == "NOT_FOUND"
+            return httpx.Response(200, json={"ok": True, "result": {"ads": []}})
+        if payload["ad_ids"] == [2]:
+            return httpx.Response(200, json={"ok": True, "result": [{"ad_id": 2}]})
+        return httpx.Response(200, json={"ok": False, "error": api_code})
+
+    client = _client(serve)
+    try:
+        assert await client.get_ad_by_id("token", "acc", 1) is None
+        assert await client.get_ads_by_ids("token", "acc", [1, 2]) == {2: {"ad_id": 2}}
+    finally:
+        await client.close()
+
+
+async def test_generic_not_found_with_inaccessible_account_keeps_lookup_error() -> None:
+    def serve(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"ok": False, "error": "NOT_FOUND"})
+
+    client = _client(serve)
+    try:
+        with pytest.raises(ToolError) as error:
+            await client.get_ad_by_id("token", "acc", 1)
+        assert error.value.code == "ADS_NOT_FOUND"
+    finally:
+        await client.close()
+
+
+async def test_creating_ad_classifies_upload_timeout_before_create(tmp_path: Any) -> None:
+    class UploadTimeoutApi(FakeAdsApi):
+        async def upload_ad_photo(
+            self, token: str, account_id: str, data: bytes, *, image_type: str = "jpeg",
+        ) -> dict[str, Any]:
+            raise ToolError("ADS_NETWORK_ERROR", "timeout uploading", status=502)
+
+    store = ChannelStore(str(tmp_path / "ads.db"))
+    await store.init()
+    api = UploadTimeoutApi()
+    service = AdsService(_settings(tmp_path), store, api, cache_seconds=0)
+    try:
+        await service.add_token("main", "Main")
+        with pytest.raises(ToolError) as error:
+            await service.create_ad(
+                "acc-main", title="New ad", text="Hello", promote_url="https://t.me/one_channel",
+                cpm=2.5, initial_budget=10, channel_links="https://t.me/one_channel",
+                photo_data=_jpeg(640, 360), submit_for_review=False,
+            )
+        assert error.value.code == "ADS_PHOTO_UPLOAD_FAILED"
+        assert error.value.details == {"upload_error": "ADS_NETWORK_ERROR"}
+        assert not any(call[0] == "create" for call in api.calls)
+    finally:
+        await service.close()
+        await store.close()

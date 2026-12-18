@@ -1332,7 +1332,9 @@ class PortalService:
             )
         except Exception as exc:
             message = str(exc)[:500] or "Telegram Ads 创建失败"
-            if self._definitive_ads_rejection(exc):
+            if self._definitive_ads_rejection(exc) or (
+                isinstance(exc, ToolError) and exc.code == "ADS_PHOTO_UPLOAD_FAILED"
+            ):
                 await self._store.close_portal_order(
                     order_id, refund=clean_budget, upstream_status="rejected",
                     final_status="failed", reason=f"投流订单 #{order_id} 创建失败退款",
@@ -1649,8 +1651,6 @@ class PortalService:
                 else upstream_ad
             )
         except ToolError as exc:
-            if exc.code == "ADS_NOT_FOUND":
-                return await self._close_missing_order(order)
             logger.warning("portal_ads_sync_failed", order_id=order["id"], code=exc.code)
             return order
         if ad is None or str(ad.get("status") or "") == "deleted":
@@ -2219,29 +2219,22 @@ class PortalService:
     ) -> dict[str, Any]:
         if self._ads is None or not order["ad_id"] or order["deleted_at"] or order["revoked_at"]:
             raise ToolError("PORTAL_RECONCILIATION_CONFLICT", "订单当前无法核对删除", status=409)
-        try:
-            ad = await self._ads.get_ad(str(order["ads_account_id"]), int(order["ad_id"]))
-        except ToolError as exc:
-            if exc.code != "ADS_NOT_FOUND" or (exc.details or {}).get("api_code") not in {
-                "AD_NOT_FOUND", "ADS_NOT_FOUND",
-            }:
-                raise
-            ad = None
+        ad = await self._ads.get_ad(str(order["ads_account_id"]), int(order["ad_id"]))
         absent = ad is None or ad.get("status") == "deleted"
         order_id = int(order["id"])
         version = int(order["version"])
+        attempted = order.get("delete_attempt_budget")
         if action == "close_deleted":
             if not absent:
                 raise ToolError(
                     "PORTAL_AD_STILL_EXISTS", "请完成 Telegram Ads 删除后再结算", status=409
                 )
-            refund = self._reconciled_refund(returned_budget)
-            if order["delete_state"] == "withdrawn" and refund != to_money(
+            expected = (
                 order["delete_returned_budget"]
-            ):
-                raise ToolError(
-                    "PORTAL_REFUND_INVALID", "退款金额与已确认退回金额不一致", status=409
-                )
+                if order["delete_state"] == "withdrawn"
+                else attempted
+            )
+            refund = self._reconciled_refund(returned_budget, expected=expected)
             updated, _, _, _ = await self._store.close_portal_order(
                 order_id, refund=refund, actor=actor, reason=note, expected_version=version,
             )
@@ -2250,7 +2243,6 @@ class PortalService:
         elif order["delete_state"] in {"checking", "withdrawing"} and not absent:
             assert ad is not None
             remaining = to_money(ad.get("remaining_budget"), default=Decimal("-1"))
-            attempted = order.get("delete_attempt_budget")
             if ad.get("budget_known") is False or remaining < 0:
                 raise ToolError(
                     "PORTAL_REFUND_INVALID", "Telegram Ads 剩余预算无法核实", status=409
@@ -2265,10 +2257,9 @@ class PortalService:
                     )
                 delete_state, refund = "", Decimal("0")
             else:
-                refund = self._reconciled_refund(returned_budget)
+                refund = self._reconciled_refund(returned_budget, expected=attempted)
                 if (
                     remaining != 0 or (order["delete_state"] == "withdrawing" and refund == 0)
-                    or (attempted is not None and refund > to_money(attempted))
                 ):
                     raise ToolError("PORTAL_REFUND_INVALID", "退款金额与上游预算不符", status=409)
                 delete_state = "withdrawn"
@@ -2289,10 +2280,14 @@ class PortalService:
         )
 
     @staticmethod
-    def _reconciled_refund(returned_budget: str | None) -> Decimal:
+    def _reconciled_refund(returned_budget: str | None, *, expected: object = None) -> Decimal:
         refund = to_money(returned_budget, default=Decimal("-1"))
         if refund < 0:
             raise ToolError("PORTAL_REFUND_INVALID", "请输入上游实际退回的非负金额", status=400)
+        if expected is not None and refund != to_money(expected, default=Decimal("-1")):
+            raise ToolError(
+                "PORTAL_REFUND_INVALID", "退款金额与订单中记录的上游退回金额不一致", status=409
+            )
         return refund
 
     async def admin_rescan_recharge(self, order_id: int, *, actor: str) -> dict[str, Any]:

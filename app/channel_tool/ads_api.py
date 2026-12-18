@@ -493,15 +493,36 @@ class AdsApiClient:
     async def get_ads_by_ids(
         self, token: str, account_id: str, ad_ids: list[int]
     ) -> dict[int, dict[str, Any]]:
-        result = await self.call(
-            token,
-            "getAdsById",
-            {
-                "account_id": account_id,
-                "ad_ids": ad_ids,
-                "return_target": False,
-            },
-        )
+        try:
+            result = await self.call(
+                token, "getAdsById",
+                {"account_id": account_id, "ad_ids": ad_ids, "return_target": False},
+            )
+        except ToolError as exc:
+            if exc.code != "ADS_NOT_FOUND" or not ad_ids:
+                raise
+            if len(ad_ids) > 1:
+                ads: dict[int, dict[str, Any]] = {}
+                for ad_id in dict.fromkeys(ad_ids):
+                    ad = await self.get_ad_by_id(token, account_id, ad_id)
+                    if ad is not None:
+                        ads[ad_id] = ad
+                return ads
+            if (exc.details or {}).get("api_code") == "NOT_FOUND":
+                # The generic error can also mean the account is missing or inaccessible.
+                page = await self.call(
+                    token, "getAdsList",
+                    {"account_id": account_id, "limit": 1, "return_target": False},
+                )
+                if not isinstance(page, dict) or not isinstance(page.get("ads"), list):
+                    raise ToolError(
+                        "ADS_INVALID_RESPONSE", "Telegram Ads 未确认广告账号可访问", status=502,
+                    ) from None
+                ad_id = ad_ids[0]
+                for ad in page["ads"]:
+                    if isinstance(ad, dict) and _as_int(ad.get("ad_id")) == ad_id:
+                        return {ad_id: ad}
+            return {}
         if isinstance(result, dict):
             result = [result] if "ad_id" in result else result.get("ads")
         if not isinstance(result, list) or any(
