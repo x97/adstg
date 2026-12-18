@@ -3614,8 +3614,52 @@ tr.ads-needs-budget {
   margin-top: 18px;
 }
 
-.traffic-order-tabs {
+.traffic-order-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
   margin-top: 10px;
+}
+
+.traffic-order-tabs {
+  margin: 0;
+}
+
+.traffic-order-service-filter {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.traffic-order-service-filter select {
+  width: auto;
+  min-width: 180px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+@media (max-width: 680px) {
+  .traffic-order-service-filter {
+    flex-basis: 100%;
+    justify-content: stretch;
+  }
+
+  .traffic-order-service-filter select {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+  }
 }
 
 .tg-traffic-dialog {

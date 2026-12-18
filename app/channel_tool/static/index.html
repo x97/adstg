@@ -709,14 +709,22 @@
                   <button type="button" id="traffic-order-open" class="primary small">下单</button>
                 </div>
               </div>
-              <div class="ads-tabs traffic-order-tabs" role="tablist"
-                   aria-label="下单记录筛选">
-                <button type="button" class="ads-tab active"
-                        data-traffic-order-filter="once" role="tab"
-                        aria-selected="true">一次性</button>
-                <button type="button" class="ads-tab"
-                        data-traffic-order-filter="recurring" role="tab"
-                        aria-selected="false">周期下单</button>
+              <div class="traffic-order-filter-row">
+                <div class="ads-tabs traffic-order-tabs" role="tablist"
+                     aria-label="下单记录筛选">
+                  <button type="button" class="ads-tab active"
+                          data-traffic-order-filter="once" role="tab"
+                          aria-selected="true">一次性</button>
+                  <button type="button" class="ads-tab"
+                          data-traffic-order-filter="recurring" role="tab"
+                          aria-selected="false">周期下单</button>
+                </div>
+                <label class="traffic-order-service-filter">服务筛选
+                  <select id="traffic-order-service-filter"
+                          aria-label="按服务筛选下单记录">
+                    <option value="">全部服务</option>
+                  </select>
+                </label>
               </div>
               <div id="traffic-orders-empty" class="empty" hidden></div>
               <div class="table-wrap responsive-table">

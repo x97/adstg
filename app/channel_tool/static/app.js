@@ -62,6 +62,7 @@ const state = {
   trafficOrders: [],
   trafficTab: "records",
   trafficOrderFilter: "once",
+  trafficOrderServiceFilter: "",
   trafficLoaded: false,
   trafficTarget: null,
   trafficTargetSeq: 0,
@@ -6362,12 +6363,46 @@ function showTrafficOrderFilter(filter) {
   renderTrafficOrders();
 }
 
+function renderTrafficOrderServiceFilter() {
+  const select = $("traffic-order-service-filter");
+  const previous = state.trafficOrderServiceFilter;
+  const options = new Map();
+  for (const service of state.trafficServices) {
+    const key = String(service.id);
+    const site = service.site_name ? `${service.site_name} · ` : "";
+    options.set(
+      key,
+      `${site}${service.title} · #${service.service_id}`
+    );
+  }
+  for (const order of state.trafficOrders) {
+    const key = String(order.service_row_id || "");
+    if (!key || options.has(key)) continue;
+    const site = order.site_name ? `${order.site_name} · ` : "";
+    options.set(
+      key,
+      `${site}${order.service_title || "服务"} · #${order.service_id || ""}`
+    );
+  }
+  select.replaceChildren(new Option("全部服务", ""));
+  for (const [value, label] of options) {
+    select.append(new Option(label, value));
+  }
+  if (previous && options.has(previous)) {
+    select.value = previous;
+  } else {
+    state.trafficOrderServiceFilter = "";
+    select.value = "";
+  }
+}
+
 function renderTrafficOrders() {
   const body = $("traffic-orders-body");
   const table = $("traffic-orders-table");
   const empty = $("traffic-orders-empty");
   const filter =
     state.trafficOrderFilter === "recurring" ? "recurring" : "once";
+  const serviceFilter = state.trafficOrderServiceFilter;
   for (const button of document.querySelectorAll(
     "[data-traffic-order-filter]"
   )) {
@@ -6375,9 +6410,14 @@ function renderTrafficOrders() {
     button.classList.toggle("active", active);
     button.setAttribute("aria-selected", active ? "true" : "false");
   }
-  const orders = state.trafficOrders.filter(
+  const kindOrders = state.trafficOrders.filter(
     (order) => (order.kind === "recurring" ? "recurring" : "once") === filter
   );
+  const orders = serviceFilter
+    ? kindOrders.filter(
+        (order) => String(order.service_row_id || "") === serviceFilter
+      )
+    : kindOrders;
   body.replaceChildren();
   $("traffic-order-count").textContent =
     orders.length === state.trafficOrders.length
@@ -6388,6 +6428,13 @@ function renderTrafficOrders() {
     empty.hidden = false;
     if (!state.trafficOrders.length) {
       empty.textContent = "还没有下单记录。";
+    } else if (!kindOrders.length) {
+      empty.textContent =
+        filter === "recurring"
+          ? "没有周期下单记录。"
+          : "没有一次性下单记录。";
+    } else if (serviceFilter) {
+      empty.textContent = "所选服务暂无下单记录。";
     } else {
       empty.textContent =
         filter === "recurring"
@@ -6695,6 +6742,7 @@ function renderTrafficBalance() {
 function renderTraffic() {
   renderTrafficBalance();
   renderTrafficServiceOptions();
+  renderTrafficOrderServiceFilter();
   renderTrafficOrders();
   renderTrafficConfig();
 }
@@ -6768,6 +6816,7 @@ async function submitTrafficOrder(event) {
     }
     state.trafficOrderFilter =
       order.kind === "recurring" ? "recurring" : "once";
+    state.trafficOrderServiceFilter = "";
     state.trafficLoaded = false;
     await loadTraffic(true);
     showTrafficTab("records");
@@ -8672,6 +8721,10 @@ for (const button of document.querySelectorAll(
     showTrafficOrderFilter(button.dataset.trafficOrderFilter)
   );
 }
+$("traffic-order-service-filter").addEventListener("change", (event) => {
+  state.trafficOrderServiceFilter = event.currentTarget.value;
+  renderTrafficOrders();
+});
 $("traffic-refresh").addEventListener("click", () => void loadTraffic(true));
 $("traffic-target-close").addEventListener("click", () => $("traffic-target-dialog").close());
 $("traffic-target-refresh").addEventListener("click", () => {
