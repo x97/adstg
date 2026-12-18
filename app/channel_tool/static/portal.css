@@ -1567,6 +1567,33 @@ button { cursor: pointer; }
   .portal-welcome h1 { overflow-wrap: anywhere; }
   .portal-welcome .portal-btn { flex: 0 0 auto; min-height: 38px; padding: 0 13px; font-size: 12px; white-space: nowrap; }
   .portal-welcome.compact { flex-direction: column; align-items: flex-start; gap: 14px; }
+  #pv-recharge .portal-welcome.compact {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  #pv-recharge .portal-welcome.compact > div:first-child { flex: 1 1 auto; min-width: 0; }
+  #pv-recharge .portal-kicker { margin-bottom: 4px; }
+  #pv-recharge .portal-welcome h1 { margin-bottom: 4px; font-size: 24px; }
+  #pv-recharge .portal-welcome p { font-size: 12px; line-height: 1.4; }
+  #pv-recharge .transactions-balance { flex: 0 0 auto; align-items: flex-end; text-align: right; }
+  #pv-recharge .transactions-balance strong { font-size: 18px; white-space: nowrap; }
+  #recharge-help {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 10px;
+    padding: 14px;
+  }
+  #recharge-help > div { flex: 1 1 auto; min-width: 0; gap: 2px; }
+  #recharge-help strong { font-size: 14px; line-height: 1.35; }
+  #recharge-help p { font-size: 11.5px; line-height: 1.4; }
+  #recharge-help .portal-btn {
+    flex: 0 0 auto;
+    min-height: 34px;
+    padding: 0 11px;
+    font-size: 11.5px;
+  }
   .portal-balance-card { grid-template-columns: 1fr; gap: 20px; padding: 24px; }
   .balance-card-side { grid-template-columns: repeat(3, 1fr); }
   .portal-stat-grid { grid-template-columns: 1fr 1fr; }
