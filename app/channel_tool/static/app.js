@@ -61,6 +61,8 @@ const state = {
   trafficTab: "records",
   trafficOrderFilter: "once",
   trafficLoaded: false,
+  trafficTarget: null,
+  trafficTargetSeq: 0,
   portalAdmin: null,
   portalAdminLoaded: false,
   portalAdminUsers: [],
@@ -784,7 +786,21 @@ function renderChannels() {
     refresh.addEventListener("click", () => {
       void refreshChannelItem(channel, refresh);
     });
-    actionRow.append(detail, posts, content, refresh);
+    const trafficButton = document.createElement("button");
+    trafficButton.type = "button";
+    trafficButton.className = "ghost small";
+    trafficButton.textContent = "引流";
+    trafficButton.title = "查看该频道的引流记录";
+    trafficButton.addEventListener("click", () => {
+      openTrafficTargetDialog({
+        kind: "channel",
+        id: channel.id,
+        title: channel.title || String(channel.id),
+        username: channel.username || "",
+        meta: `频道 ID ${channel.id}`,
+      });
+    });
+    actionRow.append(detail, trafficButton, posts, content, refresh);
     actionCell.append(actionRow);
 
     row.append(
@@ -3791,7 +3807,21 @@ function renderBotCard(bot) {
       void refreshBotItem(bot, refreshButton);
     });
   }
-  actions.append(refreshButton);
+  const trafficButton = document.createElement("button");
+  trafficButton.type = "button";
+  trafficButton.className = "ghost";
+  trafficButton.textContent = "引流";
+  trafficButton.title = "查看该机器人的引流记录";
+  trafficButton.addEventListener("click", () => {
+    openTrafficTargetDialog({
+      kind: "bot",
+      id: bot.id,
+      title: bot.name || `@${bot.username}`,
+      username: bot.username || "",
+      meta: bot.bot_id ? `Bot ID ${bot.bot_id}` : "",
+    });
+  });
+  actions.append(trafficButton, refreshButton);
   card.append(body, actions);
   return card;
 }
@@ -6198,86 +6228,90 @@ function renderTrafficOrders() {
   }
   empty.hidden = true;
   table.hidden = false;
-  for (const order of orders) {
-    const row = document.createElement("tr");
-    const serviceCell = makeEl("td");
-    serviceCell.dataset.label = "服务";
-    serviceCell.append(
-      makeEl("div", "cell-title", order.service_title || "服务")
-    );
-    serviceCell.append(
+  for (const order of orders) body.append(buildTrafficOrderRow(order));
+}
+
+function buildTrafficOrderRow(order, allowCancel = true) {
+  const row = document.createElement("tr");
+  const serviceCell = makeEl("td");
+  serviceCell.dataset.label = "服务";
+  serviceCell.append(
+    makeEl("div", "cell-title", order.service_title || "服务")
+  );
+  serviceCell.append(
+    makeEl(
+      "div",
+      "cell-sub",
+      `${order.site_name || "网站"} · #${order.service_id}`
+    )
+  );
+  row.append(serviceCell);
+
+  const linkCell = makeEl("td");
+  linkCell.dataset.label = "目标";
+  const link = sanitizeExternalUrl(order.target_link);
+  const linkEl = link
+    ? makeEl("a", "cell-link", order.target_link)
+    : makeEl("span", null, order.target_link);
+  if (link) {
+    linkEl.href = link;
+    linkEl.target = "_blank";
+    linkEl.rel = "noreferrer";
+  }
+  linkCell.append(linkEl);
+  row.append(linkCell);
+
+  const qtyCell = makeEl("td", null, fmtNumber(order.quantity));
+  qtyCell.dataset.label = "数量";
+  row.append(qtyCell);
+
+  const kindCell = makeEl(
+    "td",
+    null,
+    order.kind === "recurring"
+      ? `周期 · ${order.days} 天 ${order.daily_time || ""}`
+      : "一次性"
+  );
+  kindCell.dataset.label = "类型";
+  row.append(kindCell);
+
+  const statusCell = document.createElement("td");
+  statusCell.dataset.label = "状态";
+  const badge = makeEl(
+    "span",
+    `status-badge ${trafficStatusClass(order.status)}`,
+    trafficStatusLabel(order.status)
+  );
+  if (order.last_error) badge.title = order.last_error;
+  statusCell.append(badge);
+  if (order.kind === "recurring") {
+    statusCell.append(
       makeEl(
         "div",
         "cell-sub",
-        `${order.site_name || "网站"} · #${order.service_id}`
+        order.status === "scheduled"
+          ? `剩余 ${order.remaining_days} 天`
+          : order.external_order_id
+            ? `订单 ${order.external_order_id}`
+            : ""
       )
     );
-    row.append(serviceCell);
-
-    const linkCell = makeEl("td");
-    linkCell.dataset.label = "目标";
-    const link = sanitizeExternalUrl(order.target_link);
-    const linkEl = link
-      ? makeEl("a", "cell-link", order.target_link)
-      : makeEl("span", null, order.target_link);
-    if (link) {
-      linkEl.href = link;
-      linkEl.target = "_blank";
-      linkEl.rel = "noreferrer";
-    }
-    linkCell.append(linkEl);
-    row.append(linkCell);
-
-    const qtyCell = makeEl("td", null, fmtNumber(order.quantity));
-    qtyCell.dataset.label = "数量";
-    row.append(qtyCell);
-
-    const kindCell = makeEl(
-      "td",
-      null,
-      order.kind === "recurring"
-        ? `周期 · ${order.days} 天 ${order.daily_time || ""}`
-        : "一次性"
+  } else if (order.external_order_id) {
+    statusCell.append(
+      makeEl("div", "cell-sub", `订单 ${order.external_order_id}`)
     );
-    kindCell.dataset.label = "类型";
-    row.append(kindCell);
+  }
+  row.append(statusCell);
 
-    const statusCell = document.createElement("td");
-    statusCell.dataset.label = "状态";
-    const badge = makeEl(
-      "span",
-      `status-badge ${trafficStatusClass(order.status)}`,
-      trafficStatusLabel(order.status)
-    );
-    if (order.last_error) badge.title = order.last_error;
-    statusCell.append(badge);
-    if (order.kind === "recurring") {
-      statusCell.append(
-        makeEl(
-          "div",
-          "cell-sub",
-          order.status === "scheduled"
-            ? `剩余 ${order.remaining_days} 天`
-            : order.external_order_id
-              ? `订单 ${order.external_order_id}`
-              : ""
-        )
-      );
-    } else if (order.external_order_id) {
-      statusCell.append(
-        makeEl("div", "cell-sub", `订单 ${order.external_order_id}`)
-      );
-    }
-    row.append(statusCell);
+  const nextCell = makeEl(
+    "td",
+    null,
+    order.next_run_at ? fmtTime(order.next_run_at) : "—"
+  );
+  nextCell.dataset.label = "下次下单";
+  row.append(nextCell);
 
-    const nextCell = makeEl(
-      "td",
-      null,
-      order.next_run_at ? fmtTime(order.next_run_at) : "—"
-    );
-    nextCell.dataset.label = "下次下单";
-    row.append(nextCell);
-
+  if (allowCancel) {
     const actionCell = document.createElement("td");
     actionCell.dataset.label = "操作";
     if (order.status === "scheduled") {
@@ -6289,8 +6323,88 @@ function renderTrafficOrders() {
       actionCell.append(cancel);
     }
     row.append(actionCell);
-    body.append(row);
   }
+  return row;
+}
+
+function trafficTargetSubtitle(target, count) {
+  const parts = [];
+  const username = String(target.username || "").replace(/^@/, "");
+  if (username) parts.push(`@${username}`);
+  if (target.meta) parts.push(target.meta);
+  if (count === undefined) parts.push("正在读取…");
+  else if (count !== null) parts.push(`${count} 条引流记录`);
+  return parts.join(" · ");
+}
+
+function openTrafficTargetDialog(target) {
+  state.trafficTarget = target;
+  $("traffic-target-title").textContent = `${target.title || "未命名"} · 引流记录`;
+  $("traffic-target-subtitle").textContent = trafficTargetSubtitle(target, undefined);
+  $("traffic-target-body").replaceChildren(
+    makeEl("p", "tg-posts-status", "正在读取引流记录…")
+  );
+  const dialog = $("traffic-target-dialog");
+  if (!dialog.open) dialog.showModal();
+  void loadTrafficTargetOrders();
+}
+
+async function loadTrafficTargetOrders() {
+  const target = state.trafficTarget;
+  if (!target) return;
+  const seq = ++state.trafficTargetSeq;
+  const body = $("traffic-target-body");
+  const refresh = $("traffic-target-refresh");
+  body.replaceChildren(makeEl("p", "tg-posts-status", "正在读取引流记录…"));
+  $("traffic-target-subtitle").textContent = trafficTargetSubtitle(target, undefined);
+  setBusyButton(refresh, true, "读取中…");
+  try {
+    const base = target.kind === "bot" ? "bots" : "channels";
+    const data = await api(`/api/${base}/${encodeURIComponent(target.id)}/traffic`);
+    if (seq !== state.trafficTargetSeq || !$("traffic-target-dialog").open) return;
+    const orders = data.orders || [];
+    $("traffic-target-subtitle").textContent = trafficTargetSubtitle(target, orders.length);
+    renderTrafficTargetOrders(orders);
+  } catch (error) {
+    if (seq !== state.trafficTargetSeq || !$("traffic-target-dialog").open) return;
+    if (error.status === 401) return;
+    $("traffic-target-subtitle").textContent = trafficTargetSubtitle(target, null);
+    const wrap = makeEl("div", "tg-posts-error");
+    wrap.append(makeEl("p", "", error.message || "读取引流记录失败"));
+    const retry = makeEl("button", "ghost small", "重试");
+    retry.type = "button";
+    retry.addEventListener("click", () => void loadTrafficTargetOrders());
+    wrap.append(retry);
+    body.replaceChildren(wrap);
+  } finally {
+    if (seq === state.trafficTargetSeq) setBusyButton(refresh, false);
+  }
+}
+
+function renderTrafficTargetOrders(orders) {
+  const body = $("traffic-target-body");
+  body.replaceChildren();
+  if (!orders.length) {
+    const label = state.trafficTarget?.kind === "bot" ? "机器人" : "频道";
+    body.append(
+      makeEl("p", "tg-posts-empty", `当前${label}还没有引流记录。`)
+    );
+    return;
+  }
+  const wrap = makeEl("div", "table-wrap responsive-table");
+  const table = makeEl("table", "data-table");
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const label of ["服务", "目标", "数量", "类型", "状态", "下次下单"]) {
+    headRow.append(makeEl("th", null, label));
+  }
+  thead.append(headRow);
+  table.append(thead);
+  const tbody = document.createElement("tbody");
+  for (const order of orders) tbody.append(buildTrafficOrderRow(order, false));
+  table.append(tbody);
+  wrap.append(table);
+  body.append(wrap);
 }
 
 function renderTrafficConfig() {
@@ -8389,6 +8503,15 @@ for (const button of document.querySelectorAll(
   );
 }
 $("traffic-refresh").addEventListener("click", () => void loadTraffic(true));
+$("traffic-target-close").addEventListener("click", () => $("traffic-target-dialog").close());
+$("traffic-target-refresh").addEventListener("click", () => {
+  if (state.trafficTarget) void loadTrafficTargetOrders();
+});
+$("traffic-target-dialog").addEventListener("close", () => {
+  state.trafficTargetSeq += 1;
+  state.trafficTarget = null;
+  setBusyButton($("traffic-target-refresh"), false);
+});
 $("traffic-order-open").addEventListener("click", () =>
   showTrafficTab("order")
 );

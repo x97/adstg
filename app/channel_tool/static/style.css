@@ -1457,7 +1457,7 @@ tr.ads-needs-budget {
 
 .bot-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
   margin-top: 18px;
 }
@@ -3616,6 +3616,28 @@ tr.ads-needs-budget {
 
 .traffic-order-tabs {
   margin-top: 10px;
+}
+
+.tg-traffic-dialog {
+  width: min(96vw, 920px);
+}
+
+.tg-traffic-dialog .tg-dialog-head p {
+  margin: 4px 0 0;
+}
+
+.traffic-target-body {
+  min-height: 160px;
+}
+
+.traffic-target-body > .tg-posts-status,
+.traffic-target-body > .tg-posts-empty {
+  padding: 56px 0;
+  text-align: center;
+}
+
+.traffic-target-body .table-wrap {
+  margin-top: 0;
 }
 
 .traffic-order-card {

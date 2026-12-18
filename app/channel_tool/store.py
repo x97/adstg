@@ -2362,6 +2362,30 @@ class ChannelStore:
 
         return await self._call(do)
 
+    async def list_traffic_orders_matching(
+        self, needles: list[str]
+    ) -> list[dict[str, Any]]:
+        clean = [str(value).strip().lower() for value in needles if str(value).strip()]
+        if not clean:
+            return []
+
+        def do() -> list[dict[str, Any]]:
+            assert self._conn is not None
+            clauses = " OR ".join(
+                "instr(lower(o.target_link), ?) > 0" for _ in clean
+            )
+            rows = self._conn.execute(
+                "SELECT o.*, t.name AS site_name "
+                "FROM traffic_orders o "
+                "LEFT JOIN traffic_sites t ON t.id = o.site_id "
+                f"WHERE {clauses} "
+                "ORDER BY o.created_at DESC, o.id DESC",
+                tuple(clean),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._call(do)
+
     async def create_traffic_order(self, **fields: Any) -> dict[str, Any]:
         now = _now()
 

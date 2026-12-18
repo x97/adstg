@@ -32,6 +32,15 @@ class TrafficOrderBody(BaseModel):
     daily_time: str = Field(default="10:00", max_length=5)
 
 
+def _store(request: Request) -> Any:
+    store = getattr(getattr(request.app.state, "manager", None), "store", None)
+    if store is None:
+        raise ToolError(
+            "STORE_UNAVAILABLE", "数据库暂不可用", status=503
+        )
+    return store
+
+
 def _service(request: Request) -> TrafficService:
     service = getattr(request.app.state, "traffic_service", None)
     if service is None:
@@ -50,6 +59,26 @@ def register_traffic_routes(app: FastAPI) -> None:
         config = await service.config()
         orders = await service.list_orders()
         return {"ok": True, "data": {**config, "orders": orders}}
+
+    @app.get("/api/channels/{channel_id}/traffic")
+    async def channel_traffic(request: Request, channel_id: int) -> dict[str, Any]:
+        channel = await _store(request).get_channel(channel_id)
+        if channel is None:
+            raise ToolError("CHANNEL_NOT_FOUND", "频道不存在", status=404)
+        orders = await _service(request).list_orders_for_target(
+            [str(channel.get("username") or ""), str(channel.get("id") or channel_id)]
+        )
+        return {"ok": True, "data": {"orders": orders}}
+
+    @app.get("/api/bots/{bot_id}/traffic")
+    async def bot_traffic(request: Request, bot_id: int) -> dict[str, Any]:
+        bot = await _store(request).get_managed_bot(bot_id)
+        if bot is None:
+            raise ToolError("BOT_NOT_FOUND", "机器人记录不存在", status=404)
+        orders = await _service(request).list_orders_for_target(
+            [str(bot.get("username") or ""), str(bot.get("bot_id") or "")]
+        )
+        return {"ok": True, "data": {"orders": orders}}
 
     @app.post("/api/traffic/sites")
     async def traffic_create_site(

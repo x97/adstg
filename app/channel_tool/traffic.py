@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -15,6 +15,36 @@ from app.channel_tool.store import ChannelStore
 logger = structlog.get_logger(__name__)
 
 _ALLOWED_KINDS = {"once", "recurring"}
+_TELEGRAM_HOSTS = {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}
+
+
+def normalize_target_key(value: str) -> str:
+    """Return a comparable username/ID for a traffic target link."""
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("@"):
+        return raw[1:].strip().strip("/").lower()
+    if "://" not in raw and "/" not in raw:
+        return raw.lower()
+    parsed = urlsplit(raw if "://" in raw else f"//{raw}")
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme == "tg" and host == "resolve":
+        domain = parse_qs(parsed.query).get("domain", [""])[0]
+        return str(domain).strip().lstrip("@").lower()
+    if host in _TELEGRAM_HOSTS:
+        segments = [part for part in parsed.path.split("/") if part]
+        if not segments:
+            return ""
+        first = segments[0]
+        if first.lower() == "s" and len(segments) > 1:
+            first = segments[1]
+        if first.startswith("+") or first.lower() in {"c", "joinchat"}:
+            return ""
+        return first.lstrip("@").lower()
+    text = raw.split("?", 1)[0].split("#", 1)[0].strip().strip("/").lower()
+    return text
 
 
 def _clean_url(value: str) -> str:
@@ -249,6 +279,24 @@ class TrafficService:
 
     async def list_orders(self, limit: int = 100) -> list[dict[str, Any]]:
         return await self._store.list_traffic_orders(limit=limit)
+
+    async def list_orders_for_target(
+        self, identifiers: list[str], *, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        keys = {
+            key
+            for value in identifiers
+            if (key := normalize_target_key(str(value or "")))
+        }
+        if not keys:
+            return []
+        rows = await self._store.list_traffic_orders_matching(sorted(keys))
+        matched = [
+            row
+            for row in rows
+            if normalize_target_key(str(row.get("target_link") or "")) in keys
+        ]
+        return matched[: max(1, min(int(limit), 500))]
 
     async def create_order(
         self,
