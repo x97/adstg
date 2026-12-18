@@ -61,6 +61,7 @@ from app.channel_tool.portal_bot import PortalBotRuntime
 from app.channel_tool.portal_web import register_portal_routes
 from app.channel_tool.posts import DEFAULT_POST_LIMIT, MAX_POST_LIMIT
 from app.channel_tool.recharge import RechargeService
+from app.channel_tool.seo import register_seo_routes
 from app.channel_tool.service import (
     MAX_PHOTO_BYTES,
     ToolError,
@@ -146,6 +147,19 @@ _SECURITY_HEADERS = {
         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     ),
 }
+
+
+def _is_private_path(path: str) -> bool:
+    """Login, portal and admin paths that must stay out of search results."""
+    return (
+        path == "/portal"
+        or path.startswith("/portal/")
+        or path == "/tgadmin"
+        or path.startswith("/tgadmin/")
+        or path == "/admin"
+        or path.startswith("/admin/")
+        or path in {"/login", "/passwd_login"}
+    )
 
 
 class LoginBody(BaseModel):
@@ -801,6 +815,8 @@ def create_app(
             response = await call_next(request)
         for key, value in _SECURITY_HEADERS.items():
             response.headers[key] = value
+        if _is_private_path(path):
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
         if versioned_asset_name(request.url.path):
             # /assets/<current version>/... never changes under that URL.
             response.headers["Cache-Control"] = (
@@ -872,6 +888,7 @@ def create_app(
 
     # ---- static pages -----------------------------------------------------
 
+    register_seo_routes(app)
     app.include_router(content_router)
     register_clone_routes(app)
     register_traffic_routes(app)
