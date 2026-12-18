@@ -6,6 +6,7 @@ import asyncio
 import copy
 import html
 import json
+import math
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -1216,6 +1217,10 @@ class AdsService:
             "title": str(item.get("title") or ""),
             "text": str(item.get("text") or ""),
             "status": status,
+            "budget_known": all(
+                _as_optional_float(item.get(key)) is not None
+                for key in ("spent_budget", "remaining_budget")
+            ),
             "status_label": _STATUS_LABELS.get(status, status or "未知"),
             "decline_reason": decline,
             "photo": photo,
@@ -1899,13 +1904,14 @@ class AdsService:
                 or api_code == "IDEMPOTENT_REQUEST_IN_PROGRESS"
             ):
                 await asyncio.sleep(1)
-                raw = await self._api.increase_ad_budget(
-                    account.token,
-                    account.account_id,
-                    ad_id,
-                    clean_amount,
-                    idempotency_key=key,
-                )
+                try:
+                    raw = await self._api.increase_ad_budget(
+                        account.token, account.account_id, ad_id, clean_amount, idempotency_key=key,
+                    )
+                except ToolError:
+                    raise ToolError(
+                        "ADS_BUDGET_UNCERTAIN", "Telegram Ads 追加预算结果待确认", status=502,
+                    ) from None
             else:
                 raise
         if (
@@ -1914,11 +1920,14 @@ class AdsService:
             or "status" not in raw
             or "remaining_budget" not in raw
         ):
-            fetched = await self._api.get_ad_by_id(
-                account.token, account.account_id, ad_id
-            )
+            try:
+                fetched = await self._api.get_ad_by_id(account.token, account.account_id, ad_id)
+            except ToolError:
+                raise ToolError(
+                    "ADS_BUDGET_UNCERTAIN", "Telegram Ads 已收到请求，预算更新待确认", status=502,
+                ) from None
             raw = fetched or raw
-        if not raw:
+        if not raw or _as_int(raw.get("ad_id")) != ad_id or "status" not in raw:
             raise ToolError(
                 "ADS_BUDGET_FAILED",
                 "Telegram Ads API 没有返回更新后的广告",
@@ -1938,7 +1947,19 @@ class AdsService:
             return None
         return self._ad(raw, account)
 
-    async def delete_ad(self, account_id: str, ad_id: int) -> dict[str, Any]:
+    async def get_ads_by_ids(
+        self, account_id: str, ad_ids: list[int]
+    ) -> dict[int, dict[str, Any]]:
+        account = await self._resolve_account(account_id)
+        ads = await self._api.get_ads_by_ids(account.token, account.account_id, ad_ids)
+        return {ad_id: self._ad(raw, account) for ad_id, raw in ads.items()}
+
+    async def delete_ad(
+        self, account_id: str, ad_id: int, *,
+        returned_budget: float | None = None,
+        before_withdrawal: Callable[[float], Awaitable[None]] | None = None,
+        after_withdrawal: Callable[[float], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
         """Delete an inactive ad and return its unused budget to the account.
 
         Telegram requires the ad to be inactive for at least 10 minutes.  Any
@@ -1948,37 +1969,76 @@ class AdsService:
         if ad_id <= 0:
             raise ToolError("ADS_AD_INVALID", "广告 ID 不正确", status=400)
         account = await self._resolve_account(account_id)
-        raw = await self._api.get_ad_by_id(
-            account.token, account.account_id, ad_id
-        )
+        try:
+            raw = await self._api.get_ad_by_id(account.token, account.account_id, ad_id)
+        except ToolError as exc:
+            if returned_budget is None or exc.code != "ADS_NOT_FOUND" or (
+                (exc.details or {}).get("api_code") not in {"ADS_NOT_FOUND", "AD_NOT_FOUND"}
+            ):
+                raise
+            raw = None
+        if raw is None and returned_budget is not None:
+            return {"ad_id": ad_id, "account_id": account_id, "deleted": True,
+                    "returned_budget": returned_budget, "currency": account.currency}
         if raw is None:
             raise ToolError(
                 "ADS_NOT_FOUND", "广告不存在或不属于该账号", status=404
             )
         status = str(raw.get("status") or "")
-        if status == "active":
+        if status == "active" or status not in {*_STATUS_LABELS, "deleted"}:
             raise ToolError(
                 "ADS_DELETE_ACTIVE",
                 "广告仍在投放，请先暂停并等待至少 10 分钟后再删除",
                 status=409,
             )
-        remaining = _as_float(raw.get("remaining_budget"))
-        if remaining > 0:
-            try:
-                await self._api.decrease_ad_budget(
-                    account.token,
-                    account.account_id,
-                    ad_id,
-                    remaining,
-                )
-            except ToolError as exc:
+        if returned_budget is None:
+            if "remaining_budget" not in raw or status == "deleted":
                 raise ToolError(
-                    "ADS_DELETE_BUDGET_FAILED",
-                    f"删除前退回剩余预算失败：{exc.message}。"
-                    "删除要求广告已停止投放至少 10 分钟。",
-                    status=exc.status,
-                    details=exc.details,
-                ) from None
+                    "ADS_DELETE_BUDGET_UNKNOWN", "剩余预算无法确认，需人工核对", status=409
+                )
+            remaining_value = _as_optional_float(raw["remaining_budget"])
+            if remaining_value is None or remaining_value < 0:
+                raise ToolError(
+                    "ADS_DELETE_BUDGET_UNKNOWN", "剩余预算无法确认，需人工核对", status=409
+                )
+            remaining = remaining_value
+            if remaining > 0:
+                if before_withdrawal:
+                    await before_withdrawal(remaining)
+                try:
+                    withdrawal = await self._api.decrease_ad_budget(
+                        account.token, account.account_id, ad_id, remaining,
+                    )
+                except ToolError as exc:
+                    raise ToolError(
+                        exc.code,
+                        f"删除前退回剩余预算失败：{exc.message}",
+                        status=exc.status, details=exc.details, wait_seconds=exc.wait_seconds,
+                    ) from None
+                if (
+                    _as_int(withdrawal.get("ad_id")) != ad_id
+                    or _as_optional_float(withdrawal.get("remaining_budget")) != 0
+                ):
+                    raise ToolError(
+                        "ADS_DELETE_WITHDRAWAL_UNCERTAIN",
+                        "Telegram Ads 退回预算结果待确认", status=502,
+                    )
+            if after_withdrawal:
+                await after_withdrawal(remaining)
+        else:
+            remaining = returned_budget
+            if (
+                status != "deleted"
+                and _as_optional_float(raw.get("remaining_budget")) != 0
+            ):
+                raise ToolError(
+                    "ADS_DELETE_WITHDRAWAL_UNCERTAIN",
+                    "广告预算在退款后发生变化，请先核对",
+                    status=409,
+                )
+        if status == "deleted":
+            return {"ad_id": ad_id, "account_id": account_id, "deleted": True,
+                    "returned_budget": remaining, "currency": account.currency}
         try:
             deleted = await self._api.delete_ad(
                 account.token, account.account_id, ad_id
@@ -2225,9 +2285,10 @@ def _as_float(value: Any) -> float:
 
 
 def _as_optional_float(value: Any) -> float | None:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     try:
-        return float(value)
+        result = float(value)
     except (TypeError, ValueError):
         return None
+    return result if math.isfinite(result) else None

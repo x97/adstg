@@ -70,7 +70,7 @@ pytestmark = pytest.mark.skipif(
 class _Manager:
     def __init__(self, detail: dict[str, Any]) -> None:
         self.detail = detail
-        self.channels: list[dict[str, Any]] = []
+        self.channels: list[dict[str, Any]] = [detail]
 
     async def channel_detail(self, channel_id: int) -> dict[str, Any]:
         if not self.channels:

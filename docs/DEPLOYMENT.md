@@ -176,9 +176,15 @@ sudo systemctl reload caddy
 Nginx users can adapt `deploy/nginx/adstg.conf` and obtain a certificate with
 `certbot --nginx -d your-domain.example`.
 
-Keep the app itself on `127.0.0.1:8090`; the proxy terminates TLS and forwards
-`X-Forwarded-Proto`. Session cookies are marked `Secure` whenever
-`CHANNEL_TOOL_PUBLIC_URL` starts with `https://`.
+Keep the app on `127.0.0.1:8090`. The proxy terminates TLS and forwards
+`X-Forwarded-Proto`. The systemd service enables
+`CHANNEL_TOOL_REQUIRE_SECURE_TRANSPORT`, which requires a credential encryption
+key and rejects plain HTTP for application routes. Keep the existing
+`TOKEN_ENCRYPTION_KEY` stable across deployments. Session cookies use the
+scheme reported by the trusted proxy. Use the supplied Nginx log formats to
+keep Telegram login query parameters out of access logs.
+Administrators must sign in through Telegram to use production balance,
+refund, transfer and reconciliation controls.
 
 ### CDN origin (Bunny)
 

@@ -298,6 +298,8 @@ EOF
         fi
         cat >> "$NGINX_SITE" <<EOF
 
+log_format adstg_safe '\$remote_addr \$request_method \$uri \$status \$body_bytes_sent \$request_time';
+
 server {
     listen 443 ssl default_server;
     listen [::]:443 ssl default_server;
@@ -313,7 +315,11 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "no-referrer" always;
 
+    access_log /var/log/nginx/adstg-access.log adstg_safe;
     client_max_body_size 20m;
+    gzip on;
+    gzip_vary on;
+    gzip_types text/css application/javascript application/json;
 
     location / {
         proxy_pass http://127.0.0.1:$PORT;
@@ -354,17 +360,8 @@ server {
     listen [::]:80 default_server;
     server_name $app_names;
 
-    client_max_body_size 20m;
-
     location / {
-        proxy_pass http://127.0.0.1:$PORT;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_read_timeout 300s;
-        proxy_send_timeout 300s;
+        return 503;
     }
 }
 EOF

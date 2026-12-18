@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from aiogram.enums import ChatType
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
@@ -335,6 +337,7 @@ def test_poll_payments_matches_credits_once_and_notifies(
             },
             {
                 "transaction_id": "tx-ok",
+                "event_index": 0,
                 "type": "Transfer",
                 "to": WALLET,
                 "from": "TPayer5",
@@ -491,7 +494,7 @@ def test_bot_start_marks_interaction_and_recharge_flow(tmp_path: Any) -> None:
             for row_buttons in bot.sent[-1]["reply_markup"].inline_keyboard
             for button in row_buttons
         ]
-        assert "充值" in [button.text for button in buttons]
+        assert any(button.callback_data == "recharge:menu" for button in buttons)
 
         await runtime._handle_update(
             bot,
@@ -671,3 +674,129 @@ def test_portal_web_recharge_api(tmp_path: Any) -> None:
             assert forbidden.status_code == 404
     finally:
         asyncio.run(store.close())
+
+
+def test_expired_orders_credit_confirmed_on_time_transfers_and_distinct_events(
+    tmp_path: Any,
+) -> None:
+    settings = _settings(tmp_path)
+    store = ChannelStore(settings.channel_tool_db_path)
+
+    async def run() -> None:
+        await store.init()
+        try:
+            user = await store.upsert_portal_user(tg_user_id=123)
+            opened = _iso(_utc_now() - timedelta(minutes=20))
+            kwargs = {
+                "user_id": int(user["id"]),
+                "wallets": [WALLET],
+                "rate_ton_per_usdt": "2",
+                "market_price_usdt": "0.5",
+                "markup_percent": "0",
+                "ttl_minutes": 15,
+                "now": opened,
+            }
+            first = await store.create_portal_recharge_order(
+                base_amount_usdt="10", ton_amount="20", **kwargs,
+            )
+            second = await store.create_portal_recharge_order(
+                base_amount_usdt="20", ton_amount="40", **kwargs,
+            )
+            assert await store.expire_portal_recharge_orders() == 2
+            paid_at = _iso(_utc_now() - timedelta(minutes=6))
+            late = await store.settle_portal_recharge_order(
+                first["id"], txid="transaction", event_index=1, paid_at=_iso(_utc_now()),
+            )
+            assert late[0] is None
+            first_paid = await store.settle_portal_recharge_order(
+                first["id"], txid="transaction", event_index=1, paid_at=paid_at,
+            )
+            duplicate = await store.settle_portal_recharge_order(
+                second["id"], txid="transaction", event_index=1, paid_at=paid_at,
+            )
+            second_paid = await store.settle_portal_recharge_order(
+                second["id"], txid="transaction", event_index=2, paid_at=paid_at,
+            )
+            assert first_paid[0] and first_paid[0]["status"] == "paid"
+            assert duplicate[0] is None
+            assert second_paid[0] and second_paid[0]["status"] == "paid"
+            refreshed = await store.get_portal_user(user["id"])
+            assert refreshed and refreshed["balance_ton"] == "60"
+        finally:
+            await store.close()
+
+    asyncio.run(run())
+
+
+async def test_rescan_uses_real_trongrid_receipt_when_history_omits_event_index(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Public mainnet response from TronGrid's walletsolidity/gettransactioninfobyid.
+    txid = "2d206f59b9254e77bf6d648cefc33bc742b6252b9141ef3d53ffb3bb19f02605"
+    destination = "TC7DH1nBZsaiVuJ8LuaRbwQsgn9cP99tYW"
+    sender = "TDZiHNjB3gDu8Zu23i7HE4M5sPkBcsvPTJ"
+    timestamp = 1748195223000
+    transfer = {
+        "address": "a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+        "topics": [
+            "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+            "000000000000000000000000276ef67e556a7f89bc7124fb18b2c679888806bf",
+            "0000000000000000000000001773cf13cc50deba8d3ed54fb7923852a681b303",
+        ],
+        "data": "00000000000000000000000000000000000000000000000000000000a9905c3c",
+    }
+    receipt = {
+        "id": txid, "blockNumber": 72513105, "blockTimeStamp": timestamp,
+        "receipt": {"result": "SUCCESS"}, "log": [transfer],
+    }
+    history = {
+        "transaction_id": txid, "block_timestamp": timestamp,
+        "from": sender, "to": destination, "type": "Transfer", "value": "2844810300",
+        "token_info": {"address": USDT_CONTRACT, "decimals": 6},
+    }
+    hits = 0
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        nonlocal hits
+        if request.method == "GET":
+            assert request.url.path == f"/v1/accounts/{destination}/transactions/trc20"
+            assert request.url.params["only_confirmed"] == "true"
+            return httpx.Response(200, json={"data": [history], "success": True})
+        hits += 1
+        assert request.url.path == "/walletsolidity/gettransactioninfobyid"
+        assert json.loads(request.content) == {"value": txid}
+        return httpx.Response(200, json=receipt)
+
+    settings = _settings(tmp_path, recharge_wallet_address=destination)
+    store = ChannelStore(settings.channel_tool_db_path)
+    service = RechargeService(settings, store)
+    service._client = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+    try:
+        await store.init()
+        user = await store.upsert_portal_user(tg_user_id=40)
+        # Allocate the exact amount from the public transaction in this fixture.
+        monkeypatch.setattr("app.channel_tool.store.random.randint", lambda *_: 1)
+        paid_at = datetime.fromtimestamp(timestamp / 1000, tz=UTC)
+        order = await store.create_portal_recharge_order(
+            user_id=user["id"], base_amount_usdt="2844.810299", rate_ton_per_usdt="1",
+            market_price_usdt="1", markup_percent="0", ton_amount="2844.81",
+            wallets=[destination], ttl_minutes=15, amount_decimals=6,
+            now=_iso(paid_at - timedelta(minutes=1)),
+        )
+        await store.expire_portal_recharge_orders()
+
+        receipt["receipt"] = {"result": "REVERT"}
+        assert (await service.rescan_order(order["id"]))["status"] == "expired"
+        receipt["receipt"] = {"result": "SUCCESS"}
+        receipt["log"] = [transfer | {"address": "00" * 20}]
+        assert (await service.rescan_order(order["id"]))["status"] == "expired"
+        receipt["log"] = [transfer]
+        paid = await service.rescan_order(order["id"])
+        assert paid["status"] == "paid"
+        assert paid["txid"] == txid
+        stored = await store.get_portal_recharge_order(order["id"])
+        assert stored and stored["txid"] == f"{txid}:0"
+        assert hits == 3
+    finally:
+        await service.close()
+        await store.close()

@@ -20,7 +20,7 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 import structlog
@@ -31,6 +31,9 @@ from app.channel_tool.telegram_apps import (
     generate_app_info,
     parse_api_credentials,
 )
+
+if TYPE_CHECKING:
+    from playwright.async_api import ProxySettings
 
 logger = structlog.get_logger(__name__)
 
@@ -236,7 +239,7 @@ class BrowserTelegramAppService:
             )
             return False
 
-    def _proxy_settings(self) -> dict[str, str] | None:
+    def _proxy_settings(self) -> ProxySettings | None:
         raw = ""
         for attr in ("telegram_app_proxy", "telegram_proxy"):
             value = str(getattr(self._settings, attr, "") or "").strip()
@@ -253,7 +256,7 @@ class BrowserTelegramAppService:
             scheme = "socks5"
         default_port = 1080 if scheme.startswith("socks") else 80
         server = f"{scheme}://{parsed.hostname}:{parsed.port or default_port}"
-        settings: dict[str, str] = {"server": server}
+        settings: ProxySettings = {"server": server}
         if parsed.username:
             settings["username"] = unquote(parsed.username)
         if parsed.password:

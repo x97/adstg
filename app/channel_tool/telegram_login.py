@@ -4,11 +4,13 @@ import hashlib
 import hmac
 import json
 import re
+import secrets
 import time
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from fastapi import Request
+from fastapi.responses import RedirectResponse
 
 from app.channel_tool.bot_api import BotApiService
 from app.channel_tool.service import ToolError
@@ -17,7 +19,9 @@ LOGIN_TOKEN_SETTING = "telegram_login_bot_token"
 LOGIN_USERNAME_SETTING = "telegram_login_bot_username"
 LOGIN_LEGACY_BOT_SETTING = "telegram_login_bot_row_id"
 LOGIN_ALLOWED_SETTING = "telegram_login_allowed_ids"
-_MAX_AUTH_AGE = 86400
+_MAX_AUTH_AGE = 300
+_WEBAPP_MAX_AUTH_AGE = 3600
+_STATE_COOKIE = "tg_login_state"
 _MAX_ALLOWED_IDS = 50
 _TOKEN_PATTERN = re.compile(r"^(\d+):[A-Za-z0-9_-]{20,}$")
 
@@ -225,6 +229,7 @@ class TelegramLoginService:
         request: Request,
         *,
         callback_path: str = "/api/auth/telegram/callback",
+        state: str = "",
     ) -> str:
         bot = await self._bot()
         if bot is None:
@@ -235,6 +240,8 @@ class TelegramLoginService:
             )
         origin = self.origin(request)
         callback = f"{origin}{callback_path}"
+        if state:
+            callback += "?" + urlencode({"state": state})
         params = {
             "bot_id": str(bot.get("bot_id") or ""),
             "origin": origin,
@@ -242,6 +249,51 @@ class TelegramLoginService:
             "return_to": callback,
         }
         return "https://oauth.telegram.org/auth?" + urlencode(params)
+
+    async def start_response(self, request: Request, callback_path: str) -> RedirectResponse:
+        state = secrets.token_urlsafe(32)
+        response = RedirectResponse(
+            await self.start_url(request, callback_path=callback_path, state=state),
+            status_code=303,
+        )
+        response.set_cookie(
+            _STATE_COOKIE, state, max_age=_MAX_AUTH_AGE, httponly=True, samesite="lax",
+            secure=request.url.scheme == "https", path=callback_path.rsplit("/", 1)[0],
+        )
+        return response
+
+    async def complete_browser_login(
+        self, request: Request, data: dict[str, str], *, require_allowed: bool = True,
+    ) -> dict[str, Any]:
+        state = request.query_params.get("state", "")
+        expected = request.cookies.get(_STATE_COOKIE, "")
+        if (
+            not re.fullmatch(r"[A-Za-z0-9_-]{43}", state)
+            or not expected.isascii() or not hmac.compare_digest(state, expected)
+        ):
+            raise ToolError("TELEGRAM_LOGIN_INVALID", "登录请求已失效，请重新发起登录", status=400)
+        user = await self.verify(data, require_allowed=require_allowed)
+        now = int(time.time())
+        state_key = hashlib.sha256(f"state:{state}".encode()).hexdigest()
+        payload_key = hashlib.sha256(f"payload:{data['hash']}".encode()).hexdigest()
+        if self.store is None or not await self.store.consume_telegram_login(
+            state_key, payload_key, max(now, int(user["auth_date"])) + _MAX_AUTH_AGE, now,
+        ):
+            raise ToolError("TELEGRAM_LOGIN_INVALID", "登录请求已使用，请重新发起登录", status=400)
+        return user
+
+    async def complete_webapp_login(self, init_data: str) -> dict[str, Any]:
+        user = await self.verify_webapp(init_data, require_allowed=False)
+        payload_hash = dict(parse_qsl(init_data, keep_blank_values=True))["hash"]
+        key = hashlib.sha256(f"webapp:{payload_hash}".encode()).hexdigest()
+        now = int(time.time())
+        # The store consumes a pair to distinguish the browser challenge and the
+        # credential. Mini Apps only have a signed credential.
+        if self.store is None or not await self.store.consume_telegram_login(
+            key, key, max(now, int(user["auth_date"])) + _WEBAPP_MAX_AUTH_AGE, now,
+        ):
+            raise ToolError("TELEGRAM_LOGIN_INVALID", "请重新从 Telegram 打开小程序", status=400)
+        return user
 
     async def verify(
         self, query: dict[str, str], *, require_allowed: bool = True
@@ -282,7 +334,7 @@ class TelegramLoginService:
         except ValueError:
             auth_date = 0
         now = int(time.time())
-        if auth_date <= 0 or now - auth_date > _MAX_AUTH_AGE or auth_date > now + 300:
+        if auth_date <= 0 or now - auth_date > _MAX_AUTH_AGE or auth_date > now + 60:
             raise ToolError(
                 "TELEGRAM_LOGIN_EXPIRED",
                 "Telegram 登录已过期，请重新登录",
@@ -387,7 +439,7 @@ class TelegramLoginService:
         except ValueError:
             auth_date = 0
         now = int(time.time())
-        if auth_date <= 0 or now - auth_date > _MAX_AUTH_AGE or auth_date > now + 300:
+        if auth_date <= 0 or now - auth_date > _WEBAPP_MAX_AUTH_AGE or auth_date > now + 60:
             raise ToolError(
                 "TELEGRAM_LOGIN_EXPIRED",
                 "Telegram Mini App 登录已过期，请重新打开",

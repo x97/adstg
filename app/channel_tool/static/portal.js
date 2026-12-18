@@ -18,18 +18,35 @@
 
   const $ = (id) => document.getElementById(id);
 
-  const telegram = window.Telegram && window.Telegram.WebApp;
-  const telegramInApp = Boolean(
-    telegram &&
-      (String(telegram.initData || "").trim() ||
-        (telegram.platform && telegram.platform !== "unknown"))
-  );
-  if (telegram) {
+  let telegram = window.Telegram?.WebApp;
+  let telegramInApp = false;
+
+  async function initTelegram() {
+    let inTelegram = /tgWebApp(?:Data|Platform|Version)=/.test(location.hash);
     try {
+      const stored = JSON.parse(sessionStorage.getItem("__telegram__initParams"));
+      inTelegram ||= Boolean(stored?.tgWebAppData || stored?.tgWebAppPlatform);
+    } catch {
+      // The URL still identifies a fresh launch in storage-restricted clients.
+    }
+    if (!telegram && inTelegram) {
+      await new Promise((resolve) => {
+        const script = document.createElement("script");
+        script.src = $("portal-script").dataset.src;
+        script.onload = script.onerror = resolve;
+        document.head.append(script);
+      });
+      telegram = window.Telegram?.WebApp;
+    }
+    telegramInApp = Boolean(
+      telegram && (telegram.initData || (telegram.platform && telegram.platform !== "unknown"))
+    );
+    try {
+      if (!telegram) return;
       telegram.ready();
       telegram.expand();
-    } catch (error) {
-      /* Older Telegram clients may not expose these helpers. */
+    } catch {
+      // Older Telegram clients may not expose these helpers.
     }
   }
 
@@ -62,12 +79,16 @@
     completed: "status-completed",
     revoked: "status-revoked",
     creating: "status-creating",
+    reconciling: "status-review",
+    unknown: "status-review",
   };
 
   const REVIEW_STATUSES = new Set([
     "in_review",
     "ready_for_review",
     "creating",
+    "reconciling",
+    "unknown",
   ]);
   const ENDED_STATUSES = new Set([
     "failed",
@@ -2402,31 +2423,15 @@
       };
       const frequency = $("create-frequency").value;
       if (frequency) body.impression_frequency = Number(frequency);
+      const path = `/portal/api/orders/from-shared/${state.copySource.id}`;
       setBusyButton(button, true, "提交中…");
       try {
-        const data = await api(
-          `/portal/api/orders/from-shared/${state.copySource.id}`,
-          { method: "POST", body }
-        );
-        showResult(
-          $("create-result"),
-          isPaused
-            ? `复制投流已创建：${data.order.title}。已提交审核，审核通过后将保持暂停，不会自动投放。`
-            : `复制投流已创建：${data.order.title}。广告文案和图片沿用官方样板，已提交审核。`,
-          false
-        );
-        toast(
-          isPaused
-            ? "复制投流已提交审核，审核通过后保持暂停"
-            : "复制投流创建成功，已提交审核",
-          "success"
-        );
-        setBalance(data.balance_ton || state.balance);
+        body.request_key = await createRequestKey(path, Object.entries(body));
+        const data = await api(path, { method: "POST", body });
+        if (!handleCreateResult(data)) return;
         state.copySource = null;
         resetCopyControls();
         clearCreateForm(false);
-        await loadDashboard(false);
-        window.setTimeout(() => showPortalView("orders"), 900);
       } catch (error) {
         showResult($("create-result"), error.message, true);
         toast(error.message, "error");
@@ -2458,33 +2463,61 @@
 
     setBusyButton(button, true, "提交中…");
     try {
-      const data = await api("/portal/api/orders", {
-        method: "POST",
-        body: payload,
-      });
-      showResult(
-        $("create-result"),
-        isPaused
-          ? `投流已创建：${data.order.title}。已提交审核，审核通过后将保持暂停，不会自动投放。`
-          : `投流已创建：${data.order.title}。系统已自动分配投放账号并提交 Telegram 审核。`,
-        false
-      );
-      toast(
-        isPaused
-          ? "投流已提交审核，审核通过后保持暂停"
-          : "投流创建成功，已提交审核",
-        "success"
-      );
-      setBalance(data.balance_ton || state.balance);
-      clearCreateForm();
-      await loadDashboard(false);
-      window.setTimeout(() => showPortalView("orders"), 900);
+      const path = "/portal/api/orders";
+      payload.append("request_key", await createRequestKey(path, [...payload]));
+      const data = await api(path, { method: "POST", body: payload });
+      if (handleCreateResult(data)) clearCreateForm();
     } catch (error) {
       showResult($("create-result"), error.message, true);
       toast(error.message, "error");
     } finally {
       setBusyButton(button, false);
     }
+  }
+
+  const CREATE_REQUEST_STORAGE_KEY = "portal-create-request";
+
+  async function createRequestKey(path, entries) {
+    const fields = entries.map(([key, value]) => [
+      key, value instanceof File ? [value.name, value.size, value.type, value.lastModified] : value,
+    ]);
+    const request = JSON.stringify([state.dashboard?.user?.id, path, fields]);
+    const fingerprint = crypto.subtle
+      ? Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(request)))).join(".")
+      : request;
+    let existing = state.createRequest;
+    try {
+      existing ||= JSON.parse(sessionStorage.getItem(CREATE_REQUEST_STORAGE_KEY));
+    } catch {
+      // The in-memory attempt still protects retries within this page.
+    }
+    if (existing?.fingerprint === fingerprint) return existing.key;
+    const key = Array.from(crypto.getRandomValues(new Uint8Array(24)), (n) => n.toString(16).padStart(2, "0")).join("");
+    state.createRequest = { key, fingerprint };
+    try {
+      if (crypto.subtle) sessionStorage.setItem(CREATE_REQUEST_STORAGE_KEY, JSON.stringify(state.createRequest));
+    } catch {
+      // Keep the current request available for retries even with storage disabled.
+    }
+    return key;
+  }
+
+  function handleCreateResult(data) {
+    state.createRequest = null;
+    try {
+      sessionStorage.removeItem(CREATE_REQUEST_STORAGE_KEY);
+    } catch {
+      // The attempt is also held in memory while submitting.
+    }
+    const order = data.order;
+    const pending = ["creating", "reconciling", "unknown", "ready_for_review"].includes(order.status);
+    const message = `订单 #${order.id} · ${order.status_label}`;
+    showResult($("create-result"), message, order.status === "failed");
+    toast(message, pending ? "" : order.status === "failed" ? "error" : "success");
+    applyOrderUpdate(data);
+    if (order.status === "failed") return false;
+    window.setTimeout(() => showPortalView("orders"), 600);
+    return true;
   }
 
   function clearCreateForm(clearDraft = true) {
@@ -2979,6 +3012,7 @@
     try {
       const data = await api("/portal/api/orders");
       state.orders = data.orders || [];
+      state.ordersCursor = data.next_before_id;
       state.ordersLoaded = true;
       renderOrders();
     } catch (error) {
@@ -2994,6 +3028,7 @@
   }
 
   function renderOrdersLoading() {
+    $("orders-more").hidden = true;
     const list = $("orders-list");
     $("orders-empty").hidden = true;
     const status = el("div", "orders-loading-status");
@@ -3048,6 +3083,7 @@
     const list = $("orders-list");
     list.replaceChildren();
     const orders = filterOrders();
+    $("orders-more").hidden = !state.ordersCursor;
     $("orders-empty").hidden = orders.length > 0;
     if (!orders.length) {
       const empty = $("orders-empty");
@@ -3058,6 +3094,20 @@
     for (const order of orders) {
       list.append(renderOrderCard(order));
     }
+  }
+
+  function applyOrderUpdate(data) {
+    if (!data.order) return;
+    const index = state.orders.findIndex((order) => order.id === data.order.id);
+    if (index >= 0) {
+      if (data.removed) state.orders.splice(index, 1);
+      else state.orders[index] = data.order;
+    } else if (!data.removed) {
+      state.orders.unshift(data.order);
+    }
+    renderOrders();
+    if (data.balance_ton !== undefined) setBalance(data.balance_ton);
+    void loadDashboard(false);
   }
 
   function renderOrderCard(order) {
@@ -3285,12 +3335,13 @@
       const ok = await confirmPortalAction({
         title: "删除这条投流？",
         message:
-          "删除后，未消耗的预算会按比例退回你的余额。若广告仍在投放，请先暂停并等待至少 10 分钟再删除。",
+          "删除后，Telegram Ads 实际退回的未消耗预算会退回你的余额。若广告仍在投放，请先暂停并等待至少 10 分钟再删除。",
         detail: order
           ? [
               ["投流", order.title || `订单 #${orderId}`],
-              ["当前剩余预算", `${fmtMoney(order.remaining_budget)} TON`],
-              ["删除后", "剩余预算退回余额"],
+              ["预计退款", order.estimated_refund_ton == null
+                ? "待核对"
+                : `${fmtMoney(order.estimated_refund_ton)} TON`],
             ]
           : [],
         confirmText: "确认删除",
@@ -3318,25 +3369,15 @@
         state.transactionsLoaded = false;
         closeOrderDialog();
       } else {
-        toast(
-          action === "pause"
-            ? "已暂停投放"
-            : action === "resume"
-              ? "已恢复投放"
-              : action === "submit_review"
-                ? "已提交审核"
-                : "已刷新"
-        );
+        toast(data.order?.status_label || "操作已提交，等待 Telegram 更新");
       }
-      state.ordersLoaded = false;
-      await loadOrders(true);
-      await loadDashboard(false);
+      applyOrderUpdate(data);
       if (state.orderPageOrder && state.orderPageOrder.id === orderId) {
         if (["delete", "remove_share"].includes(action)) {
           state.orderPageOrder = null;
           await showPortalView("orders");
         } else {
-          await loadOrderPage(orderId);
+          await loadOrderPage(orderId, data.order);
         }
       } else if (
         !["delete", "remove_share", "refresh"].includes(action) &&
@@ -3412,9 +3453,9 @@
     };
   }
 
-  async function loadOrderPage(orderId) {
+  async function loadOrderPage(orderId, updatedOrder = null) {
     try {
-      const order = await api(`/portal/api/orders/${orderId}`);
+      const order = updatedOrder || await api(`/portal/api/orders/${orderId}`);
       state.orderPageOrder = order;
       const permissions = orderPagePermissions(order);
       if (permissions.text && order.link_id) {
@@ -3802,8 +3843,7 @@
         method: "POST",
         body: { budget: String(current + add) },
       });
-      setBalance(data.balance_ton || state.balance);
-      state.ordersLoaded = false;
+      applyOrderUpdate(data);
       $("order-budget-dialog").close();
       state.orderBudgetOrder = null;
       toast(`预算已追加 ${fmtMoney(data.added_ton, 4)} TON`, "success");
@@ -3811,10 +3851,8 @@
         state.orderPageOrder &&
         Number(state.orderPageOrder.id) === Number(order.id)
       ) {
-        await loadOrderPage(order.id);
+        await loadOrderPage(order.id, data.order);
       }
-      await loadOrders(true);
-      await loadDashboard(false);
     } catch (error) {
       showResult($("order-budget-result"), error.message, true);
     } finally {
@@ -3880,15 +3918,13 @@
     const button = $("order-page-save");
     setBusyButton(button, true, "保存中…");
     try {
-      await api(`/portal/api/orders/${order.id}/edit`, {
+      const data = await api(`/portal/api/orders/${order.id}/edit`, {
         method: "POST",
         body: payload,
       });
-      state.ordersLoaded = false;
       toast("修改已保存并同步到 Telegram", "success");
-      await loadOrderPage(order.id);
-      await loadOrders(true);
-      await loadDashboard(false);
+      applyOrderUpdate(data);
+      await loadOrderPage(order.id, data.order);
     } catch (error) {
       showResult($("order-page-result"), error.message, true);
     } finally {
@@ -4134,11 +4170,8 @@
             `预算已追加 ${fmtMoney(data.added_ton, 4)} TON，不会重新审核`,
             "success"
           );
-          setBalance(data.balance_ton || state.balance);
-          state.ordersLoaded = false;
-          await loadOrders(true);
-          await loadDashboard(false);
-          await openOrderDialog(order.id);
+          applyOrderUpdate(data);
+          await loadOrderPage(order.id, data.order);
         } catch (error) {
           toast(error.message, "error");
         } finally {
@@ -4199,14 +4232,13 @@
             cpm: cpmInput.value.trim(),
           };
           if (textInput) payload.text = textValue;
-          await api(`/portal/api/orders/${order.id}/edit`, {
+          const data = await api(`/portal/api/orders/${order.id}/edit`, {
             method: "POST",
             body: payload,
           });
           toast("修改已保存并同步到 Telegram", "success");
-          state.ordersLoaded = false;
-          await loadOrders(true);
-          await openOrderDialog(order.id);
+          applyOrderUpdate(data);
+          await loadOrderPage(order.id, data.order);
         } catch (error) {
           toast(error.message, "error");
         } finally {
@@ -5067,6 +5099,24 @@
     });
 
     $("order-dialog-close").addEventListener("click", closeOrderDialog);
+    $("orders-more").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      const cursor = state.ordersCursor;
+      setBusyButton(button, true, "加载中…");
+      try {
+        const query = new URLSearchParams({ before_id: cursor });
+        const data = await api("/portal/api/orders?" + query);
+        if (cursor !== state.ordersCursor) return;
+        const known = new Set(state.orders.map((order) => order.id));
+        state.orders.push(...(data.orders || []).filter((order) => !known.has(order.id)));
+        state.ordersCursor = data.next_before_id;
+        renderOrders();
+      } catch (error) {
+        toast(error.message, "error");
+      } finally {
+        setBusyButton(button, false);
+      }
+    });
     $("orders-refresh").addEventListener("click", (event) => {
       const button = event.currentTarget;
       setBusyButton(button, true, "刷新中…");
@@ -5107,6 +5157,7 @@
   }
 
   async function init() {
+    void initTelegram();
     bindEvents();
     renderTargetChips();
     renderAllUserPickers();
@@ -5114,9 +5165,8 @@
     renderAudienceChips("exclude");
     renderBotChips();
     setTargetMode("channels", { restore: true });
-    const data = await loadDashboard();
+    const [data] = await Promise.all([loadDashboard(), loadLinks()]);
     if (data) {
-      await loadLinks();
       restoreCreateDraft();
     }
   }

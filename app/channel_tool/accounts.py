@@ -75,9 +75,12 @@ class AccountManager:
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+        cipher = SecretBox.from_settings(settings)
+        if settings.channel_tool_require_secure_transport and cipher is None:
+            raise ValueError("配置 TOKEN_ENCRYPTION_KEY 后才能启动生产服务")
         self._store = ChannelStore(
             settings.channel_tool_db_path,
-            cipher=SecretBox.from_settings(settings),
+            cipher=cipher,
         )
         self._bot_api = BotApiService(settings)
         self._botfather = BotFatherService()

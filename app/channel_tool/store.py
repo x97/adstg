@@ -19,7 +19,7 @@ from typing import Any
 
 import structlog
 
-from app.channel_tool.money import money_str, to_money
+from app.channel_tool.money import advertising_refund_limit, money_str, to_money
 from app.channel_tool.secrets import SecretBox
 
 logger = structlog.get_logger(__name__)
@@ -142,6 +142,13 @@ CREATE TABLE IF NOT EXISTS web_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_web_sessions_expires
     ON web_sessions (expires_at);
+
+CREATE TABLE IF NOT EXISTS telegram_login_exchanges (
+    exchange_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_telegram_login_exchanges_expiry
+    ON telegram_login_exchanges (expires_at);
 
 CREATE TABLE IF NOT EXISTS telegram_api_apps (
     phone_number TEXT PRIMARY KEY,
@@ -339,6 +346,14 @@ CREATE TABLE IF NOT EXISTS portal_transactions (
 CREATE INDEX IF NOT EXISTS idx_portal_transactions_user
     ON portal_transactions (user_id, created_at);
 
+CREATE TABLE IF NOT EXISTS portal_budget_operations (
+    order_id INTEGER PRIMARY KEY,
+    operation_key TEXT NOT NULL UNIQUE,
+    target_budget TEXT NOT NULL,
+    upstream_delta TEXT NOT NULL,
+    debit TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS portal_assets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -400,6 +415,8 @@ CREATE INDEX IF NOT EXISTS idx_portal_recharge_orders_status
 CREATE UNIQUE INDEX IF NOT EXISTS idx_portal_recharge_orders_pending_amount
     ON portal_recharge_orders (pay_amount_usdt)
     WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_portal_recharge_wallet_amount
+    ON portal_recharge_orders (wallet_address, pay_amount_usdt);
 """
 
 _UPSERT_ACCOUNT_SQL = """
@@ -723,12 +740,41 @@ class ChannelStore:
                 ("impression_frequency", "INTEGER"),
                 ("target_type", "TEXT NOT NULL DEFAULT 'channels'"),
                 ("target_config", "TEXT NOT NULL DEFAULT '{}'"),
+                ("version", "INTEGER NOT NULL DEFAULT 0"),
+                ("sync_attempt_at", "TEXT"),
+                ("delete_state", "TEXT NOT NULL DEFAULT ''"),
+                ("delete_returned_budget", "TEXT NOT NULL DEFAULT '0'"),
+                ("delete_attempt_budget", "TEXT"),
+                ("request_key", "TEXT"),
+                ("last_budget_operation_key", "TEXT"),
+                ("last_budget_debit", "TEXT"),
             ),
         )
         _ensure_columns(
             conn,
             "portal_action_events",
             (("link_id", "INTEGER"),),
+        )
+        _ensure_columns(conn, "portal_recharge_orders", (("chain_txid", "TEXT"),))
+        _ensure_columns(conn, "web_sessions", (("actor", "TEXT NOT NULL DEFAULT ''"),))
+        _ensure_columns(conn, "portal_transactions", (("actor", "TEXT NOT NULL DEFAULT ''"),))
+        _ensure_columns(conn, "portal_budget_operations", (("created_at", "TEXT"),))
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_portal_order_request_key "
+            "ON portal_orders (user_id, request_key) WHERE request_key IS NOT NULL"
+        )
+        conn.execute(
+            "UPDATE portal_orders SET request_key = NULL WHERE request_key IS NOT NULL "
+            "AND status = 'failed' AND deleted_at IS NOT NULL AND ad_id IS NULL"
+        )
+        conn.execute(
+            "DELETE FROM portal_action_events WHERE action = 'create' AND order_id IN ("
+            "SELECT id FROM portal_orders WHERE status = 'failed' AND deleted_at IS NOT NULL "
+            "AND upstream_status = 'rejected' AND ad_id IS NULL)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_portal_recharge_chain_txid "
+            "ON portal_recharge_orders (chain_txid)"
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_portal_action_events_user_link "
@@ -831,7 +877,14 @@ class ChannelStore:
                 finally:
                     self._chmod_files()
 
-            return await asyncio.to_thread(run)
+            worker = asyncio.create_task(asyncio.to_thread(run))
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                # Keep the connection lock until the transaction has finished in its thread.
+                with suppress(Exception):
+                    await worker
+                raise
 
     # ---- account rows ----------------------------------------------------
 
@@ -2478,7 +2531,9 @@ class ChannelStore:
 
     # ---- web sessions ----------------------------------------------------
 
-    async def create_web_session(self, token_hash: str, expires_at: int) -> None:
+    async def create_web_session(
+        self, token_hash: str, expires_at: int, *, actor: str = "",
+    ) -> None:
         """Persist a login session so it survives process restarts.
 
         Only the SHA-256 of the cookie token is stored so a leaked database
@@ -2490,8 +2545,8 @@ class ChannelStore:
             with self._conn:
                 self._conn.execute(
                     "INSERT OR REPLACE INTO web_sessions "
-                    "(token_hash, created_at, expires_at) VALUES (?, ?, ?)",
-                    (token_hash, _now(), int(expires_at)),
+                    "(token_hash, created_at, expires_at, actor) VALUES (?, ?, ?, ?)",
+                    (token_hash, _now(), int(expires_at), actor),
                 )
 
         await self._call(do)
@@ -2502,11 +2557,33 @@ class ChannelStore:
         def do() -> dict[str, Any] | None:
             assert self._conn is not None
             row = self._conn.execute(
-                "SELECT token_hash, created_at, expires_at FROM web_sessions "
+                "SELECT token_hash, created_at, expires_at, actor FROM web_sessions "
                 "WHERE token_hash = ? AND expires_at > ?",
                 (token_hash, int(now)),
             ).fetchone()
             return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def consume_telegram_login(
+        self, state_hash: str, payload_hash: str, expires_at: int, now: int,
+    ) -> bool:
+        def do() -> bool:
+            conn = self._conn
+            assert conn is not None
+            with conn:
+                conn.execute("DELETE FROM telegram_login_exchanges WHERE expires_at <= ?", (now,))
+                existing = conn.execute(
+                    "SELECT 1 FROM telegram_login_exchanges WHERE exchange_hash IN (?, ?)",
+                    (state_hash, payload_hash),
+                ).fetchone()
+                if existing is not None:
+                    return False
+                conn.executemany(
+                    "INSERT INTO telegram_login_exchanges VALUES (?, ?)",
+                    ((key, expires_at) for key in {state_hash, payload_hash}),
+                )
+            return True
 
         return await self._call(do)
 
@@ -2682,6 +2759,7 @@ class ChannelStore:
         description: str,
         order_id: int | None = None,
         allow_negative: bool = False,
+        actor: str = "",
     ) -> tuple[Decimal, dict[str, Any]]:
         row = conn.execute(
             "SELECT balance_ton FROM portal_users WHERE id = ?",
@@ -2701,8 +2779,8 @@ class ChannelStore:
         cursor = conn.execute(
             "INSERT INTO portal_transactions ("
             "user_id, kind, amount_ton, balance_after_ton, description, "
-            "order_id, created_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "order_id, created_at, actor"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 int(user_id),
                 kind,
@@ -2711,6 +2789,7 @@ class ChannelStore:
                 description[:500],
                 order_id,
                 now,
+                actor,
             ),
         )
         transaction = {
@@ -2722,6 +2801,7 @@ class ChannelStore:
             "description": description[:500],
             "order_id": order_id,
             "created_at": now,
+            "actor": actor,
         }
         return new_balance, transaction
 
@@ -2733,6 +2813,7 @@ class ChannelStore:
         kind: str,
         description: str,
         allow_negative: bool = False,
+        actor: str = "",
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Atomically change a user's TON balance and write the ledger row."""
         parsed = to_money(amount)
@@ -2750,6 +2831,7 @@ class ChannelStore:
                     kind=kind,
                     description=description,
                     allow_negative=allow_negative,
+                    actor=actor,
                 )
                 row = self._conn.execute(
                     "SELECT * FROM portal_users WHERE id = ?", (int(user_id),)
@@ -2917,9 +2999,9 @@ class ChannelStore:
                         candidate_text = _decimal_text(candidate)
                         conflict = self._conn.execute(
                             "SELECT 1 FROM portal_recharge_orders "
-                            "WHERE pay_amount_usdt = ? AND status = 'pending' "
-                            "AND expires_at > ? LIMIT 1",
-                            (candidate_text, now_iso),
+                            "WHERE pay_amount_usdt = ? AND "
+                            "(wallet_address = ? OR status = 'pending') LIMIT 1",
+                            (candidate_text, wallet),
                         ).fetchone()
                         if conflict is None:
                             pay_amount = candidate_text
@@ -2990,12 +3072,16 @@ class ChannelStore:
 
         return await self._call(do)
 
-    async def list_pending_portal_recharge_orders(self) -> list[dict[str, Any]]:
+    async def list_pending_portal_recharge_orders(
+        self, *, confirmed_since: str | None = None,
+    ) -> list[dict[str, Any]]:
         def do() -> list[dict[str, Any]]:
             assert self._conn is not None
             rows = self._conn.execute(
                 "SELECT * FROM portal_recharge_orders "
-                "WHERE status = 'pending' ORDER BY id ASC"
+                "WHERE status = 'pending' OR "
+                "(status = 'expired' AND expires_at >= ?) ORDER BY id ASC",
+                (confirmed_since,),
             ).fetchall()
             return [dict(row) for row in rows]
 
@@ -3023,6 +3109,7 @@ class ChannelStore:
         order_id: int,
         *,
         txid: str,
+        event_index: int | None = None,
         from_address: str = "",
         paid_at: str | None = None,
     ) -> tuple[
@@ -3040,36 +3127,46 @@ class ChannelStore:
             assert self._conn is not None
             now = _now()
             paid_iso = paid_at or now
+            paid_time = datetime.fromisoformat(paid_iso)
+            event_key = txid if event_index is None else f"{txid}:{event_index}"
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 row = self._conn.execute(
                     "SELECT * FROM portal_recharge_orders WHERE id = ?",
                     (int(order_id),),
                 ).fetchone()
-                if row is None or str(row["status"]) != "pending":
+                if row is None or str(row["status"]) not in {"pending", "expired"}:
                     self._conn.rollback()
                     return None, None, None
-                if str(row["expires_at"]) <= now:
-                    self._conn.execute(
-                        "UPDATE portal_recharge_orders SET status = 'expired', "
-                        "updated_at = ? WHERE id = ? AND status = 'pending'",
-                        (now, int(order_id)),
-                    )
-                    self._conn.commit()
+                if not (
+                    datetime.fromisoformat(row["created_at"]) <= paid_time
+                    < datetime.fromisoformat(row["expires_at"])
+                ):
+                    self._conn.rollback()
+                    return None, None, None
+                if self._conn.execute(
+                    "SELECT 1 FROM portal_recharge_orders WHERE id <> ? "
+                    "AND wallet_address = ? AND pay_amount_usdt = ? "
+                    "AND created_at <= ? AND expires_at > ? LIMIT 1",
+                    (order_id, row["wallet_address"], row["pay_amount_usdt"], paid_iso, paid_iso),
+                ).fetchone():
+                    self._conn.rollback()
                     return None, None, None
                 duplicate = self._conn.execute(
                     "SELECT 1 FROM portal_recharge_orders "
-                    "WHERE txid = ? AND id <> ? LIMIT 1",
-                    (txid, int(order_id)),
+                    "WHERE (txid IN (?, ?) OR (? IS NULL AND chain_txid = ?)) "
+                    "AND id <> ? LIMIT 1",
+                    (txid, event_key, event_index, txid, int(order_id)),
                 ).fetchone()
                 if duplicate is not None:
                     self._conn.rollback()
                     return None, None, None
                 cursor = self._conn.execute(
                     "UPDATE portal_recharge_orders SET status = 'paid', "
-                    "txid = ?, from_address = ?, paid_at = ?, updated_at = ? "
-                    "WHERE id = ? AND status = 'pending'",
+                    "txid = ?, chain_txid = ?, from_address = ?, paid_at = ?, updated_at = ? "
+                    "WHERE id = ? AND status IN ('pending', 'expired')",
                     (
+                        event_key,
                         txid,
                         from_address[:128],
                         paid_iso,
@@ -3290,19 +3387,6 @@ class ChannelStore:
                 self._conn.execute(
                     "DELETE FROM portal_action_events WHERE id = ?",
                     (int(event_id),),
-                )
-
-        await self._call(do)
-
-    async def attach_portal_action_order(
-        self, event_id: int, order_id: int
-    ) -> None:
-        def do() -> None:
-            assert self._conn is not None
-            with self._conn:
-                self._conn.execute(
-                    "UPDATE portal_action_events SET order_id = ? WHERE id = ?",
-                    (int(order_id), int(event_id)),
                 )
 
         await self._call(do)
@@ -3669,8 +3753,11 @@ class ChannelStore:
         impression_frequency: int | None = None,
         debit_amount: object = "0",
         debit_description: str = "",
+        actor: str = "",
         allow_negative: bool = False,
         link_ad_limit: int = 0,
+        request_key: str | None = None,
+        create_event_id: int | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Create an order; when ``debit_amount`` > 0 debit the wallet atomically.
 
@@ -3726,6 +3813,7 @@ class ChannelStore:
                     "transferred_at",
                     "hold_after_review",
                     "impression_frequency",
+                    "request_key",
                     "created_at",
                     "updated_at",
                 )
@@ -3765,6 +3853,7 @@ class ChannelStore:
                     int(impression_frequency)
                     if impression_frequency is not None
                     else None,
+                    request_key,
                     now,
                     now,
                 )
@@ -3774,6 +3863,12 @@ class ChannelStore:
                     values,
                 )
                 order_id = int(cursor.lastrowid or 0)
+                if create_event_id is not None:
+                    self._conn.execute(
+                        "UPDATE portal_action_events SET order_id = ? "
+                        "WHERE id = ? AND user_id = ? AND action = 'create'",
+                        (order_id, create_event_id, user_id),
+                    )
                 transaction: dict[str, Any] | None = None
                 if debit > 0:
                     _, transaction = self._adjust_portal_balance_tx(
@@ -3783,6 +3878,7 @@ class ChannelStore:
                         kind="order",
                         description=debit_description or f"投流订单 #{order_id}",
                         order_id=order_id,
+                        actor=actor,
                         allow_negative=allow_negative,
                     )
                 row = self._conn.execute(
@@ -3797,8 +3893,142 @@ class ChannelStore:
 
         return await self._call(do)
 
+    async def begin_portal_budget_change(
+        self, order_id: int, *, operation_key: str, target: Decimal,
+        factor: Decimal,
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            conn = self._conn
+            assert conn is not None
+            conn.execute("BEGIN IMMEDIATE")
+            with conn:
+                order = conn.execute(
+                    "SELECT * FROM portal_orders WHERE id = ?", (order_id,)
+                ).fetchone()
+                if (
+                    order is None
+                    or order["deleted_at"]
+                    or order["revoked_at"]
+                    or order["delete_state"]
+                    or order["status"]
+                    in {"deleted", "failed", "revoked", "completed", "reconciling", "unknown"}
+                ):
+                    return None
+                existing = conn.execute(
+                    "SELECT * FROM portal_budget_operations WHERE order_id = ?", (order_id,)
+                ).fetchone()
+                if existing is not None:
+                    return {**dict(existing), "fresh": False}
+                debit = target - to_money(order["budget_input"])
+                if debit < to_money("0.01"):
+                    return None
+                operation = {
+                    "order_id": order_id, "operation_key": operation_key,
+                    "target_budget": money_str(target), "upstream_delta": money_str(debit * factor),
+                    "debit": money_str(debit),
+                    "created_at": _now(),
+                }
+                conn.execute(
+                    "INSERT INTO portal_budget_operations (order_id, operation_key, "
+                    "target_budget, upstream_delta, debit, created_at) VALUES "
+                    "(:order_id, :operation_key, :target_budget, :upstream_delta, "
+                    ":debit, :created_at)",
+                    operation,
+                )
+                self._adjust_portal_balance_tx(
+                    conn, user_id=int(order["user_id"]), amount=-debit, kind="order",
+                    description=f"投流订单 #{order_id} 追加预算", order_id=order_id,
+                )
+                return {**operation, "fresh": True}
+
+        return await self._call(do)
+
+    async def finish_portal_budget_change(
+        self, order_id: int, operation_key: str, *, applied: bool, actor: str = "", note: str = "",
+    ) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            conn = self._conn
+            assert conn is not None
+            conn.execute("BEGIN IMMEDIATE")
+            with conn:
+                order = conn.execute(
+                    "SELECT * FROM portal_orders WHERE id = ?", (order_id,)
+                ).fetchone()
+                change = conn.execute(
+                    "SELECT * FROM portal_budget_operations WHERE order_id = ? "
+                    "AND operation_key = ?", (order_id, operation_key),
+                ).fetchone()
+                if order is None:
+                    return None
+                if change is None:
+                    return dict(order)
+                if applied:
+                    total = to_money(order["budget_ordered"]) + to_money(change["upstream_delta"])
+                    conn.execute(
+                        "UPDATE portal_orders SET budget_input = ?, budget_ordered = ?, "
+                        "last_budget_operation_key = ?, last_budget_debit = ?, "
+                        "version = version + 1, updated_at = ? WHERE id = ?",
+                        (change["target_budget"], money_str(total), operation_key,
+                         change["debit"], _now(), order_id),
+                    )
+                else:
+                    self._adjust_portal_balance_tx(
+                        conn, user_id=int(order["user_id"]), amount=to_money(change["debit"]),
+                        kind="refund", description=note or f"投流订单 #{order_id} 追加预算失败退款",
+                        order_id=order_id, actor=actor,
+                    )
+                if actor:
+                    conn.execute(
+                        "UPDATE portal_orders SET error = ?, version = version + 1 WHERE id = ?",
+                        (f"{actor}: {note}", order_id),
+                    )
+                conn.execute("DELETE FROM portal_budget_operations WHERE order_id = ?", (order_id,))
+                row = conn.execute(
+                    "SELECT * FROM portal_orders WHERE id = ?", (order_id,)
+                ).fetchone()
+                return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def get_portal_budget_change(self, order_id: int) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM portal_budget_operations WHERE order_id = ?", (order_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def begin_portal_order_delete(self, order_id: int) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            conn = self._conn
+            assert conn is not None
+            conn.execute("BEGIN IMMEDIATE")
+            with conn:
+                order = conn.execute(
+                    "SELECT * FROM portal_orders WHERE id = ?", (order_id,)
+                ).fetchone()
+                if order is None or order["deleted_at"] or order["revoked_at"]:
+                    return None
+                if conn.execute(
+                    "SELECT 1 FROM portal_budget_operations WHERE order_id = ?", (order_id,)
+                ).fetchone():
+                    return None
+                if order["delete_state"] == "withdrawn":
+                    return dict(order)
+                if order["delete_state"]:
+                    return None
+                conn.execute(
+                    "UPDATE portal_orders SET delete_state = 'checking', version = version + 1 "
+                    "WHERE id = ?", (order_id,),
+                )
+                return {**dict(order), "delete_state": "checking", "version": order["version"] + 1}
+
+        return await self._call(do)
+
     async def update_portal_order(
-        self, order_id: int, **fields: Any
+        self, order_id: int, *, expected_version: int | None = None, **fields: Any
     ) -> dict[str, Any] | None:
         allowed = {
             "ads_account_id",
@@ -3838,6 +4068,9 @@ class ChannelStore:
             "text",
             "target_type",
             "target_config",
+            "delete_state",
+            "delete_returned_budget",
+            "delete_attempt_budget",
         }
         updates = {key: value for key, value in fields.items() if key in allowed}
         if not updates:
@@ -3851,9 +4084,11 @@ class ChannelStore:
             values.append(int(order_id))
             with self._conn:
                 self._conn.execute(
-                    f"UPDATE portal_orders SET {assignments}, updated_at = ? "
-                    "WHERE id = ?",
-                    tuple(values),
+                    f"UPDATE portal_orders SET {assignments}, updated_at = ?, "
+                    "version = version + 1 WHERE id = ? "
+                    "AND deleted_at IS NULL AND revoked_at IS NULL "
+                    "AND (? IS NULL OR version = ?)",
+                    (*values, expected_version, expected_version),
                 )
                 row = self._conn.execute(
                     "SELECT * FROM portal_orders WHERE id = ?", (int(order_id),)
@@ -3871,6 +4106,8 @@ class ChannelStore:
         reason: str = "",
         final_status: str = "deleted",
         revoked: bool = False,
+        expected_version: int | None = None,
+        actor: str = "",
     ) -> tuple[
         dict[str, Any] | None,
         dict[str, Any] | None,
@@ -3913,6 +4150,10 @@ class ChannelStore:
                     order.get("deleted_at") is not None
                     or order.get("revoked_at") is not None
                     or str(order.get("status") or "") == "deleted"
+                    or (expected_version is not None and order["version"] != expected_version)
+                    or self._conn.execute(
+                        "SELECT 1 FROM portal_budget_operations WHERE order_id = ?", (order_id,)
+                    ).fetchone() is not None
                 )
                 if not closed:
                     cursor = self._conn.execute(
@@ -3920,7 +4161,7 @@ class ChannelStore:
                         "upstream_status = ?, deleted_at = ?, "
                         "revoked_at = CASE WHEN ? THEN ? ELSE revoked_at END, "
                         "remaining_budget = '0', last_synced_at = ?, "
-                        "updated_at = ? "
+                        "updated_at = ?, version = version + 1 "
                         "WHERE id = ? AND deleted_at IS NULL "
                         "AND revoked_at IS NULL AND status <> 'deleted'",
                         (
@@ -3935,13 +4176,22 @@ class ChannelStore:
                         ),
                     )
                     if cursor.rowcount == 1:
+                        if final_status == "failed" and not order["ad_id"]:
+                            self._conn.execute(
+                                "UPDATE portal_orders SET request_key = NULL WHERE id = ?",
+                                (order_id,),
+                            )
+                            self._conn.execute(
+                                "DELETE FROM portal_action_events "
+                                "WHERE order_id = ? AND action = 'create'",
+                                (order_id,),
+                            )
                         if (
                             str(order.get("source") or "")
                             in {"portal", "admin_transfer"}
                             and parsed > 0
                         ):
-                            cap = to_money(order.get("budget_input") or "0")
-                            amount = min(parsed, cap)
+                            amount = min(parsed, advertising_refund_limit(order))
                             if amount > 0:
                                 _, transaction = (
                                     self._adjust_portal_balance_tx(
@@ -3952,6 +4202,7 @@ class ChannelStore:
                                         description=reason
                                         or f"投流订单 #{order_id} 删除退款",
                                         order_id=int(order_id),
+                                        actor=actor,
                                     )
                                 )
                                 actual = amount
@@ -3992,12 +4243,55 @@ class ChannelStore:
 
         return await self._call(do)
 
+    async def portal_paid_order_for_ad(self, account_id: str, ad_id: int) -> int | None:
+        def do() -> int | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT id FROM portal_orders WHERE ads_account_id = ? AND ad_id = ? "
+                "AND source IN ('portal', 'admin_transfer') AND revoked_at IS NULL "
+                "AND deleted_at IS NULL LIMIT 1", (account_id, ad_id),
+            ).fetchone()
+            return int(row["id"]) if row else None
+
+        return await self._call(do)
+
+    async def portal_order_by_request(self, user_id: int, key: str) -> dict[str, Any] | None:
+        def do() -> dict[str, Any] | None:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT * FROM portal_orders WHERE user_id = ? AND request_key = ? "
+                "AND NOT (status = 'failed' AND ad_id IS NULL)", (user_id, key),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._call(do)
+
+    async def attach_reconciled_ad(
+        self, order_id: int, *, account_id: str, ad_id: int, expected_version: int,
+    ) -> bool:
+        def do() -> bool:
+            conn = self._conn
+            assert conn is not None
+            with conn:
+                cursor = conn.execute(
+                    "UPDATE portal_orders SET ad_id = ?, version = version + 1 "
+                    "WHERE id = ? AND version = ? AND ad_id IS NULL AND deleted_at IS NULL "
+                    "AND NOT EXISTS (SELECT 1 FROM portal_orders WHERE ads_account_id = ? "
+                    "AND ad_id = ? AND deleted_at IS NULL AND revoked_at IS NULL)",
+                    (ad_id, order_id, expected_version, account_id, ad_id),
+                )
+                return cursor.rowcount == 1
+
+        return await self._call(do)
+
     async def list_portal_orders(
         self,
         *,
         user_id: int | None = None,
         limit: int = 100,
         include_revoked: bool = False,
+        before_id: int | None = None,
+        reconciliation_only: bool = False,
     ) -> list[dict[str, Any]]:
         def do() -> list[dict[str, Any]]:
             assert self._conn is not None
@@ -4008,13 +4302,27 @@ class ChannelStore:
                 params.append(int(user_id))
             if not include_revoked:
                 clauses.append("o.revoked_at IS NULL")
+            if before_id is not None:
+                clauses.append("o.id < ?")
+                params.append(int(before_id))
+            if reconciliation_only:
+                clauses.append(
+                    "o.deleted_at IS NULL AND (o.status = 'reconciling' "
+                    "OR (o.status = 'creating' AND o.created_at <= ?) OR o.delete_state <> '' "
+                    "OR EXISTS (SELECT 1 FROM portal_budget_operations b WHERE b.order_id = o.id))"
+                )
+                params.append(
+                    (datetime.now(UTC) - timedelta(minutes=5)).isoformat(timespec="seconds")
+                )
             where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
             params.append(int(limit))
             rows = self._conn.execute(
                 "SELECT o.*, u.tg_user_id AS owner_tg_user_id, "
                 "u.username AS owner_username, "
                 "u.first_name AS owner_first_name, "
-                "u.last_name AS owner_last_name "
+                "u.last_name AS owner_last_name, "
+                "EXISTS (SELECT 1 FROM portal_budget_operations b WHERE b.order_id = o.id) "
+                "AS budget_pending "
                 "FROM portal_orders o JOIN portal_users u ON u.id = o.user_id "
                 f"{where} ORDER BY o.id DESC LIMIT ?",
                 tuple(params),
@@ -4022,6 +4330,63 @@ class ChannelStore:
             return [dict(row) for row in rows]
 
         return await self._call(do)
+
+    async def orders_due_for_sync(self, limit: int = 200) -> list[dict[str, Any]]:
+        def do() -> list[dict[str, Any]]:
+            assert self._conn is not None
+            return [
+                dict(row) for row in self._conn.execute(
+                    "SELECT * FROM portal_orders WHERE ad_id > 0 AND revoked_at IS NULL "
+                    "AND deleted_at IS NULL AND status NOT IN ('deleted', 'failed', 'revoked') "
+                    "ORDER BY COALESCE(sync_attempt_at, last_synced_at, ''), id LIMIT ?", (limit,),
+                )
+            ]
+
+        return await self._call(do)
+
+    async def portal_order_statistics(
+        self, user_id: int, fallback_factor: Decimal, active_statuses: set[str],
+    ) -> dict[str, Any]:
+        def do() -> dict[str, Any]:
+            assert self._conn is not None
+            placeholders = ", ".join("?" for _ in active_statuses)
+            totals = self._conn.execute(
+                "SELECT COUNT(*) AS order_count, "
+                f"COALESCE(SUM(status IN ({placeholders})), 0) AS active_count, "
+                "COALESCE(SUM(views), 0) AS views, COALESCE(SUM(clicks), 0) AS clicks, "
+                "COALESCE(SUM(opens), 0) AS opens "
+                "FROM portal_orders WHERE user_id = ? AND revoked_at IS NULL",
+                (*sorted(active_statuses), user_id),
+            ).fetchone()
+            budget_total = spent_total = Decimal("0")
+            for row in self._conn.execute(
+                "SELECT budget_input, spent_budget, pricing_factor, source FROM portal_orders "
+                "WHERE user_id = ? AND revoked_at IS NULL", (user_id,),
+            ):
+                budget = to_money(row["budget_input"])
+                factor = (
+                    Decimal("1") if row["source"] == "admin_share"
+                    else to_money(row["pricing_factor"] or "0")
+                )
+                spent = to_money(to_money(row["spent_budget"]) / (factor or fallback_factor))
+                budget_total += budget
+                spent_total += min(budget, spent)
+            return dict(totals) | {
+                "budget_total_ton": money_str(budget_total),
+                "spent_total_ton": money_str(spent_total),
+            }
+
+        return await self._call(do)
+
+    async def mark_portal_sync_attempt(self, order_id: int) -> None:
+        def do() -> None:
+            assert self._conn is not None
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE portal_orders SET sync_attempt_at = ? WHERE id = ?", (_now(), order_id)
+                )
+
+        await self._call(do)
 
     async def portal_account_loads(self) -> dict[str, int]:
         def do() -> dict[str, int]:

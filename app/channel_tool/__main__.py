@@ -125,7 +125,9 @@ def main() -> int:
             file=sys.stderr,
         )
 
-    uvicorn.run(app, host=host, port=port, log_level=settings.log_level.lower())
+    uvicorn.run(
+        app, host=host, port=port, log_level=settings.log_level.lower(), access_log=False
+    )
     return 0
 
 

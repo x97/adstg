@@ -36,6 +36,7 @@ from fastapi.responses import (
     FileResponse,
     HTMLResponse,
     JSONResponse,
+    PlainTextResponse,
     RedirectResponse,
     Response,
 )
@@ -323,7 +324,9 @@ def _session_token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-async def _set_auth_cookie(request: Request, response: Response) -> str:
+async def _set_auth_cookie(
+    request: Request, response: Response, *, actor: str = "password",
+) -> str:
     token = secrets.token_urlsafe(32)
     ttl = int(request.app.state.auth_ttl_seconds)
     expires_at = int(time.time()) + ttl
@@ -331,9 +334,9 @@ async def _set_auth_cookie(request: Request, response: Response) -> str:
     if store is None:
         # No local store (e.g. a fake manager in tests): fall back to
         # in-process sessions, which still work but do not survive restarts.
-        request.app.state.auth_tokens[token] = float(expires_at)
+        request.app.state.auth_tokens[token] = (float(expires_at), actor)
     else:
-        await store.create_web_session(_session_token_hash(token), expires_at)
+        await store.create_web_session(_session_token_hash(token), expires_at, actor=actor)
         with suppress(Exception):
             await store.delete_expired_web_sessions(int(time.time()))
     response.set_cookie(
@@ -354,12 +357,13 @@ async def _is_authenticated(request: Request) -> bool:
         return False
     # Sessions used to live only in memory; keep honoring any token created
     # that way during a rolling upgrade.
-    tokens: dict[str, float] = request.app.state.auth_tokens
+    tokens: dict[str, tuple[float, str]] = request.app.state.auth_tokens
     expires = tokens.get(token)
     if expires is not None:
-        if expires < time.time():
+        if expires[0] < time.time():
             tokens.pop(token, None)
             return False
+        request.state.admin_actor = expires[1]
         return True
     store = _session_store(request)
     if store is None:
@@ -373,7 +377,10 @@ async def _is_authenticated(request: Request) -> bool:
             "web_session_lookup_failed", error_type=type(exc).__name__
         )
         return False
-    return session is not None
+    if session is None:
+        return False
+    request.state.admin_actor = session.get("actor") or "legacy-session"
+    return True
 
 
 def _redact_error_text(exc: Exception) -> str:
@@ -769,12 +776,18 @@ def create_app(
     @app.middleware("http")
     async def auth_and_headers(request: Request, call_next):
         path = request.url.path
+        response: Response
         if (
+            settings.channel_tool_require_secure_transport and request.url.scheme != "https"
+            and path not in {"/health", "/healthz", "/livez", "/readyz"}
+        ):
+            response = PlainTextResponse("HTTPS required", status_code=403)
+        elif (
             path.startswith("/api/")
             and path not in _AUTH_EXEMPT_PATHS
             and not await _is_authenticated(request)
         ):
-            response: Response = JSONResponse(
+            response = JSONResponse(
                 status_code=401,
                 content={
                     "ok": False,
@@ -923,10 +936,7 @@ def create_app(
     async def serve_admin_index(request: Request) -> Response:
         if not await _is_authenticated(request):
             return RedirectResponse("/tgadmin/login", status_code=303)
-        return FileResponse(
-            _STATIC_DIR / "index.html",
-            media_type="text/html; charset=utf-8",
-        )
+        return render_page(_STATIC_DIR / "index.html")
 
     async def serve_admin_telegram_login(request: Request) -> Response:
         if await _is_authenticated(request):
@@ -1088,12 +1098,13 @@ def create_app(
     @app.get("/api/auth/telegram/start")
     async def telegram_login_start(request: Request) -> Response:
         try:
-            url = await request.app.state.telegram_login.start_url(request)
+            return await request.app.state.telegram_login.start_response(
+                request, "/api/auth/telegram/callback"
+            )
         except ToolError as exc:
             return RedirectResponse(
                 f"/tgadmin/login?telegram_error={exc.code}", status_code=303
             )
-        return RedirectResponse(url, status_code=303)
 
     @app.get("/api/auth/telegram/callback")
     async def telegram_login_callback(request: Request) -> Response:
@@ -1102,16 +1113,17 @@ def create_app(
         # decodes it and POSTs it to /complete. Query parameters are also
         # accepted for widget-style redirects.
         query = dict(request.query_params)
+        query.pop("state", None)
         if not query.get("hash"):
             return HTMLResponse(_TELEGRAM_CALLBACK_HTML)
         try:
-            user = await request.app.state.telegram_login.verify(query)
+            user = await request.app.state.telegram_login.complete_browser_login(request, query)
         except ToolError as exc:
             return RedirectResponse(
                 f"/tgadmin/login?telegram_error={exc.code}", status_code=303
             )
         response = RedirectResponse("/tgadmin", status_code=303)
-        await _set_auth_cookie(request, response)
+        await _set_auth_cookie(request, response, actor=f"telegram:{user['id']}")
         logger.info(
             "web_telegram_login",
             tg_user_id=user["id"],
@@ -1145,9 +1157,9 @@ def create_app(
                     status=400,
                 )
             data[str(key)] = text
-        user = await request.app.state.telegram_login.verify(data)
+        user = await request.app.state.telegram_login.complete_browser_login(request, data)
         response = JSONResponse({"ok": True, "data": {"id": user["id"]}})
-        await _set_auth_cookie(request, response)
+        await _set_auth_cookie(request, response, actor=f"telegram:{user['id']}")
         logger.info(
             "web_telegram_login",
             tg_user_id=user["id"],
@@ -1828,10 +1840,10 @@ def create_app(
             else None
         )
         if pricing_scale == "user":
-            factor = settings.portal_order_factor
+            factor = float(settings.portal_order_factor)
             if factor <= 0:
-                factor = 1
-            cpm = cpm * float(factor)
+                factor = 1.0
+            cpm *= factor
             initial_budget = initial_budget * float(factor)
         data = await _call(
             _ads_service(request).create_ad(
@@ -1874,6 +1886,13 @@ def create_app(
         request: Request, account_id: str, ad_id: int
     ) -> dict[str, Any]:
         await _ensure_ad_not_transferred(request, account_id, ad_id)
+        portal = getattr(request.app.state, "portal_service", None)
+        if portal is not None:
+            order_id = await portal.admin_paid_order_id(account_id, ad_id)
+            if order_id is not None:
+                raise ToolError(
+                    "ADS_PORTAL_ORDER", f"请从关联投流订单 #{order_id} 发起删除和退款", status=409,
+                )
         data = await _call(
             _ads_service(request).delete_ad(account_id, ad_id)
         )
@@ -1904,10 +1923,10 @@ def create_app(
         await _ensure_ad_not_transferred(request, account_id, ad_id)
         cpm = body.cpm
         if cpm is not None and body.pricing_scale == "user":
-            factor = settings.portal_order_factor
+            factor = float(settings.portal_order_factor)
             if factor <= 0:
-                factor = 1
-            cpm = cpm * float(factor)
+                factor = 1.0
+            cpm *= factor
         data = await _call(
             _ads_service(request).edit_ad(
                 account_id,
@@ -1929,6 +1948,13 @@ def create_app(
         body: AdsBudgetBody,
     ) -> dict[str, Any]:
         await _ensure_ad_not_transferred(request, account_id, ad_id)
+        portal = getattr(request.app.state, "portal_service", None)
+        if portal is not None:
+            order_id = await portal.admin_paid_order_id(account_id, ad_id)
+            if order_id is not None:
+                raise ToolError(
+                    "ADS_PORTAL_ORDER", f"请从关联投流订单 #{order_id} 追加预算", status=409,
+                )
         data = await _call(
             _ads_service(request).increase_ad_budget(
                 account_id,

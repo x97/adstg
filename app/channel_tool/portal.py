@@ -13,7 +13,9 @@ import asyncio
 import base64
 import json
 import re
+import sqlite3
 import uuid
+import weakref
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -22,7 +24,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import structlog
 
-from app.channel_tool.money import money_str, to_money
+from app.channel_tool.money import advertising_refund_limit, money_str, to_money
 from app.channel_tool.service import ToolError
 from app.channel_tool.store import (
     ChannelStore,
@@ -32,6 +34,7 @@ from app.channel_tool.store import (
 from app.config import Settings
 
 logger = structlog.get_logger(__name__)
+_FETCH_AD = object()
 
 _PORTAL_STATUS_LABELS = {
     "active": "投放中",
@@ -45,10 +48,12 @@ _PORTAL_STATUS_LABELS = {
     "deleted": "已删除",
     "failed": "创建失败",
     "creating": "创建中",
+    "reconciling": "待核对",
+    "unknown": "状态待确认",
     "revoked": "已收回",
 }
 
-_TERMINAL_STATUSES = {"deleted", "failed", "completed", "stopped", "revoked"}
+_TERMINAL_STATUSES = {"deleted", "failed", "revoked"}
 _ACTIVE_STATUSES = {"active", "paused", "in_review", "on_hold", "creating"}
 _IMAGE_MAX_BYTES = 12 * 1024 * 1024
 _PORTAL_AD_TITLE_MAX_BYTES = 128
@@ -155,6 +160,9 @@ class PortalService:
     ) -> None:
         self._settings = settings
         self._store = store
+        self._order_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
         self._ads = ads_service
         self._ai = ai_service
         self._recharge = recharge
@@ -308,6 +316,12 @@ class PortalService:
                 self._display_amount(row, row.get("remaining_budget")),
             )
         target_type = str(row.get("target_type") or "channels")
+        refund_estimate = None
+        if not shared and not row.get("deleted_at") and row.get("ad_id"):
+            if row.get("delete_state") == "withdrawn":
+                refund_estimate = row.get("delete_returned_budget")
+            elif status not in {"creating", "reconciling", "unknown"}:
+                refund_estimate = row.get("remaining_budget")
         try:
             target_config_raw = json.loads(
                 str(row.get("target_config") or "{}")
@@ -327,9 +341,7 @@ class PortalService:
             "link_id": row.get("link_id"),
             "target_type": target_type,
             "target_config": target_config_raw,
-            "target_channels": _split_channels(
-                str(row.get("target_channels") or "")
-            ),
+            "target_channels": _split_channels(str(row.get("target_channels") or "")),
             "cpm_input": money_str(row.get("cpm_input") or "0"),
             "budget_input": money_str(budget_input),
             "cpm_ordered": money_str(row.get("cpm_ordered") or "0"),
@@ -347,28 +359,28 @@ class PortalService:
             "is_active": status in _ACTIVE_STATUSES,
             "can_delete": not shared
             and status not in {"deleted", "revoked"}
+            and row.get("delete_state") != "withdrawing"
             and bool(row.get("ad_id")),
+            "estimated_refund_ton": (
+                money_str(min(to_money(refund_estimate), advertising_refund_limit(row)))
+                if refund_estimate is not None
+                else None
+            ),
             "can_remove_share": shared and status != "revoked",
             "can_copy": shared and bool(row.get("title") or row.get("text")),
             "can_add_budget": not shared
-            and status not in {"deleted", "revoked", "failed", "completed"}
+            and not row.get("delete_state")
+            and status
+            not in {"deleted", "revoked", "failed", "completed", "reconciling", "unknown"}
             and bool(row.get("ad_id")),
             "read_only": shared,
             "locked_content": bool(row.get("copy_of_order_id")),
             "shared": shared,
             "transferred": transferred,
-            "transfer_price_ton": money_str(
-                row.get("transfer_price_ton") or "0"
-            ),
-            "transfer_spent_ton": money_str(
-                row.get("transfer_spent_ton") or "0"
-            ),
-            "transfer_remaining_ton": money_str(
-                row.get("transfer_remaining_ton") or "0"
-            ),
-            "platform_subsidy_ton": money_str(
-                row.get("platform_subsidy_ton") or "0"
-            ),
+            "transfer_price_ton": money_str(row.get("transfer_price_ton") or "0"),
+            "transfer_spent_ton": money_str(row.get("transfer_spent_ton") or "0"),
+            "transfer_remaining_ton": money_str(row.get("transfer_remaining_ton") or "0"),
+            "platform_subsidy_ton": money_str(row.get("platform_subsidy_ton") or "0"),
             "transferred_at": row.get("transferred_at"),
             "hold_after_review": bool(row.get("hold_after_review")),
             "impression_frequency": row.get("impression_frequency"),
@@ -389,6 +401,9 @@ class PortalService:
                         str(row.get("target_channels") or "")
                     ),
                     "error": str(row.get("error") or ""),
+                    "delete_state": str(row.get("delete_state") or ""),
+                    "upstream_status": str(row.get("upstream_status") or ""),
+                    "budget_pending": bool(row.get("budget_pending")),
                     "shared_note": str(row.get("shared_note") or ""),
                     "pricing_factor": money_str(
                         row.get("pricing_factor") or "0"
@@ -480,11 +495,10 @@ class PortalService:
 
     async def dashboard(self, user_id: int) -> dict[str, Any]:
         user = await self._user(user_id)
-        all_orders = await self._store.list_portal_orders(
-            user_id=user_id, limit=100
+        stats = await self._store.portal_order_statistics(
+            user_id, self._factor(), _ACTIVE_STATUSES,
         )
-        stats = self._user_stats(all_orders)
-        orders = all_orders[:6]
+        orders = await self._store.list_portal_orders(user_id=user_id, limit=6)
         transactions = await self._store.list_portal_transactions(
             user_id,
             limit=6,
@@ -504,32 +518,6 @@ class PortalService:
             "recent_transactions": [
                 self._public_transaction(item) for item in transactions
             ],
-        }
-
-    def _user_stats(self, orders: list[dict[str, Any]]) -> dict[str, Any]:
-        budget_total = Decimal("0")
-        spent_total = Decimal("0")
-        views = clicks = opens = 0
-        active = 0
-        for order in orders:
-            budget_total += to_money(order.get("budget_input") or "0")
-            spent_total += min(
-                to_money(order.get("budget_input") or "0"),
-                self._display_amount(order, order.get("spent_budget")),
-            )
-            views += int(order.get("views") or 0)
-            clicks += int(order.get("clicks") or 0)
-            opens += int(order.get("opens") or 0)
-            if str(order.get("status") or "") in _ACTIVE_STATUSES:
-                active += 1
-        return {
-            "order_count": len(orders),
-            "active_count": active,
-            "budget_total_ton": money_str(budget_total),
-            "spent_total_ton": money_str(spent_total),
-            "views": views,
-            "clicks": clicks,
-            "opens": opens,
         }
 
     async def list_links(self, user_id: int) -> list[dict[str, Any]]:
@@ -1074,8 +1062,16 @@ class PortalService:
         show_userpic: bool = False,
         copy_of_order_id: int | None = None,
         is_paused: bool = False,
+        request_key: str | None = None,
     ) -> dict[str, Any]:
         user = await self._user(user_id)
+        if request_key:
+            existing = await self._store.portal_order_by_request(user_id, request_key)
+            if existing is not None:
+                return {
+                    "order": self._public_order(existing),
+                    "balance_ton": money_str(user["balance_ton"]),
+                }
         link = await self._store.get_portal_link(link_id)
         if link is None:
             raise ToolError("PORTAL_LINK_NOT_FOUND", "推广链接不存在", status=404)
@@ -1284,12 +1280,26 @@ class PortalService:
                 debit_amount=clean_budget,
                 debit_description=f"投流下单：{link.get('title') or '推广链接'}",
                 link_ad_limit=ad_limit,
+                request_key=request_key,
+                create_event_id=int(event["id"]),
             )
+        except sqlite3.IntegrityError:
+            await self._release_action(event)
+            existing = (
+                await self._store.portal_order_by_request(user_id, request_key)
+                if request_key
+                else None
+            )
+            if existing is None:
+                raise
+            current = await self._user(user_id)
+            return {
+                "order": self._public_order(existing),
+                "balance_ton": money_str(current["balance_ton"]),
+            }
         except InsufficientPortalBalance as exc:
             await self._release_action(event)
-            raise ToolError(
-                "PORTAL_BALANCE_LOW", str(exc), status=400
-            ) from None
+            raise ToolError("PORTAL_BALANCE_LOW", str(exc), status=400) from None
         except PortalLinkAdLimitExceeded as exc:
             await self._release_action(event)
             raise ToolError(
@@ -1301,16 +1311,6 @@ class PortalService:
             await self._release_action(event)
             raise
         order_id = int(order["id"])
-        try:
-            await self._store.attach_portal_action_order(
-                int(event["id"]), order_id
-            )
-        except Exception:  # noqa: BLE001 - the review still counts
-            logger.warning(
-                "portal_action_attach_failed",
-                event_id=event.get("id"),
-                order_id=order_id,
-            )
         try:
             created = await self._ads.create_ad(
                 account_id,
@@ -1328,48 +1328,39 @@ class PortalService:
                 show_userpic=bool(show_userpic and not photo_data),
                 impression_frequency=impression_frequency,
                 is_paused=is_paused,
-                submit_for_review=True,
+                submit_for_review=False,
             )
-        except Exception as exc:  # noqa: BLE001 - refund before re-raising
-            await self._release_action(event)
+        except Exception as exc:
             message = str(exc)[:500] or "Telegram Ads 创建失败"
-            await self._store.update_portal_order(
-                order_id,
-                status="failed",
-                error=message,
-            )
-            await self._safe_refund(
-                user_id,
-                clean_budget,
-                description=f"投流订单 #{order_id} 创建失败退款",
-            )
-            if isinstance(exc, ToolError):
+            if self._definitive_ads_rejection(exc):
+                await self._store.close_portal_order(
+                    order_id, refund=clean_budget, upstream_status="rejected",
+                    final_status="failed", reason=f"投流订单 #{order_id} 创建失败退款",
+                )
                 raise
-            raise ToolError(
-                "PORTAL_ORDER_FAILED",
-                f"创建投流失败：{message}",
-                status=502,
-            ) from None
-        photo_url = ""
-        photo = created.get("photo") if isinstance(created, dict) else None
-        if isinstance(photo, dict):
-            photo_url = str(photo.get("photo_url") or "")
-        status = self._local_status(created)
-        updated = await self._store.update_portal_order(
-            order_id,
-            ad_id=int(created.get("ad_id") or 0) or None,
-            status=status,
-            upstream_status=str(created.get("status") or ""),
-            spent_budget=money_str(created.get("spent_budget") or "0"),
-            remaining_budget=money_str(
-                created.get("remaining_budget") or "0"
-            ),
-            views=int(created.get("views") or 0),
-            clicks=int(created.get("clicks") or 0),
-            opens=int(created.get("opens") or 0),
-            photo_url=photo_url,
-            last_synced_at=_now(),
-        )
+            updated = await self._store.update_portal_order(
+                order_id, status="reconciling", error=message
+            )
+            logger.warning("portal_creation_needs_reconciliation", order_id=order_id)
+        else:
+            fields = self._ad_fields(created)
+            ad_id = int(created.get("ad_id") or 0)
+            fields["ad_id"] = ad_id or None
+            if not ad_id:
+                fields.update(status="reconciling", error="Telegram Ads 未返回广告 ID")
+            updated = await self._store.update_portal_order(order_id, **fields)
+            if ad_id and fields["status"] == "ready_for_review":
+                try:
+                    submitted = await self._ads.ad_action(account_id, ad_id, "submit_review")
+                except Exception:
+                    logger.warning("portal_submit_needs_refresh", order_id=order_id)
+                else:
+                    submitted_fields = self._ad_fields(submitted)
+                    if submitted_fields["status"] != "unknown":
+                        updated = await self._store.update_portal_order(
+                            order_id, expected_version=int((updated or order)["version"]),
+                            **submitted_fields,
+                        )
         refreshed = await self._store.get_portal_user(user_id) or user
         return {
             "order": self._public_order(updated or order),
@@ -1390,13 +1381,21 @@ class PortalService:
         target_channels: str = "",
         impression_frequency: int | None = None,
         is_paused: bool = False,
+        request_key: str | None = None,
     ) -> dict[str, Any]:
         """Copy a shared official ad into a user-owned order.
 
         The shared ad's text and image stay read-only; the user supplies their
         own promotion link, budget, CPM, target channels and frequency.
         """
-        await self._user(user_id)
+        user = await self._user(user_id)
+        if request_key:
+            existing = await self._store.portal_order_by_request(user_id, request_key)
+            if existing is not None:
+                return {
+                    "order": self._public_order(existing),
+                    "balance_ton": money_str(user["balance_ton"]),
+                }
         shared = await self._store.get_portal_order(shared_order_id)
         if (
             shared is None
@@ -1450,6 +1449,7 @@ class PortalService:
             show_userpic=not photo_data,
             copy_of_order_id=shared_order_id,
             is_paused=is_paused,
+            request_key=request_key,
         )
 
     async def add_order_budget(
@@ -1457,6 +1457,13 @@ class PortalService:
         user_id: int,
         order_id: int,
         budget: object,
+    ) -> dict[str, Any]:
+        lock = self._order_locks.setdefault(order_id, asyncio.Lock())
+        async with lock:
+            return await self._add_order_budget(user_id, order_id, budget)
+
+    async def _add_order_budget(
+        self, user_id: int, order_id: int, budget: object,
     ) -> dict[str, Any]:
         """Increase a portal order's total budget without re-reviewing it."""
         user = await self._user(user_id)
@@ -1477,10 +1484,12 @@ class PortalService:
             "failed",
             "revoked",
             "completed",
+            "reconciling",
+            "unknown",
         }:
             raise ToolError(
                 "PORTAL_ORDER_NOT_READY",
-                f"当前状态为「{_order_status_label(status)}」，该订单已结束，不能追加预算",
+                f"当前状态为「{_order_status_label(status)}」，不能追加预算",
                 status=409,
             )
         ad_id = int(order.get("ad_id") or 0)
@@ -1496,6 +1505,12 @@ class PortalService:
         new_budget = to_money(budget)
         old_budget = to_money(order.get("budget_input") or "0")
         delta = new_budget - old_budget
+        if delta == 0 and order.get("last_budget_operation_key"):
+            return {
+                "order": self._public_order(order),
+                "balance_ton": money_str(user["balance_ton"]),
+                "added_ton": money_str(order["last_budget_debit"]),
+            }
         if delta <= 0:
             raise ToolError(
                 "PORTAL_BUDGET_NOT_INCREASE",
@@ -1514,94 +1529,52 @@ class PortalService:
                 "追加后的总预算超出允许范围",
                 status=400,
             )
-        if to_money(user.get("balance_ton") or "0") < delta:
-            raise ToolError(
-                "PORTAL_BALANCE_LOW",
-                f"余额不足：追加预算需要 {money_str(delta)} TON",
-                status=400,
-            )
         factor = self._factor_for(order) or Decimal("1")
-        delta_ordered = to_money(delta * factor)
         try:
-            before = await self._ads.get_ad(account_id, ad_id)
-        except ToolError as exc:
-            if exc.code == "ADS_NOT_FOUND":
-                await self._close_missing_order(order)
-                raise ToolError(
-                    "PORTAL_ORDER_NOT_FOUND",
-                    "广告已不存在，订单已关闭",
-                    status=404,
-                ) from None
-            raise
-        if before is None:
-            await self._close_missing_order(order)
-            raise ToolError(
-                "PORTAL_ORDER_NOT_FOUND", "广告已不存在，订单已关闭", status=404
-            )
-        if str(before.get("status") or "") == "deleted":
-            await self._close_missing_order(
-                order, remaining=before.get("remaining_budget")
-            )
-            raise ToolError(
-                "PORTAL_ORDER_NOT_FOUND", "广告已不存在，订单已关闭", status=404
-            )
-        old_total = to_money(before.get("spent_budget") or "0") + to_money(
-            before.get("remaining_budget") or "0"
-        )
-        try:
-            await self._store.adjust_portal_balance(
-                user_id,
-                -delta,
-                kind="order",
-                description=f"投流订单 #{order_id} 追加预算",
+            change = await self._store.begin_portal_budget_change(
+                order_id, operation_key=f"portal-budget-{order_id}-{uuid.uuid4().hex}",
+                target=new_budget, factor=factor,
             )
         except InsufficientPortalBalance as exc:
             raise ToolError("PORTAL_BALANCE_LOW", str(exc), status=400) from None
-        idempotency_key = f"portal-budget-{order_id}-{uuid.uuid4().hex}"[:128]
+        if change is None or to_money(change["target_budget"]) != new_budget:
+            raise ToolError(
+                "PORTAL_BUDGET_CONFLICT", "预算已变更或有待核对的追加，请刷新订单", status=409
+            )
+        operation_key = str(change["operation_key"])
+        delta = to_money(change["debit"])
+        if not change["fresh"] and (
+            not change["created_at"]
+            or datetime.now(UTC) - datetime.fromisoformat(change["created_at"])
+            > timedelta(minutes=5)
+        ):
+            raise ToolError(
+                "PORTAL_BUDGET_PENDING", "预算追加需要人工核对，请联系管理员", status=409,
+            )
         try:
             ad = await self._ads.increase_ad_budget(
-                account_id,
-                ad_id,
-                float(delta_ordered),
-                idempotency_key=idempotency_key,
+                account_id, ad_id, float(to_money(change["upstream_delta"])),
+                idempotency_key=operation_key,
             )
-        except Exception as exc:  # noqa: BLE001 - verify before refunding
-            applied = False
-            try:
-                fetched = await self._ads.get_ad(account_id, ad_id)
-            except Exception:
-                fetched = None
-            if fetched is not None:
-                total = to_money(
-                    fetched.get("spent_budget") or "0"
-                ) + to_money(fetched.get("remaining_budget") or "0")
-                if total >= old_total + delta_ordered - to_money("0.000001"):
-                    ad = fetched
-                    applied = True
-                    logger.warning(
-                        "portal_budget_applied_after_error",
-                        order_id=order_id,
-                        error_type=type(exc).__name__,
-                    )
-            if not applied:
-                await self._safe_refund(
-                    user_id,
-                    delta,
-                    description=f"投流订单 #{order_id} 追加预算失败退款",
+        except Exception as exc:
+            if change["fresh"] and self._definitive_ads_rejection(exc):
+                await self._store.finish_portal_budget_change(
+                    order_id, operation_key, applied=False
                 )
-                if isinstance(exc, ToolError):
-                    raise
-                raise ToolError(
-                    "PORTAL_BUDGET_FAILED",
-                    f"追加预算失败：{str(exc)[:200]}",
-                    status=502,
-                ) from None
-        fields = self._ad_fields(ad)
-        fields["budget_input"] = money_str(new_budget)
-        fields["budget_ordered"] = money_str(
-            to_money(order.get("budget_ordered") or "0") + delta_ordered
+                raise
+            logger.warning("portal_budget_needs_reconciliation", order_id=order_id)
+            raise ToolError(
+                "PORTAL_BUDGET_PENDING", "预算追加待确认，请使用相同目标预算重试",
+                status=503,
+            ) from None
+        updated = await self._store.finish_portal_budget_change(
+            order_id, operation_key, applied=True
         )
-        updated = await self._store.update_portal_order(order_id, **fields)
+        fields = self._ad_fields(ad)
+        if updated is not None and fields["status"] != "unknown" and not updated["deleted_at"]:
+            updated = await self._store.update_portal_order(
+                order_id, expected_version=int(updated["version"]), **fields
+            )
         refreshed = await self._store.get_portal_user(user_id) or user
         return {
             "order": self._public_order(updated or order),
@@ -1612,13 +1585,21 @@ class PortalService:
     # ---- order sync ------------------------------------------------------
 
     @staticmethod
+    def _definitive_ads_rejection(exc: Exception) -> bool:
+        if not isinstance(exc, ToolError):
+            return False
+        if exc.code == "ADS_API_ERROR":
+            return bool((exc.details or {}).get("api_code"))
+        return exc.code == "ADS_RATE_LIMITED" or exc.status in {400, 401, 403, 404, 422}
+
+    @staticmethod
     def _local_status(ad: dict[str, Any]) -> str:
         status = str(ad.get("status") or "")
-        if status in {"declined", "deleted", "in_review", "ready_for_review"}:
-            return status
-        if ad.get("is_paused"):
+        if status not in _PORTAL_STATUS_LABELS:
+            return "unknown"
+        if status in {"active", "on_hold"} and ad.get("is_paused"):
             return "paused"
-        return status or "active"
+        return status
 
     def _ad_fields(self, ad: dict[str, Any]) -> dict[str, Any]:
         decline = ad.get("decline_reason")
@@ -1631,7 +1612,7 @@ class PortalService:
         photo_url = (
             str(photo.get("photo_url") or "") if isinstance(photo, dict) else ""
         )
-        return {
+        fields = {
             "status": self._local_status(ad),
             "upstream_status": str(ad.get("status") or ""),
             "impression_frequency": ad.get("impression_frequency"),
@@ -1644,30 +1625,38 @@ class PortalService:
             "photo_url": photo_url,
             "last_synced_at": _now(),
         }
+        if ad.get("budget_known") is False:
+            fields.pop("spent_budget")
+            fields.pop("remaining_budget")
+        return fields
 
-    async def _sync_one(self, order: dict[str, Any]) -> dict[str, Any]:
-        if self._ads is None:
+    async def _sync_one(
+        self, order: dict[str, Any], upstream_ad: Any = _FETCH_AD,
+    ) -> dict[str, Any]:
+        if self._ads is None or order.get("deleted_at") or order.get("revoked_at"):
             return order
-        if str(order.get("status") or "") in {"deleted", "failed", "revoked"}:
+        if str(order.get("status") or "") in _TERMINAL_STATUSES:
             return order
         ad_id = int(order.get("ad_id") or 0)
         account_id = str(order.get("ads_account_id") or "")
         if ad_id <= 0 or not account_id:
             return order
+        await self._store.mark_portal_sync_attempt(int(order["id"]))
         try:
-            ad = await self._ads.get_ad(account_id, ad_id)
+            ad = (
+                await self._ads.get_ad(account_id, ad_id)
+                if upstream_ad is _FETCH_AD
+                else upstream_ad
+            )
         except ToolError as exc:
             if exc.code == "ADS_NOT_FOUND":
                 return await self._close_missing_order(order)
+            logger.warning("portal_ads_sync_failed", order_id=order["id"], code=exc.code)
             return order
-        except Exception:  # noqa: BLE001 - keep the cached row on API errors
-            return order
-        if ad is None:
+        if ad is None or str(ad.get("status") or "") == "deleted":
             return await self._close_missing_order(order)
-        if str(ad.get("status") or "") == "deleted":
-            return await self._close_missing_order(
-                order, remaining=ad.get("remaining_budget")
-            )
+        if self._local_status(ad) == "unknown" or order.get("delete_state"):
+            return order
         fields = self._ad_fields(ad)
         if str(order.get("source") or "") == "admin_share":
             fields.update(
@@ -1690,7 +1679,8 @@ class PortalService:
                 logger.info(
                     "portal_hold_pause_applied", order_id=order.get("id")
                 )
-                fields = self._ad_fields(ad)
+                if self._local_status(ad) != "unknown":
+                    fields.update(self._ad_fields(ad))
         source = str(order.get("source") or "")
         if (
             source in {"admin_share", "admin_transfer"}
@@ -1712,95 +1702,31 @@ class PortalService:
             if promote_title:
                 fields["link_title"] = promote_title
         updated = await self._store.update_portal_order(
-            int(order["id"]), **fields
+            int(order["id"]), expected_version=int(order["version"]), **fields
         )
         return updated or order
 
-    async def _close_missing_order(
-        self, order: dict[str, Any], *, remaining: object = None
-    ) -> dict[str, Any]:
-        refund = Decimal("0")
-        if str(order.get("source") or "") in {"portal", "admin_transfer"}:
-            factor = self._factor_for(order) or Decimal("1")
-            raw_remaining = (
-                remaining
-                if remaining is not None
-                else order.get("remaining_budget") or "0"
+    async def _close_missing_order(self, order: dict[str, Any]) -> dict[str, Any]:
+        if str(order.get("source") or "") == "admin_share":
+            updated, _, _, _ = await self._store.close_portal_order(
+                int(order["id"]), upstream_status="missing",
+                expected_version=int(order["version"]),
             )
-            refund = min(
-                to_money(order.get("budget_input") or "0"),
-                to_money(to_money(raw_remaining) / factor),
-            )
-        updated, _user, transaction, actual = (
-            await self._store.close_portal_order(
-                int(order["id"]),
-                refund=refund,
-                upstream_status="missing",
-                reason=f"投流订单 #{order['id']} 上游删除退款",
-            )
-        )
-        if transaction is not None:
-            logger.warning(
-                "portal_order_upstream_missing",
-                order_id=order.get("id"),
-                ad_id=order.get("ad_id"),
-                ads_account_id=order.get("ads_account_id"),
-                refund=money_str(actual),
+        else:
+            updated = await self._store.update_portal_order(
+                int(order["id"]), expected_version=int(order["version"]),
+                status="reconciling", upstream_status="missing",
+                error="广告无法确认，剩余预算待核对",
             )
         return updated or order
-
-    async def sync_user_orders(
-        self, user_id: int, *, force: bool = False, max_age: float = 45.0
-    ) -> None:
-        orders = await self._store.list_portal_orders(
-            user_id=user_id, limit=100
-        )
-        now = datetime.now(UTC)
-        targets: list[dict[str, Any]] = []
-        for order in orders:
-            if str(order.get("status") or "") in _TERMINAL_STATUSES:
-                continue
-            if not order.get("ad_id"):
-                continue
-            last = str(order.get("last_synced_at") or "")
-            if not force and last:
-                try:
-                    synced_at = datetime.fromisoformat(last)
-                    if synced_at.tzinfo is None:
-                        synced_at = synced_at.replace(tzinfo=UTC)
-                    if now - synced_at < timedelta(seconds=max_age):
-                        continue
-                except ValueError:
-                    pass
-            targets.append(order)
-        if not targets:
-            return
-        semaphore = asyncio.Semaphore(3)
-
-        async def run(order: dict[str, Any]) -> None:
-            async with semaphore:
-                try:
-                    await self._sync_one(order)
-                except Exception:  # noqa: BLE001
-                    logger.debug(
-                        "portal_order_sync_failed", order_id=order.get("id")
-                    )
-
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(*(run(order) for order in targets[:25])),
-                timeout=10,
-            )
-        except TimeoutError:
-            logger.debug("portal_order_sync_timed_out", user_id=user_id)
 
     async def list_orders(
-        self, user_id: int, *, sync: bool = True
+        self, user_id: int, *, limit: int = 30, before_id: int | None = None,
     ) -> list[dict[str, Any]]:
         await self._user(user_id)
-        if sync:
-            await self.sync_user_orders(user_id)
-        rows = await self._store.list_portal_orders(user_id=user_id, limit=100)
+        rows = await self._store.list_portal_orders(
+            user_id=user_id, limit=limit, before_id=before_id,
+        )
         return [self._public_order(row) for row in rows]
 
     async def get_order(
@@ -1819,7 +1745,15 @@ class PortalService:
     async def order_action(
         self, user_id: int, order_id: int, action: str
     ) -> dict[str, Any]:
-        await self._user(user_id)
+        lock = self._order_locks.setdefault(order_id, asyncio.Lock())
+        async with lock:
+            return await self._order_action(user_id, order_id, action)
+
+    async def _order_action(
+        self, user_id: int, order_id: int, action: str, *, actor: str = "",
+    ) -> dict[str, Any]:
+        if not actor:
+            await self._user(user_id)
         order = await self._store.get_portal_order(order_id)
         if order is None or int(order["user_id"]) != int(user_id):
             raise ToolError("PORTAL_ORDER_NOT_FOUND", "投流订单不存在", status=404)
@@ -1848,6 +1782,11 @@ class PortalService:
             raise ToolError(
                 "PORTAL_ACTION_UNKNOWN", "不支持的投流操作", status=400
             )
+        if action != "delete" and (
+            order.get("deleted_at") or order.get("delete_state")
+            or order.get("status") in _TERMINAL_STATUSES | {"reconciling", "unknown"}
+        ):
+            raise ToolError("PORTAL_ORDER_NOT_READY", "订单状态暂不支持此操作", status=409)
         ad_id = int(order.get("ad_id") or 0)
         account_id = str(order.get("ads_account_id") or "")
         if ad_id <= 0 or not account_id:
@@ -1876,20 +1815,11 @@ class PortalService:
             except Exception:
                 await self._release_action(event)
                 raise
-            fields = {
-                "status": self._local_status(ad),
-                "upstream_status": str(ad.get("status") or ""),
-                "spent_budget": money_str(ad.get("spent_budget") or "0"),
-                "remaining_budget": money_str(
-                    ad.get("remaining_budget") or "0"
-                ),
-                "views": int(ad.get("views") or 0),
-                "clicks": int(ad.get("clicks") or 0),
-                "opens": int(ad.get("opens") or 0),
-                "last_synced_at": _now(),
-            }
-            if action == "resume":
-                fields["hold_after_review"] = 0
+            fields = self._ad_fields(ad)
+            if fields["status"] == "unknown":
+                fields = {}
+            if action in {"pause", "resume"}:
+                fields["hold_after_review"] = int(action == "pause")
             updated = await self._store.update_portal_order(
                 order_id, **fields
             )
@@ -1899,21 +1829,51 @@ class PortalService:
                 raise ToolError(
                     "PORTAL_ADS_UNAVAILABLE", "投流服务暂不可用", status=503
                 )
-            result = await self._ads.delete_ad(account_id, ad_id)
-            refund = Decimal("0")
-            if str(order.get("source") or "") in {"portal", "admin_transfer"}:
-                factor = self._factor_for(order) or Decimal("1")
-                returned = to_money(result.get("returned_budget") or "0")
-                refund = min(
-                    to_money(order.get("budget_input") or "0"),
-                    to_money(returned / factor),
+            claim = await self._store.begin_portal_order_delete(order_id)
+            if claim is None:
+                raise ToolError(
+                    "PORTAL_DELETE_PENDING", "订单有待确认的操作，请刷新或联系客服", status=409
                 )
+
+            async def withdrawing(amount: float) -> None:
+                await self._store.update_portal_order(
+                    order_id, delete_state="withdrawing", delete_attempt_budget=money_str(amount),
+                )
+
+            async def withdrawn(amount: float) -> None:
+                await self._store.update_portal_order(
+                    order_id, delete_state="withdrawn", delete_returned_budget=money_str(amount),
+                )
+
+            try:
+                result = await self._ads.delete_ad(
+                    account_id, ad_id,
+                    returned_budget=float(claim["delete_returned_budget"])
+                    if claim["delete_state"] == "withdrawn" else None,
+                    before_withdrawal=withdrawing, after_withdrawal=withdrawn,
+                )
+            except Exception as exc:
+                latest = await self._store.get_portal_order(order_id)
+                if latest and latest["delete_state"] == "checking":
+                    await self._store.update_portal_order(
+                        order_id, expected_version=int(latest["version"]), delete_state="",
+                    )
+                elif (
+                    latest and latest["delete_state"] == "withdrawing"
+                    and self._definitive_ads_rejection(exc)
+                ):
+                    await self._store.update_portal_order(
+                        order_id, expected_version=int(latest["version"]),
+                        delete_state="", delete_attempt_budget=None,
+                    )
+                raise
             updated, refreshed, _transaction, actual = (
                 await self._store.close_portal_order(
                     order_id,
-                    refund=refund,
+                    refund=result.get("returned_budget") or "0",
                     upstream_status="deleted",
                     reason=f"投流订单 #{order_id} 删除退款",
+                    actor=actor,
                 )
             )
             if updated is None:
@@ -1946,7 +1906,7 @@ class PortalService:
         order = await self._store.get_portal_order(order_id)
         if order is None or int(order["user_id"]) != int(user_id):
             raise ToolError("PORTAL_ORDER_NOT_FOUND", "投流订单不存在", status=404)
-        if order.get("revoked_at"):
+        if order.get("revoked_at") or order.get("deleted_at"):
             raise ToolError("PORTAL_ORDER_NOT_FOUND", "投流订单不存在", status=404)
         if str(order.get("source") or "") == "admin_share":
             raise ToolError(
@@ -1955,7 +1915,7 @@ class PortalService:
                 status=403,
             )
         status = str(order.get("status") or "")
-        if status == "in_review":
+        if status == "in_review" or order.get("delete_state"):
             raise ToolError(
                 "PORTAL_ORDER_IN_REVIEW",
                 "广告审核中，暂不能修改",
@@ -2108,11 +2068,9 @@ class PortalService:
         except Exception:
             await self._release_action(event)
             raise
-        fields: dict[str, Any] = {
-            "status": self._local_status(ad),
-            "upstream_status": str(ad.get("status") or ""),
-            "last_synced_at": _now(),
-        }
+        fields: dict[str, Any] = {}
+        if self._local_status(ad) != "unknown":
+            fields.update(self._ad_fields(ad))
         if clean_title is not None:
             fields["title"] = clean_title
         if clean_text is not None:
@@ -2155,6 +2113,7 @@ class PortalService:
         links = await self._store.list_portal_links()
         stats = await self._store.portal_admin_stats()
         orders = await self._store.list_portal_orders(limit=60)
+        pending = await self._store.list_portal_orders(limit=30, reconciliation_only=True)
         return {
             "users": [
                 self.public_user(row)
@@ -2164,6 +2123,7 @@ class PortalService:
             "links": [self._public_link(row) for row in links],
             "stats": stats,
             "recent_orders": [self._public_order(row, admin=True) for row in orders],
+            "reconciliation_orders": [self._public_order(row, admin=True) for row in pending],
             "config": await self.public_config(),
             "order_factor": money_str(self._factor()),
         }
@@ -2175,6 +2135,174 @@ class PortalService:
             user_id=user_id, limit=limit
         )
         return [self._public_order(row, admin=True) for row in rows]
+
+    async def admin_reconcile_order(
+        self, order_id: int, *, action: str, actor: str, note: str,
+        ad_id: int | None = None, returned_budget: str | None = None,
+    ) -> dict[str, Any]:
+        lock = self._order_locks.setdefault(order_id, asyncio.Lock())
+        async with lock:
+            return await self._admin_reconcile_order(
+                order_id, action=action, actor=actor, note=note,
+                ad_id=ad_id, returned_budget=returned_budget,
+            )
+
+    async def _admin_reconcile_order(
+        self, order_id: int, *, action: str, actor: str, note: str,
+        ad_id: int | None, returned_budget: str | None,
+    ) -> dict[str, Any]:
+        order = await self._store.get_portal_order(order_id)
+        if order is None or order.get("source") == "admin_share":
+            raise ToolError("PORTAL_ORDER_NOT_FOUND", "投流订单不存在", status=404)
+        if action in {"attach_ad", "refund_creation"} and not (
+            order["status"] == "reconciling"
+            or (
+                order["status"] == "creating"
+                and datetime.now(UTC) - datetime.fromisoformat(order["created_at"])
+                >= timedelta(minutes=5)
+            )
+        ):
+            raise ToolError(
+                "PORTAL_RECONCILIATION_CONFLICT", "订单当前未进入创建核对状态", status=409
+            )
+        change = await self._store.get_portal_budget_change(order_id)
+        if action in {"budget_applied", "budget_rejected"} and change:
+            updated = await self._store.finish_portal_budget_change(
+                order_id, str(change["operation_key"]), applied=action == "budget_applied",
+                actor=actor, note=note,
+            )
+        elif not change and action == "attach_ad" and ad_id and not order["ad_id"]:
+            if self._ads is None:
+                raise ToolError("PORTAL_ADS_UNAVAILABLE", "投流服务暂不可用", status=503)
+            account_id = str(order["ads_account_id"])
+            ad = await self._ads.get_ad(account_id, ad_id)
+            if (
+                ad is None or ad.get("title") != order["title"]
+                or ad.get("promote_url") != order["promote_url"]
+                or self._local_status(ad) in {"unknown", "deleted"}
+            ):
+                raise ToolError("PORTAL_AD_MISMATCH", "广告标题、链接或状态与订单不符", status=409)
+            if not await self._store.attach_reconciled_ad(
+                order_id,
+                account_id=account_id,
+                ad_id=ad_id,
+                expected_version=int(order["version"]),
+            ):
+                raise ToolError("PORTAL_AD_LINK_CONFLICT", "订单或广告已被关联，请刷新", status=409)
+            updated = await self._store.update_portal_order(
+                order_id, expected_version=int(order["version"]) + 1,
+                error=f"{actor}: {note}", **self._ad_fields(ad),
+            )
+        elif not change and action == "refund_creation" and not order["ad_id"]:
+            updated, _, _, _ = await self._store.close_portal_order(
+                order_id, refund=order["budget_input"], final_status="failed",
+                upstream_status="rejected", actor=actor, reason=note,
+                expected_version=int(order["version"]),
+            )
+        elif (
+            not change and action in {"close_deleted", "retry_withdrawal", "resume_deletion"}
+            and (order.get("delete_state") or order.get("upstream_status") == "missing")
+        ):
+            updated = await self._reconcile_delete(
+                order, action=action, actor=actor, note=note, returned_budget=returned_budget,
+            )
+        else:
+            raise ToolError(
+                "PORTAL_RECONCILIATION_CONFLICT", "订单当前不支持此核对操作", status=409
+            )
+        logger.info("portal_order_reconciled", order_id=order_id, actor=actor, action=action)
+        return self._public_order(updated or order, admin=True)
+
+    async def _reconcile_delete(
+        self, order: dict[str, Any], *, action: str, actor: str, note: str,
+        returned_budget: str | None,
+    ) -> dict[str, Any]:
+        if self._ads is None or not order["ad_id"] or order["deleted_at"] or order["revoked_at"]:
+            raise ToolError("PORTAL_RECONCILIATION_CONFLICT", "订单当前无法核对删除", status=409)
+        try:
+            ad = await self._ads.get_ad(str(order["ads_account_id"]), int(order["ad_id"]))
+        except ToolError as exc:
+            if exc.code != "ADS_NOT_FOUND" or (exc.details or {}).get("api_code") not in {
+                "AD_NOT_FOUND", "ADS_NOT_FOUND",
+            }:
+                raise
+            ad = None
+        absent = ad is None or ad.get("status") == "deleted"
+        order_id = int(order["id"])
+        version = int(order["version"])
+        if action == "close_deleted":
+            if not absent:
+                raise ToolError(
+                    "PORTAL_AD_STILL_EXISTS", "请完成 Telegram Ads 删除后再结算", status=409
+                )
+            refund = self._reconciled_refund(returned_budget)
+            if order["delete_state"] == "withdrawn" and refund != to_money(
+                order["delete_returned_budget"]
+            ):
+                raise ToolError(
+                    "PORTAL_REFUND_INVALID", "退款金额与已确认退回金额不一致", status=409
+                )
+            updated, _, _, _ = await self._store.close_portal_order(
+                order_id, refund=refund, actor=actor, reason=note, expected_version=version,
+            )
+            if updated and updated["deleted_at"]:
+                return updated
+        elif order["delete_state"] in {"checking", "withdrawing"} and not absent:
+            assert ad is not None
+            remaining = to_money(ad.get("remaining_budget"), default=Decimal("-1"))
+            attempted = order.get("delete_attempt_budget")
+            if ad.get("budget_known") is False or remaining < 0:
+                raise ToolError(
+                    "PORTAL_REFUND_INVALID", "Telegram Ads 剩余预算无法核实", status=409
+                )
+            if action == "retry_withdrawal":
+                if (
+                    order["delete_state"] == "withdrawing" and remaining == 0
+                    or attempted is not None and remaining != to_money(attempted)
+                ):
+                    raise ToolError(
+                        "PORTAL_REFUND_INVALID", "上游预算已变化，请核对退款流水", status=409
+                    )
+                delete_state, refund = "", Decimal("0")
+            else:
+                refund = self._reconciled_refund(returned_budget)
+                if (
+                    remaining != 0 or (order["delete_state"] == "withdrawing" and refund == 0)
+                    or (attempted is not None and refund > to_money(attempted))
+                ):
+                    raise ToolError("PORTAL_REFUND_INVALID", "退款金额与上游预算不符", status=409)
+                delete_state = "withdrawn"
+            updated = await self._store.update_portal_order(
+                order_id, expected_version=version, delete_state=delete_state,
+                delete_attempt_budget=None, delete_returned_budget=money_str(refund),
+                error=f"{actor}: {note}",
+            )
+            if (
+                updated
+                and updated["version"] == version + 1
+                and updated["delete_state"] == delete_state
+            ):
+                await self._order_action(int(order["user_id"]), order_id, "delete", actor=actor)
+                return await self._store.get_portal_order(order_id) or updated
+        raise ToolError(
+            "PORTAL_RECONCILIATION_CONFLICT", "订单状态已变化，请刷新后再核对", status=409
+        )
+
+    @staticmethod
+    def _reconciled_refund(returned_budget: str | None) -> Decimal:
+        refund = to_money(returned_budget, default=Decimal("-1"))
+        if refund < 0:
+            raise ToolError("PORTAL_REFUND_INVALID", "请输入上游实际退回的非负金额", status=400)
+        return refund
+
+    async def admin_rescan_recharge(self, order_id: int, *, actor: str) -> dict[str, Any]:
+        if self._recharge is None:
+            raise ToolError("RECHARGE_DISABLED", "自动充值暂未开放", status=400)
+        result = await self._recharge.rescan_order(order_id)
+        logger.info(
+            "portal_recharge_rescanned", order_id=order_id, actor=actor, status=result["status"]
+        )
+        return result
 
     async def admin_user_detail(self, user_id: int) -> dict[str, Any]:
         user = await self._store.get_portal_user(user_id)
@@ -2200,13 +2328,16 @@ class PortalService:
             ],
             "assigned_link_ids": sorted(assigned_ids),
             "orders": [self._public_order(row, admin=True) for row in orders],
+            "recharge_orders": await self._recharge.list_orders(user_id, limit=20)
+            if self._recharge is not None else [],
             "transactions": [
-                self._public_transaction(row) for row in transactions
+                {**self._public_transaction(row), "actor": row.get("actor") or ""}
+                for row in transactions
             ],
         }
 
     async def admin_adjust_balance(
-        self, user_id: int, amount: object, note: str = ""
+        self, user_id: int, amount: object, note: str = "", *, actor: str = "",
     ) -> dict[str, Any]:
         parsed = to_money(amount)
         if parsed == 0:
@@ -2220,8 +2351,9 @@ class PortalService:
             updated, transaction = await self._store.adjust_portal_balance(
                 user_id,
                 parsed,
-                kind="recharge" if parsed > 0 else "adjust",
+                kind="adjust",
                 description=(note or "管理员调整余额")[:500],
+                actor=actor,
             )
         except InsufficientPortalBalance as exc:
             raise ToolError(
@@ -2229,7 +2361,7 @@ class PortalService:
             ) from None
         return {
             "user": self.public_user(updated),
-            "transaction": self._public_transaction(transaction),
+            "transaction": {**self._public_transaction(transaction), "actor": actor},
         }
 
     async def admin_set_user_blocked(
@@ -2580,29 +2712,48 @@ class PortalService:
         return await self._store.delete_portal_link(link_id)
 
     async def admin_sync_all(self) -> int:
-        orders = await self._store.list_portal_orders(limit=500)
-        targets = [
-            order
-            for order in orders
-            if order.get("ad_id")
-            and str(order.get("status") or "") not in _TERMINAL_STATUSES
+        if self._ads is None:
+            return 0
+        orders = await self._store.orders_due_for_sync()
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for order in orders:
+            groups.setdefault(str(order["ads_account_id"]), []).append(order)
+        batches = [
+            (account, group[start:start + 20])
+            for account, group in groups.items()
+            for start in range(0, len(group), 20)
         ]
         semaphore = asyncio.Semaphore(4)
-        synced = 0
 
-        async def run(order: dict[str, Any]) -> None:
-            nonlocal synced
+        async def run(account: str, batch: list[dict[str, Any]]) -> int:
             async with semaphore:
+                for order in batch:
+                    await self._store.mark_portal_sync_attempt(int(order["id"]))
                 try:
-                    await self._sync_one(order)
-                    synced += 1
-                except Exception:  # noqa: BLE001
-                    logger.debug(
-                        "portal_admin_sync_failed", order_id=order.get("id")
+                    snapshot = await self._ads.get_ads_by_ids(
+                        account, list({int(order["ad_id"]) for order in batch}),
                     )
+                except Exception:
+                    logger.warning("portal_ad_batch_sync_failed", account_id=account)
+                    return 0
+                synced = 0
+                for order in batch:
+                    try:
+                        order_id = int(order["id"])
+                        lock = self._order_locks.setdefault(order_id, asyncio.Lock())
+                        async with lock:
+                            current = await self._store.get_portal_order(order_id)
+                            if current is None or current["version"] != order["version"]:
+                                continue
+                            row = await self._sync_one(current, snapshot.get(int(order["ad_id"])))
+                        synced += int(
+                            row["version"] != order["version"] and row["status"] != "reconciling"
+                        )
+                    except Exception:
+                        logger.warning("portal_ad_sync_failed", order_id=order["id"])
+                return synced
 
-        await asyncio.gather(*(run(order) for order in targets[:200]))
-        return synced
+        return sum(await asyncio.gather(*(run(account, batch) for account, batch in batches)))
 
     async def _ad_target_channels(
         self, account_id: str, ad_id: int
@@ -2901,6 +3052,7 @@ class PortalService:
         ad_id: int,
         user_id: int,
         note: str = "",
+        actor: str = "",
     ) -> dict[str, Any]:
         plan = await self._transfer_plan(account_id, ad_id, user_id)
         ad = plan["_ad"]
@@ -2960,6 +3112,7 @@ class PortalService:
                     f"仅支付剩余 {plan['transfer_price']}"
                 ),
                 allow_negative=True,
+                actor=actor,
             )
         except Exception as exc:  # noqa: BLE001 - map the unique-index race
             if "UNIQUE" in str(exc).upper():
@@ -3021,7 +3174,22 @@ class PortalService:
         row = await self._store.get_active_transfer_order(account_id, ad_id)
         return self._public_order(row, admin=True) if row else None
 
-    async def admin_revoke_share(self, order_id: int) -> dict[str, Any]:
+    async def admin_paid_order_id(self, account_id: str, ad_id: int) -> int | None:
+        return await self._store.portal_paid_order_for_ad(account_id, ad_id)
+
+    async def admin_delete_order(self, order_id: int, *, actor: str) -> dict[str, Any]:
+        order = await self._store.get_portal_order(order_id)
+        if order is None or order["source"] == "admin_share":
+            raise ToolError("PORTAL_ORDER_NOT_FOUND", "付费投流订单不存在", status=404)
+        lock = self._order_locks.setdefault(order_id, asyncio.Lock())
+        async with lock:
+            result = await self._order_action(
+                int(order["user_id"]), order_id, "delete", actor=actor
+            )
+        updated = await self._store.get_portal_order(order_id)
+        return {**result, "order": self._public_order(updated or order, admin=True)}
+
+    async def admin_revoke_share(self, order_id: int, *, actor: str = "") -> dict[str, Any]:
         order = await self._store.get_portal_order(order_id)
         if order is None:
             raise ToolError("PORTAL_ORDER_NOT_FOUND", "投流订单不存在", status=404)
@@ -3037,33 +3205,33 @@ class PortalService:
                 revoked_at=_now(),
             )
             return self._public_order(updated or order, admin=True)
-        remaining_up = to_money(order.get("remaining_budget") or "0")
-        if self._ads is not None:
-            account_id = str(order.get("ads_account_id") or "")
-            ad_id = int(order.get("ad_id") or 0)
-            if account_id and ad_id:
-                try:
-                    ad = await self._ads.get_ad(account_id, ad_id)
-                except Exception:  # noqa: BLE001 - keep the cached value
-                    ad = None
-                if ad is not None:
-                    remaining_up = to_money(ad.get("remaining_budget") or "0")
-        factor = self._factor_for(order) or Decimal("1")
-        refund = min(
-            to_money(order.get("budget_input") or "0"),
-            to_money(remaining_up / factor),
-        )
+        if self._ads is None or order.get("delete_state"):
+            raise ToolError("PORTAL_ORDER_NOT_READY", "订单状态待确认，暂不能收回", status=409)
+        ad = await self._ads.get_ad(str(order["ads_account_id"]), int(order["ad_id"] or 0))
+        if (
+            ad is None or self._local_status(ad) not in {"paused", "on_hold", "stopped", "declined"}
+            or ad.get("budget_known") is False or ad.get("remaining_budget") is None
+        ):
+            raise ToolError(
+                "PORTAL_ORDER_NOT_READY", "请确认投放已停止且剩余预算可核实", status=409
+            )
         updated, _user, _transaction, _actual = (
             await self._store.close_portal_order(
                 order_id,
-                refund=refund,
+                refund=ad["remaining_budget"],
                 upstream_status="revoked",
                 reason=f"管理员收回转让 #{order_id}，退还剩余预算",
                 final_status="revoked",
                 revoked=True,
+                actor=actor,
+                expected_version=int(order["version"]),
             )
         )
-        return self._public_order(updated or order, admin=True)
+        if updated is None or not updated.get("revoked_at"):
+            raise ToolError(
+                "PORTAL_ORDER_CONFLICT", "订单已变更或存在待确认预算，请刷新", status=409
+            )
+        return self._public_order(updated, admin=True)
 
     async def admin_order_photo(
         self, order_id: int

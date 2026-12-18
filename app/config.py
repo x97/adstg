@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     channel_tool_host: str = "127.0.0.1"
     channel_tool_port: int = Field(default=8090, ge=1, le=65535)
     channel_tool_public_url: str = ""
+    channel_tool_require_secure_transport: bool = False
     # When Telegram login is active, password login is disabled unless this
     # escape hatch is enabled (useful if Telegram becomes unreachable).
     channel_tool_password_login_always: bool = False

@@ -21,6 +21,10 @@ _RATE_LIMITED = {"RATE_LIMIT", "TOO_MANY_REQUESTS", "FLOOD_WAIT"}
 _FORBIDDEN = {"ACCESS_DENIED", "FORBIDDEN", "NOT_ENOUGH_RIGHTS"}
 _NOT_FOUND = {"NOT_FOUND", "ADS_NOT_FOUND", "AD_NOT_FOUND"}
 _MAIN_ACCOUNT_REQUIRED = {"MAIN_ACCOUNT_REQUIRED", "NOT_MAIN_ACCOUNT"}
+_UNCERTAIN_API_ERRORS = {
+    "IDEMPOTENT_REQUEST_IN_PROGRESS", "INTERNAL_ERROR", "INTERNAL_SERVER_ERROR",
+    "SERVER_ERROR", "TIMEOUT", "REQUEST_TIMEOUT", "GATEWAY_TIMEOUT", "SERVICE_UNAVAILABLE",
+}
 _CHANNEL_PHOTO_MAX_BYTES = 3 * 1024 * 1024
 _ALLOWED_PHOTO_TYPES = {
     "image/jpeg",
@@ -95,35 +99,44 @@ class AdsApiClient:
         try:
             payload = response.json()
         except ValueError:
-            raise ToolError(
-                "ADS_API_ERROR",
-                "Telegram Ads API 返回了无法解析的响应",
-                status=502,
-            ) from None
+            payload = None
 
-        if isinstance(payload, dict) and payload.get("ok") is True:
+        if response.is_success and isinstance(payload, dict) and payload.get("ok") is True:
             return payload.get("result")
 
-        code = ""
-        if isinstance(payload, dict):
-            code = str(payload.get("error") or "").strip().upper()
+        error = (
+            payload.get("error")
+            if isinstance(payload, dict) and payload.get("ok") is False
+            else None
+        )
+        code = error.strip().upper() if isinstance(error, str) else ""
+        if response.status_code == 429 or (
+            response.status_code < 500 and code in _RATE_LIMITED
+        ):
+            raw_wait = payload.get("retry_after") if isinstance(payload, dict) else None
+            if raw_wait is None:
+                raw_wait = response.headers.get("Retry-After", "")
+                raw_wait = int(raw_wait) if raw_wait.isdecimal() and len(raw_wait) <= 9 else None
+            raise ToolError(
+                "ADS_RATE_LIMITED",
+                "Telegram Ads API 请求过于频繁，请稍后重试",
+                status=429,
+                wait_seconds=int(raw_wait) if isinstance(raw_wait, (int, float)) else None,
+            )
+        if (
+            not code or response.status_code >= 500 or response.is_redirect
+            or response.status_code == 408 or code in _UNCERTAIN_API_ERRORS
+            or code.startswith(("IDEMPOTENT_", "IDEMPOTENCY_"))
+        ):
+            raise ToolError(
+                "ADS_RESPONSE_UNCERTAIN", "Telegram Ads API 未确认请求结果", status=502,
+                details={"api_code": code} if code else None,
+            )
         if code in _TOKEN_INVALID:
             raise ToolError(
                 "ADS_TOKEN_INVALID",
                 "Ads API token 无效或已失效，请重新生成后再添加",
                 status=401,
-            )
-        if code in _RATE_LIMITED:
-            retry_after = None
-            if isinstance(payload, dict):
-                raw_wait = payload.get("retry_after")
-                if isinstance(raw_wait, (int, float)):
-                    retry_after = int(raw_wait)
-            raise ToolError(
-                "ADS_RATE_LIMITED",
-                "Telegram Ads API 请求过于频繁，请稍后重试",
-                status=429,
-                wait_seconds=retry_after,
             )
         if code in _FORBIDDEN:
             raise ToolError(
@@ -138,7 +151,9 @@ class AdsApiClient:
                 status=400,
             )
         if code in _NOT_FOUND:
-            raise ToolError("ADS_NOT_FOUND", "广告或账号不存在", status=404)
+            raise ToolError(
+                "ADS_NOT_FOUND", "广告或账号不存在", status=404, details={"api_code": code}
+            )
         raise ToolError(
             "ADS_API_ERROR",
             f"Telegram Ads API 返回错误：{code or 'UNKNOWN'}",
@@ -473,32 +488,29 @@ class AdsApiClient:
     async def get_ad_by_id(
         self, token: str, account_id: str, ad_id: int
     ) -> dict[str, Any] | None:
+        return (await self.get_ads_by_ids(token, account_id, [ad_id])).get(ad_id)
+
+    async def get_ads_by_ids(
+        self, token: str, account_id: str, ad_ids: list[int]
+    ) -> dict[int, dict[str, Any]]:
         result = await self.call(
             token,
             "getAdsById",
             {
                 "account_id": account_id,
-                "ad_ids": [ad_id],
+                "ad_ids": ad_ids,
                 "return_target": False,
             },
         )
-        if isinstance(result, list):
-            for item in result:
-                if isinstance(item, dict) and _as_int(item.get("ad_id")) == ad_id:
-                    return item
-            return None
         if isinstance(result, dict):
-            ads = result.get("ads")
-            if isinstance(ads, list):
-                for item in ads:
-                    if (
-                        isinstance(item, dict)
-                        and _as_int(item.get("ad_id")) == ad_id
-                    ):
-                        return item
-            if _as_int(result.get("ad_id")) == ad_id:
-                return result
-        return None
+            result = [result] if "ad_id" in result else result.get("ads")
+        if not isinstance(result, list) or any(
+            not isinstance(ad, dict) or _as_int(ad.get("ad_id")) <= 0 for ad in result
+        ):
+            raise ToolError(
+                "ADS_INVALID_RESPONSE", "Telegram Ads 未返回有效广告列表", status=502
+            )
+        return {_as_int(ad["ad_id"]): ad for ad in result}
 
     async def get_ad_target_channels(
         self, token: str, account_id: str, ad_id: int
@@ -554,6 +566,8 @@ class AdsApiClient:
                 "return_target": False,
             },
         )
+        if isinstance(result, dict) and isinstance(result.get("ad"), dict):
+            return result["ad"]
         return result if isinstance(result, dict) else {}
 
     async def increase_ad_budget(

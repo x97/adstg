@@ -10,6 +10,7 @@ never exposed to portal users.
 from __future__ import annotations
 
 import hashlib
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
@@ -27,6 +28,7 @@ logger = structlog.get_logger(__name__)
 _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _RATE_QUANT = Decimal("0.000001")
 _DEFAULT_PRESETS = ("10", "20", "50", "100", "300")
+_TRANSFER_TOPIC = "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
 Notifier = Callable[[int, str], Awaitable[None]]
 
@@ -49,6 +51,15 @@ def is_valid_tron_address(value: str) -> bool:
     payload, checksum = raw[:21], raw[21:]
     expected = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
     return checksum == expected
+
+
+def _tron_hex(address: str) -> str:
+    if not is_valid_tron_address(address):
+        return ""
+    number = 0
+    for char in address:
+        number = number * 58 + _B58_ALPHABET.index(char)
+    return number.to_bytes(25, "big")[1:21].hex()
 
 
 def parse_wallet_addresses(value: str) -> list[str]:
@@ -98,6 +109,7 @@ class RechargeService:
             str(getattr(settings, "recharge_wallet_address", "") or "")
         )
         self._client: httpx.AsyncClient | None = None
+        self._last_full_scan: float | None = None
 
     # ---- lifecycle / configuration --------------------------------------
 
@@ -275,7 +287,7 @@ class RechargeService:
             "rate_ton_per_usdt": str(row["rate_ton_per_usdt"]),
             "ton_amount": money_str(row["ton_amount"]),
             "status": str(row["status"]),
-            "txid": str(row.get("txid") or ""),
+            "txid": str(row.get("chain_txid") or row.get("txid") or ""),
             "expires_at": row.get("expires_at"),
             "created_at": row.get("created_at"),
             "paid_at": row.get("paid_at"),
@@ -372,13 +384,58 @@ class RechargeService:
 
     # ---- TronGrid polling / settlement ----------------------------------
 
+    def _trongrid(self) -> tuple[str, dict[str, str]]:
+        base = str(self._settings.trongrid_api_base or "https://api.trongrid.io").rstrip("/")
+        key = self._settings.trongrid_api_key.get_secret_value().strip()
+        return base, {"TRON-PRO-API-KEY": key} if key else {}
+
+    async def _confirmed_event_index(
+        self, txid: str, tx: dict[str, Any], amount: Decimal
+    ) -> int | None:
+        base, headers = self._trongrid()
+        response = await self._http().post(
+            f"{base}/walletsolidity/gettransactioninfobyid", headers=headers, json={"value": txid},
+        )
+        response.raise_for_status()
+        receipt = response.json()
+        execution = receipt.get("receipt") if isinstance(receipt, dict) else None
+        if (
+            not isinstance(receipt, dict) or receipt.get("id") != txid
+            or receipt.get("result") == "FAILED"
+            or not isinstance(execution, dict) or execution.get("result") != "SUCCESS"
+            or receipt.get("blockTimeStamp") != tx.get("block_timestamp")
+        ):
+            return None
+        contract = _tron_hex(str(self._settings.recharge_usdt_contract))
+        sender = _tron_hex(str(tx.get("from") or ""))
+        recipient = _tron_hex(str(tx.get("to") or ""))
+        if not (contract and sender and recipient):
+            return None
+        logs = receipt.get("log")
+        if not isinstance(logs, list):
+            return None
+        for index, log in enumerate(logs):
+            if not isinstance(log, dict) or str(log.get("address")).lower() != contract:
+                continue
+            topics = log.get("topics")
+            if not isinstance(topics, list) or len(topics) != 3:
+                continue
+            try:
+                if (
+                    str(topics[0]).lower() == _TRANSFER_TOPIC
+                    and str(topics[1]).lower() == sender.zfill(64)
+                    and str(topics[2]).lower() == recipient.zfill(64)
+                    and int(str(log.get("data")), 16) == amount
+                ):
+                    return index
+            except ValueError:
+                continue
+        return None
+
     async def _fetch_wallet_transactions(
-        self, wallet: str, min_timestamp_ms: int
+        self, wallet: str, min_timestamp_ms: int, max_timestamp_ms: int | None = None,
     ) -> list[dict[str, Any]]:
-        base = str(
-            getattr(self._settings, "trongrid_api_base", "")
-            or "https://api.trongrid.io"
-        ).rstrip("/")
+        base, headers = self._trongrid()
         url = f"{base}/v1/accounts/{wallet}/transactions/trc20"
         params: dict[str, Any] = {
             "only_to": "true",
@@ -387,18 +444,11 @@ class RechargeService:
             "min_timestamp": int(min_timestamp_ms),
             "contract_address": str(self._settings.recharge_usdt_contract),
         }
-        headers: dict[str, str] = {}
-        raw_key = getattr(self._settings, "trongrid_api_key", "")
-        key = (
-            raw_key.get_secret_value()
-            if hasattr(raw_key, "get_secret_value")
-            else str(raw_key or "")
-        ).strip()
-        if key:
-            headers["TRON-PRO-API-KEY"] = key
+        params["max_timestamp"] = max_timestamp_ms or int(time.time() * 1000)
         results: list[dict[str, Any]] = []
         fingerprint: str | None = None
-        for _ in range(10):
+        seen_cursors: set[str] = set()
+        while True:
             if fingerprint:
                 params["fingerprint"] = fingerprint
             response = await self._http().get(
@@ -420,6 +470,9 @@ class RechargeService:
             )
             if not fingerprint or not data:
                 break
+            if fingerprint in seen_cursors:
+                raise RuntimeError("trongrid repeated a pagination cursor")
+            seen_cursors.add(fingerprint)
         return results
 
     async def _try_settle(
@@ -451,30 +504,50 @@ class RechargeService:
             decimals = int(raw_decimals)
             value = Decimal(str(tx.get("value")))
             block_ts = int(tx.get("block_timestamp") or 0)
+            raw_index = tx.get("event_index")
+            event_index = int(raw_index) if raw_index is not None else None
         except (InvalidOperation, TypeError, ValueError):
             return None
-        if decimals < 0 or decimals > 18 or block_ts <= 0:
+        if (
+            decimals != 6 or not value.is_finite() or value <= 0
+            or value != value.to_integral_value() or block_ts <= 0
+            or (event_index is not None and event_index < 0)
+        ):
             return None
         real_amount = value / (Decimal(10) ** decimals)
         tx_time = datetime.fromtimestamp(block_ts / 1000, tz=UTC)
+        matches = []
         for order in orders:
             if str(order.get("wallet_address") or "") != wallet:
                 continue
-            if str(order.get("status") or "") != "pending":
+            if str(order.get("status") or "") not in {"pending", "expired"}:
                 continue
             try:
                 pay_amount = Decimal(str(order.get("pay_amount_usdt")))
                 created = _parse_iso(order.get("created_at"))
+                expires = _parse_iso(order.get("expires_at"))
             except (InvalidOperation, TypeError, ValueError):
                 continue
             if real_amount != pay_amount:
                 continue
-            if tx_time < created:
+            if not created <= tx_time < expires:
                 continue
+            matches.append(order)
+        if not matches:
+            return None
+        if len(matches) > 1:
+            logger.warning("recharge_transfer_needs_reconciliation", txid=txid)
+            return None
+        if event_index is None:
+            event_index = await self._confirmed_event_index(txid, tx, value)
+            if event_index is None:
+                return None
+        for order in matches:
             settled, transaction, user = (
                 await self._store.settle_portal_recharge_order(
                     int(order["id"]),
                     txid=txid,
+                    event_index=event_index,
                     from_address=str(tx.get("from") or ""),
                     paid_at=tx_time.isoformat(timespec="seconds"),
                 )
@@ -495,6 +568,22 @@ class RechargeService:
                 "user": user,
             }
         return None
+
+    async def rescan_order(self, order_id: int) -> dict[str, Any]:
+        order = await self._store.get_portal_recharge_order(order_id)
+        if order is None:
+            raise ToolError("RECHARGE_ORDER_NOT_FOUND", "充值订单不存在", status=404)
+        if order["status"] == "paid":
+            return self._public_order(order, admin=True)
+        start = int(_parse_iso(order["created_at"]).timestamp() * 1000)
+        end = int(_parse_iso(order["expires_at"]).timestamp() * 1000)
+        wallet = str(order["wallet_address"])
+        transactions = await self._fetch_wallet_transactions(wallet, start, end)
+        for tx in transactions:
+            if await self._try_settle(wallet, [order], tx):
+                break
+        resolved = await self._store.get_portal_recharge_order(order_id)
+        return self._public_order(resolved or order, admin=True)
 
     async def _notify_settled(
         self,
@@ -528,15 +617,23 @@ class RechargeService:
         if not self.enabled:
             return []
         await self._store.expire_portal_recharge_orders()
-        pending = await self._store.list_pending_portal_recharge_orders()
+        tick = time.monotonic()
+        full_scan = self._last_full_scan is None or tick - self._last_full_scan >= 300
+        confirmed_since = datetime.now(UTC) - (
+            timedelta(hours=24) if full_scan else timedelta(minutes=5)
+        )
+        pending = await self._store.list_pending_portal_recharge_orders(
+            confirmed_since=confirmed_since.isoformat(timespec="seconds")
+        )
         if not pending:
             return []
         orders_by_wallet: dict[str, list[dict[str, Any]]] = {}
         for order in pending:
             wallet = str(order.get("wallet_address") or "")
-            if wallet in self._wallets:
+            if is_valid_tron_address(wallet):
                 orders_by_wallet.setdefault(wallet, []).append(order)
         settled: list[dict[str, Any]] = []
+        scan_failed = False
         for wallet, orders in orders_by_wallet.items():
             earliest = min(
                 _parse_iso(order["created_at"]) for order in orders
@@ -549,6 +646,7 @@ class RechargeService:
                     wallet, min_timestamp_ms
                 )
             except Exception as exc:  # noqa: BLE001 - retry next tick
+                scan_failed = True
                 logger.warning(
                     "recharge_trongrid_failed",
                     error_type=type(exc).__name__,
@@ -558,9 +656,16 @@ class RechargeService:
                 key=lambda item: int(item.get("block_timestamp") or 0)
             )
             for tx in transactions:
-                result = await self._try_settle(wallet, orders, tx)
+                try:
+                    result = await self._try_settle(wallet, orders, tx)
+                except (httpx.HTTPError, ValueError) as exc:
+                    scan_failed = True
+                    logger.warning("recharge_receipt_lookup_failed", error_type=type(exc).__name__)
+                    continue
                 if result is not None:
                     settled.append(result)
+        if full_scan and not scan_failed:
+            self._last_full_scan = tick
         return settled
 
     async def tick(self) -> None:

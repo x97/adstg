@@ -18,6 +18,9 @@ _STATIC_DIR = Path(__file__).resolve().parent / "static"
 # Bump when the asset URL/rendering scheme changes, so open pages pick it up.
 _ASSET_VERSION_SCHEMA = "path-v1"
 _VERSION_FILES = (
+    "index.html",
+    "style.css",
+    "app.js",
     "landing.html",
     "landing.css",
     "landing.js",
@@ -31,6 +34,8 @@ _VERSION_FILES = (
 )
 _VERSIONED_FILENAMES = frozenset(
     {
+        "style.css",
+        "app.js",
         "landing.css",
         "landing.js",
         "portal.css",

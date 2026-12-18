@@ -1806,3 +1806,64 @@ async def test_ads_api_client_reads_ad_target_channels() -> None:
         ]
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected_code"),
+    [
+        (200, {"ok": False, "error": "INVALID_TARGET"}, "ADS_API_ERROR"),
+        (400, {"ok": False, "error": "INVALID_IMAGE"}, "ADS_API_ERROR"),
+        (429, b"rate limited", "ADS_RATE_LIMITED"),
+        (200, {"ok": False, "error": "FLOOD_WAIT", "retry_after": 15}, "ADS_RATE_LIMITED"),
+        (200, {"ok": False}, "ADS_RESPONSE_UNCERTAIN"),
+        (200, b"<html>", "ADS_RESPONSE_UNCERTAIN"),
+        (504, {"ok": False, "error": "GATEWAY_TIMEOUT"}, "ADS_RESPONSE_UNCERTAIN"),
+        (200, {"ok": False, "error": "IDEMPOTENT_REQUEST_IN_PROGRESS"}, "ADS_RESPONSE_UNCERTAIN"),
+    ],
+)
+async def test_ads_mutation_distinguishes_explicit_errors_from_uncertain_responses(
+    status: int, body: dict[str, Any] | bytes, expected_code: str,
+) -> None:
+    def serve(_: httpx.Request) -> httpx.Response:
+        if isinstance(body, bytes):
+            return httpx.Response(status, content=body)
+        return httpx.Response(status, json=body)
+
+    client = _client(serve)
+    try:
+        with pytest.raises(ToolError) as error:
+            await client.decrease_ad_budget("token", "acc", 1, 10)
+        assert error.value.code == expected_code
+        if isinstance(body, dict) and "retry_after" in body:
+            assert error.value.wait_seconds == body["retry_after"]
+    finally:
+        await client.close()
+
+
+async def test_ads_service_preserves_withdrawal_retry_status(tmp_path: Any) -> None:
+    class RateLimitedAdsApi(FakeAdsApi):
+        async def decrease_ad_budget(
+            self, token: str, account_id: str, ad_id: int, amount: float,
+        ) -> dict[str, Any]:
+            raise ToolError("ADS_RATE_LIMITED", "rate limited", status=429, wait_seconds=12)
+
+    store = ChannelStore(str(tmp_path / "ads.db"))
+    await store.init()
+    api = RateLimitedAdsApi()
+    service = AdsService(_settings(tmp_path), store, api, cache_seconds=0)
+    attempts: list[float] = []
+
+    async def before_withdrawal(amount: float) -> None:
+        attempts.append(amount)
+
+    try:
+        await service.add_token("main", "Main")
+        with pytest.raises(ToolError) as error:
+            await service.delete_ad("acc-related", 20, before_withdrawal=before_withdrawal)
+        assert attempts == [5]
+        assert error.value.code == "ADS_RATE_LIMITED"
+        assert error.value.wait_seconds == 12
+        assert ("delete", "acc-related", 20) not in api.calls
+    finally:
+        await service.close()
+        await store.close()

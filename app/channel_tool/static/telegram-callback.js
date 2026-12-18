@@ -39,7 +39,9 @@
     }
 
     try {
-      const response = await fetch("/api/auth/telegram/complete", {
+      const response = await fetch("/api/auth/telegram/complete?" + new URLSearchParams({
+        state: new URLSearchParams(location.search).get("state") || "",
+      }), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ data: payload }),

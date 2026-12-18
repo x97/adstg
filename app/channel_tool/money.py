@@ -6,6 +6,7 @@ binary floating point.  Gram (formerly Toncoin) is used 1:1 with TON.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 
 _MONEY_QUANT = Decimal("0.000000001")
@@ -23,7 +24,10 @@ def to_money(value: object, *, default: Decimal = _ZERO) -> Decimal:
             return default
     if not parsed.is_finite():
         return default
-    return parsed.quantize(_MONEY_QUANT, rounding=ROUND_DOWN)
+    try:
+        return parsed.quantize(_MONEY_QUANT, rounding=ROUND_DOWN)
+    except InvalidOperation:
+        return default
 
 
 def money_str(value: object, *, default: Decimal = _ZERO) -> str:
@@ -42,3 +46,10 @@ def money_float(value: object) -> float:
 
 def is_positive(value: object) -> bool:
     return to_money(value) > 0
+
+
+def advertising_refund_limit(order: Mapping[str, object]) -> Decimal:
+    funded = to_money(order.get("budget_input"))
+    if order.get("source") == "admin_transfer":
+        funded -= to_money(order.get("platform_subsidy_ton"))
+    return max(funded, _ZERO)

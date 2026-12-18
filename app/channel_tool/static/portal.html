@@ -733,6 +733,7 @@
         <button type="button" class="orders-filter-btn" data-order-filter="ended">已结束</button>
       </div>
       <div id="orders-list" class="orders-list"></div>
+      <button type="button" id="orders-more" class="portal-btn secondary" hidden>加载更多订单</button>
       <div id="orders-empty" class="portal-empty-card" hidden>
         <span class="empty-icon">✦</span>
         <h2>还没有投流订单</h2>
@@ -1029,7 +1030,6 @@
   <div id="portal-toast" class="portal-toast" role="status" aria-live="polite" hidden></div>
   <div id="portal-tooltip" class="portal-tooltip" role="tooltip" hidden></div>
 
-  <script src="/telegram-web-app.js" defer></script>
-  <script src="/portal.js" defer></script>
+  <script id="portal-script" src="/portal.js" data-src="/telegram-web-app.js" defer></script>
 </body>
 </html>

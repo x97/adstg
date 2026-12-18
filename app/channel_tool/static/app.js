@@ -2731,8 +2731,7 @@ async function clearTelegramLoginToken() {
 
 async function boot() {
   try {
-    await loadAccounts();
-    await loadChannels(true);
+    await Promise.all([loadAccounts(), loadChannels(true)]);
     state.viewLoaded.channels = true;
     if (
       state.accounts.some((account) => account.status === "authorized") &&
@@ -8741,6 +8740,11 @@ function renderPortalAdminOrders() {
     container.append(makeEl("p", "muted", "还没有用户投流订单。"));
     return;
   }
+  const pending = state.portalAdmin?.reconciliation_orders || [];
+  if (pending.length) {
+    container.append(makeEl("h3", null, "待核对订单"));
+    for (const order of pending) container.append(renderAdminOrderCard(order));
+  }
   const table = makeEl("table", "data-table");
   const thead = document.createElement("thead");
   const headRow = document.createElement("tr");
@@ -9024,7 +9028,34 @@ async function openPortalUserOrders(user) {
         body.append(renderAdminOrderCard(order));
       }
     }
-    $("portal-orders-dialog").showModal();
+    if (detail.recharge_orders?.length) {
+      body.append(makeEl("h3", null, "最近充值"));
+      for (const recharge of detail.recharge_orders) {
+        const row = makeEl("div", "toolbar-row");
+        row.append(makeEl("span", null,
+          `#${recharge.id} · ${recharge.pay_amount_usdt} USDT · ${recharge.status === "paid" ? "已入账" : "未入账"}`
+        ));
+        if (recharge.status !== "paid") {
+          const button = makeEl("button", "ghost small", "补查链上记录");
+          button.type = "button";
+          button.addEventListener("click", async () => {
+            button.disabled = true;
+            try {
+              const updated = await api(`/api/admin/portal/recharge/orders/${recharge.id}/rescan`, { method: "POST" });
+              toast(updated.status === "paid" ? "已确认到账" : "未找到匹配的已确认转账");
+              await openPortalUserOrders(user);
+            } catch (error) {
+              toast(error.message, "error");
+            } finally {
+              button.disabled = false;
+            }
+          });
+          row.append(button);
+        }
+        body.append(row);
+      }
+    }
+    if (!$("portal-orders-dialog").open) $("portal-orders-dialog").showModal();
   } catch (error) {
     toast(error.message, "error");
   }
@@ -9245,7 +9276,86 @@ function showPortalOrderDetail(order) {
   }
   if (order.error) body.append(makeEl("p", "danger-text", `错误：${order.error}`));
   if (order.shared_note) body.append(makeEl("p", "muted", `共享备注：${order.shared_note}`));
-  $("portal-orders-dialog").showModal();
+  const recovery = document.createElement("form");
+  recovery.className = "toolbar-row";
+  const actions = document.createElement("select");
+  if (order.budget_pending) {
+    actions.add(new Option("确认预算已追加", "budget_applied"));
+    actions.add(new Option("确认追加未生效并退款", "budget_rejected"));
+  } else if (["creating", "reconciling"].includes(order.status) && !order.ad_id) {
+    actions.add(new Option("关联已创建的广告", "attach_ad"));
+    actions.add(new Option("确认广告未创建并退款", "refund_creation"));
+  } else if (order.delete_state || order.upstream_status === "missing") {
+    if (["checking", "withdrawing"].includes(order.delete_state)) {
+      actions.add(new Option("确认退回未执行，重新删除", "retry_withdrawal"));
+      actions.add(new Option("确认预算已退回，继续删除", "resume_deletion"));
+    }
+    actions.add(new Option("确认广告已删除并结算退款", "close_deleted"));
+  }
+  if (actions.options.length && !["deleted", "failed", "revoked"].includes(order.status)) {
+    const value = document.createElement("input");
+    value.type = "number";
+    value.step = "any";
+    value.min = "0";
+    const note = document.createElement("input");
+    note.placeholder = "核对依据或流水号";
+    note.title = "核对依据或流水号";
+    note.required = true;
+    note.minLength = 4;
+    note.maxLength = 500;
+    const syncValue = () => {
+      value.hidden = !["attach_ad", "close_deleted", "resume_deletion"].includes(actions.value);
+      value.required = !value.hidden;
+      value.placeholder = actions.value === "attach_ad" ? "Telegram Ads 广告 ID" : "上游实际退回预算";
+      value.title = value.placeholder;
+    };
+    actions.addEventListener("change", syncValue);
+    syncValue();
+    const submit = makeEl("button", "ghost small", "确认核对结果");
+    submit.type = "submit";
+    recovery.append(actions, value, note, submit);
+    recovery.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!window.confirm("确认已核对 Telegram Ads 后提交这笔订单的处理结果？")) return;
+      submit.disabled = true;
+      try {
+        const data = {
+          action: actions.value, note: note.value.trim(),
+          ad_id: actions.value === "attach_ad" ? Number(value.value) : null,
+          returned_budget: ["close_deleted", "resume_deletion"].includes(actions.value) ? value.value : null,
+        };
+        const updated = await api(`/api/admin/portal/orders/${order.id}/reconcile`, {
+          method: "POST", body: data,
+        });
+        showPortalOrderDetail(updated);
+        await loadPortalAdmin(true);
+      } catch (error) {
+        toast(error.message, "error");
+      } finally {
+        submit.disabled = false;
+      }
+    });
+    body.append(recovery);
+  }
+  if (order.can_delete && order.source !== "admin_share" && !order.budget_pending) {
+    const remove = makeEl("button", "ghost small", "删除投流并结算");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      if (!window.confirm("确认删除此广告并将可退预算退回用户余额？")) return;
+      remove.disabled = true;
+      try {
+        const data = await api(`/api/admin/portal/orders/${order.id}/delete`, { method: "POST" });
+        showPortalOrderDetail(data.order);
+        await loadPortalAdmin(true);
+      } catch (error) {
+        toast(error.message, "error");
+      } finally {
+        remove.disabled = false;
+      }
+    });
+    body.append(remove);
+  }
+  if (!$("portal-orders-dialog").open) $("portal-orders-dialog").showModal();
 }
 
 async function openPortalShareDialog(ad) {

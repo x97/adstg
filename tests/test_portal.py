@@ -8,8 +8,9 @@ import json
 import sqlite3
 import time
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,6 +21,7 @@ from app.channel_tool.service import ToolError
 from app.channel_tool.static_assets import asset_version
 from app.channel_tool.store import ChannelStore
 from app.channel_tool.telegram_login import (
+    LOGIN_ALLOWED_SETTING,
     LOGIN_TOKEN_SETTING,
     LOGIN_USERNAME_SETTING,
 )
@@ -376,10 +378,19 @@ class _FakeAds:
             ad["status"] = "in_review"
         return dict(ad)
 
-    async def delete_ad(self, account_id: str, ad_id: int) -> dict[str, Any]:
+    async def get_ads_by_ids(self, account_id: str, ad_ids: list[int]) -> dict[int, Any]:
+        return {ad_id: ad for ad_id in ad_ids if (ad := await self.get_ad(account_id, ad_id))}
+
+    async def delete_ad(self, account_id: str, ad_id: int, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("delete_ad", account_id, ad_id))
         ad = self.ads[(account_id, ad_id)]
-        returned = ad["remaining_budget"]
+        returned = kwargs.get("returned_budget")
+        if returned is None:
+            if kwargs.get("before_withdrawal"):
+                await kwargs["before_withdrawal"](ad["remaining_budget"])
+            returned = ad["remaining_budget"]
+            if kwargs.get("after_withdrawal"):
+                await kwargs["after_withdrawal"](returned)
         ad["status"] = "deleted"
         ad["remaining_budget"] = 0
         return {
@@ -499,9 +510,13 @@ def _app(
 
 
 def _login_as(client: TestClient, tg_id: int) -> dict[str, Any]:
+    start = client.get("/portal/api/auth/telegram/start", follow_redirects=False)
+    callback = parse_qs(urlsplit(start.headers["location"]).query)["return_to"][0]
+    state = parse_qs(urlsplit(callback).query)["state"][0]
+    signed = _signed_query(tg_id=tg_id, test_exchange=state)
     response = client.get(
         "/portal/api/auth/telegram/callback",
-        params=_signed_query(tg_id=tg_id),
+        params={**signed, "state": state},
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -730,16 +745,26 @@ async def test_portal_prefers_account_that_already_advertises_channel(
 
 
 def test_portal_webapp_login(tmp_path: Any) -> None:
-    settings = _settings(tmp_path)
+    settings = _settings(tmp_path, recharge_wallet_address="TVFzfuqziBcnYQu4zSJh5JicfEgfhXPrCJ")
     store = ChannelStore(settings.channel_tool_db_path)
     ads = _FakeAds()
     ai = _FakeAI()
 
-    async def setup() -> None:
+    async def setup() -> int:
         await store.init()
         await store.set_web_secret(LOGIN_TOKEN_SETTING, BOT_TOKEN)
+        await store.save_portal_recharge_rate(
+            price_usdt="0.5", rate_ton_per_usdt="1.99", markup_percent="0.5", source="test",
+        )
+        user = await store.upsert_portal_user(tg_user_id=42)
+        await store.adjust_portal_balance(user["id"], 10, kind="recharge", description="seed")
+        link = await store.create_portal_link(
+            title="测试频道", url="https://t.me/test_channel", kind="channel",
+        )
+        await store.assign_portal_link(user["id"], link["id"])
+        return int(link["id"])
 
-    asyncio.run(setup())
+    link_id = asyncio.run(setup())
     app = _app(settings, store, ads, ai)
     try:
         with TestClient(app, base_url="https://testserver") as client:
@@ -750,6 +775,30 @@ def test_portal_webapp_login(tmp_path: Any) -> None:
             assert response.status_code == 200
             assert response.json()["data"]["user"]["tg_user_id"] == 42
             assert client.get("/portal").status_code == 200
+            dashboard = client.get("/portal/api/dashboard").json()["data"]
+            assert dashboard["config"]["recharge"]["enabled"] is True
+            recharge = client.post("/portal/api/recharge/orders", json={"amount_usdt": "10"})
+            assert recharge.status_code == 200
+            assert recharge.json()["data"]["order"]["ton_amount"] == "19.9"
+            generated = client.post("/portal/api/ai/generate", json={"title": "测试广告"})
+            assert generated.status_code == 200
+            created = client.post(
+                "/portal/api/orders",
+                data={
+                    "link_id": str(link_id), "title": "测试投流", "text": "测试广告文案",
+                    "cpm": "2", "budget": "1", "target_channels": "@target_one",
+                },
+            )
+            assert created.status_code == 200
+            order_id = created.json()["data"]["order"]["id"]
+            increased = client.post(f"/portal/api/orders/{order_id}/budget", json={"budget": "2"})
+            assert increased.status_code == 200
+            assert increased.json()["data"]["order"]["budget_input"] == "2"
+            replay = client.post(
+                "/portal/api/auth/telegram/webapp",
+                json={"init_data": _signed_webapp_init_data(tg_id=42)},
+            )
+            assert replay.status_code == 400
 
         with TestClient(app, base_url="https://testserver") as client:
             bad = client.post(
@@ -1100,8 +1149,8 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
                 f"/portal/api/orders/{second_order['id']}/delete"
             )
             assert deleted2.status_code == 200
-            assert deleted2.json()["data"]["refund_ton"] == "5"
-            assert deleted2.json()["data"]["balance_ton"] == "89.92"
+            assert deleted2.json()["data"]["refund_ton"] == "4"
+            assert deleted2.json()["data"]["balance_ton"] == "88.92"
 
             # Create user 2 directly so the admin can share the still-active
             # first ad with them.
@@ -1180,13 +1229,13 @@ def test_portal_user_login_and_admin_flow(tmp_path: Any) -> None:
                 f"/portal/api/orders/{order['id']}/delete"
             )
             assert deleted.status_code == 200
-            assert deleted.json()["data"]["refund_ton"] == "10"
-            assert deleted.json()["data"]["balance_ton"] == "99.92"
+            assert deleted.json()["data"]["refund_ton"] == "8"
+            assert deleted.json()["data"]["balance_ton"] == "96.92"
     finally:
         asyncio.run(store.close())
 
 
-async def test_portal_sync_closes_missing_ad_and_refunds_once(
+async def test_portal_sync_waits_for_evidence_before_refunding_missing_ad(
     tmp_path: Any,
 ) -> None:
     store, ads, service, user, link = await _seed_portal_service(tmp_path)
@@ -1198,22 +1247,21 @@ async def test_portal_sync_closes_missing_ad_and_refunds_once(
         ads.ads.pop((str(row["ads_account_id"]), int(row["ad_id"])))
 
         synced = await service.get_order(int(user["id"]), order_id)
-        assert synced["status"] == "deleted"
+        assert synced["status"] == "reconciling"
         user_row = await store.get_portal_user(int(user["id"]))
         assert user_row is not None
-        assert user_row["balance_ton"] == "100"
+        assert user_row["balance_ton"] == "90"
         transactions = await store.list_portal_transactions(int(user["id"]))
         refunds = [item for item in transactions if item["kind"] == "refund"]
-        assert len(refunds) == 1
-        assert int(refunds[0]["order_id"]) == order_id
+        assert not refunds
 
         await service.get_order(int(user["id"]), order_id)
         transactions = await store.list_portal_transactions(int(user["id"]))
         refunds = [item for item in transactions if item["kind"] == "refund"]
-        assert len(refunds) == 1
+        assert not refunds
         user_row = await store.get_portal_user(int(user["id"]))
         assert user_row is not None
-        assert user_row["balance_ton"] == "100"
+        assert user_row["balance_ton"] == "90"
     finally:
         await store.close()
 
@@ -1239,10 +1287,10 @@ async def test_portal_sync_handles_not_found_and_transient_errors(
 
         ads.get_ad_error = ToolError("ADS_NOT_FOUND", "gone", status=404)
         synced = await service.get_order(int(user["id"]), order_id)
-        assert synced["status"] == "deleted"
+        assert synced["status"] == "reconciling"
         user_row = await store.get_portal_user(int(user["id"]))
         assert user_row is not None
-        assert user_row["balance_ton"] == "100"
+        assert user_row["balance_ton"] == "90"
     finally:
         await store.close()
 
@@ -1574,23 +1622,47 @@ async def test_portal_review_limit_counts_submit(
         await store.close()
 
 
-async def test_portal_create_failure_does_not_consume_quota(
-    tmp_path: Any,
+@pytest.mark.parametrize("reconcile", [False, True])
+async def test_create_failure_releases_quota_and_reuses_request_key(
+    tmp_path: Any, reconcile: bool
 ) -> None:
     store, ads, service, user, link = await _seed_portal_service(
-        tmp_path, portal_create_cooldown_seconds=300
+        tmp_path, portal_create_cooldown_seconds=300, portal_review_limit_24h=1,
     )
+    user_id = int(user["id"])
+    params = {
+        "link_id": int(link["id"]), "title": "测试广告", "text": "测试文案",
+        "cpm": "2", "budget": "10", "target_channels": "@target_one",
+        "request_key": "same-client-key-on-retry",
+    }
     try:
-        ads.create_ad_error = ToolError(
-            "ADS_API_ERROR", "boom", status=502
-        )
-        with pytest.raises(ToolError):
-            await _create_portal_order(service, user, link)
+        if reconcile:
+            ads.create_ad_error = ToolError("ADS_NETWORK_ERROR", "timeout", status=502)
+            pending = await service.create_order(user_id, **params)
+            old_id = pending["order"]["id"]
+            await service.admin_reconcile_order(
+                old_id, action="refund_creation", actor="telegram:100", note="上游确认未创建",
+            )
+        else:
+            ads.create_ad_error = ToolError(
+                "ADS_API_ERROR", "invalid targeting", status=502,
+                details={"api_code": "INVALID_TARGET"},
+            )
+            with pytest.raises(ToolError) as error:
+                await service.create_order(user_id, **params)
+            assert error.value.code == "ADS_API_ERROR"
+            (old,) = await store.list_portal_orders(user_id=user_id)
+            old_id = old["id"]
+
+        old = await store.get_portal_order(old_id)
+        assert old and old["status"] == "failed" and old["request_key"] is None
+        balance = await store.get_portal_user(user_id)
+        assert balance and balance["balance_ton"] == "100"
         ads.create_ad_error = None
-        await _create_portal_order(service, user, link)
-        user_row = await store.get_portal_user(int(user["id"]))
-        assert user_row is not None
-        assert user_row["balance_ton"] == "90"
+        retry = await service.create_order(user_id, **params)
+        assert retry["order"]["id"] != old_id
+        assert retry["order"]["status"] == "active"
+        assert retry["balance_ton"] == "90"
     finally:
         await store.close()
 
@@ -1683,8 +1755,8 @@ async def test_portal_user_delete_refund_records_order_id(
         result = await service.order_action(
             int(user["id"]), order_id, "delete"
         )
-        assert result["refund_ton"] == "10"
-        assert result["balance_ton"] == "100"
+        assert result["refund_ton"] == "8"
+        assert result["balance_ton"] == "98"
         transactions = await store.list_portal_transactions(int(user["id"]))
         refunds = [item for item in transactions if item["kind"] == "refund"]
         assert len(refunds) == 1
@@ -1876,13 +1948,14 @@ async def test_portal_add_budget_validates_and_refunds_on_failure(
         ]
 
         ads.increase_ad_budget_error = ToolError(
-            "ADS_API_ERROR", "boom", status=502
+            "ADS_API_ERROR", "invalid amount", status=502, details={"api_code": "INVALID_AMOUNT"}
         )
         with pytest.raises(ToolError) as error:
             await service.add_order_budget(
                 int(user["id"]), order_id, "20"
             )
         assert error.value.code == "ADS_API_ERROR"
+        assert await store.get_portal_budget_change(order_id) is None
         ads.increase_ad_budget_error = None
         user_row = await store.get_portal_user(int(user["id"]))
         assert user_row is not None
@@ -1986,8 +2059,8 @@ async def test_admin_transfer_charges_only_remaining_budget(
         deleted = await service.order_action(
             int(user["id"]), order_id, "delete"
         )
-        assert deleted["refund_ton"] == "0.5"
-        assert deleted["balance_ton"] == "100"
+        assert deleted["refund_ton"] == "0.4"
+        assert deleted["balance_ton"] == "99.9"
         row = await store.get_portal_order(order_id)
         assert row is not None
         assert row["status"] == "deleted"
@@ -2097,7 +2170,7 @@ async def test_admin_revoke_transfer_refunds_remaining(
         assert revoked["transferred"] is True
         user_row = await store.get_portal_user(int(user["id"]))
         assert user_row is not None
-        assert user_row["balance_ton"] == "100"
+        assert user_row["balance_ton"] == "99.9"
         row = await store.get_portal_order(order_id)
         assert row is not None
         assert row["revoked_at"] is not None
@@ -2117,7 +2190,7 @@ async def test_portal_order_can_be_created_on_hold(tmp_path: Any) -> None:
         assert create_calls
         kwargs = create_calls[-1][2]
         assert kwargs["is_paused"] is True
-        assert kwargs["submit_for_review"] is True
+        assert kwargs["submit_for_review"] is False
         user_row = await store.get_portal_user(int(user["id"]))
         assert user_row is not None
         assert user_row["balance_ton"] == "90"
@@ -2397,3 +2470,367 @@ async def test_declined_order_can_change_link(tmp_path: Any) -> None:
         assert edit_calls[-1][3]["promote_url"] == "https://t.me/other_channel"
     finally:
         await store.close()
+
+
+async def test_creation_replay_reuses_order_and_preserves_ad_after_review_error(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    original_create = ads.create_ad
+
+    async def create_draft(account_id: str, **kwargs: Any) -> dict[str, Any]:
+        ad = await original_create(account_id, **kwargs)
+        ads.ads[(account_id, int(ad["ad_id"]))]["status"] = "ready_for_review"
+        return ad | {"status": "ready_for_review"}
+
+    ads.create_ad = create_draft  # type: ignore[method-assign]
+    ads.ad_action_error = ToolError("ADS_NETWORK_ERROR", "timeout", status=502)
+    params = {
+        "link_id": int(link["id"]), "title": "测试广告", "text": "测试文案",
+        "cpm": "2", "budget": "10", "target_channels": "@target_one",
+        "request_key": "create-test-request-key",
+    }
+    try:
+        created = await service.create_order(int(user["id"]), **params)
+        repeated = await service.create_order(int(user["id"]), **params)
+        row = await store.get_portal_order(created["order"]["id"])
+        assert row is not None and row["ad_id"]
+        assert created["order"]["status"] == "ready_for_review"
+        assert repeated["order"]["id"] == created["order"]["id"]
+        assert repeated["balance_ton"] == "90"
+        assert len(ads.ads) == 1
+    finally:
+        await store.close()
+
+
+async def test_creation_timeout_keeps_funds_in_reconciliation(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    original_create = ads.create_ad
+
+    async def lose_response(account_id: str, **kwargs: Any) -> dict[str, Any]:
+        await original_create(account_id, **kwargs)
+        raise ToolError("ADS_NETWORK_ERROR", "timeout", status=502)
+
+    ads.create_ad = lose_response  # type: ignore[method-assign]
+    try:
+        result = await _create_portal_order(service, user, link)
+        assert result["order"]["status"] == "reconciling"
+        assert result["balance_ton"] == "90"
+        assert len(ads.ads) == 1
+        (_, ad_id), = ads.ads
+        resolved = await service.admin_reconcile_order(
+            result["order"]["id"], action="attach_ad", ad_id=ad_id,
+            actor="telegram:100", note="核对 Telegram Ads 后关联",
+        )
+        assert resolved["ad_id"] == ad_id
+        assert resolved["status"] == "active"
+    finally:
+        await store.close()
+
+
+async def test_concurrent_budget_requests_only_debit_once(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        created = await _create_portal_order(service, user, link)
+        order_id = created["order"]["id"]
+        results = await asyncio.gather(
+            service.add_order_budget(int(user["id"]), order_id, "20"),
+            service.add_order_budget(int(user["id"]), order_id, "20"),
+            return_exceptions=True,
+        )
+        assert all(isinstance(result, dict) and result["balance_ton"] == "80" for result in results)
+        assert sum(call[0] == "increase_ad_budget" for call in ads.calls) == 1
+        row = await store.get_portal_order(order_id)
+        account = await store.get_portal_user(int(user["id"]))
+        assert row is not None and row["budget_input"] == "20"
+        assert account is not None and account["balance_ton"] == "80"
+    finally:
+        await store.close()
+
+
+async def test_budget_timeout_retry_reuses_key_and_debit(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    original_increase = ads.increase_ad_budget
+    upstream_results: dict[str, dict[str, Any]] = {}
+
+    async def lose_response_once(account_id: str, ad_id: int, amount: float, **kwargs: Any) -> dict:
+        key = kwargs["idempotency_key"]
+        if key in upstream_results:
+            return upstream_results[key]
+        upstream_results[key] = await original_increase(account_id, ad_id, amount, **kwargs)
+        raise ToolError("ADS_NETWORK_ERROR", "timeout", status=502)
+
+    ads.increase_ad_budget = lose_response_once  # type: ignore[method-assign]
+    try:
+        order_id = (await _create_portal_order(service, user, link))["order"]["id"]
+        with pytest.raises(ToolError) as first:
+            await service.add_order_budget(int(user["id"]), order_id, "20")
+        assert first.value.code == "PORTAL_BUDGET_PENDING"
+        result = await service.add_order_budget(int(user["id"]), order_id, "20")
+        assert len(upstream_results) == 1
+        assert result["balance_ton"] == "80"
+        assert result["order"]["budget_input"] == "20"
+    finally:
+        await store.close()
+
+
+async def test_delete_retry_uses_durably_recorded_withdrawal(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    original_delete = ads.delete_ad
+
+    async def fail_after_withdrawal(account_id: str, ad_id: int, **kwargs: Any) -> dict[str, Any]:
+        ad = ads.ads[(account_id, ad_id)]
+        if kwargs["returned_budget"] is None:
+            await kwargs["before_withdrawal"](ad["remaining_budget"])
+            await kwargs["after_withdrawal"](ad["remaining_budget"])
+            ad["remaining_budget"] = 0
+            raise ToolError("ADS_DELETE_FAILED", "timeout", status=502)
+        return await original_delete(account_id, ad_id, **kwargs)
+
+    ads.delete_ad = fail_after_withdrawal  # type: ignore[method-assign]
+    try:
+        order_id = (await _create_portal_order(service, user, link))["order"]["id"]
+        with pytest.raises(ToolError):
+            await service.order_action(int(user["id"]), order_id, "delete")
+        result = await service.order_action(int(user["id"]), order_id, "delete")
+        assert result["refund_ton"] == "8"
+        assert result["balance_ton"] == "98"
+    finally:
+        await store.close()
+
+
+async def test_stopped_order_resumes_in_background_and_stale_write_cannot_restore_deleted(
+    tmp_path: Any,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        order_id = (await _create_portal_order(service, user, link))["order"]["id"]
+        row = await store.get_portal_order(order_id)
+        assert row is not None
+        ads.ads[(row["ads_account_id"], row["ad_id"])]["status"] = "stopped"
+        await service.admin_sync_all()
+        stopped = await store.get_portal_order(order_id)
+        assert stopped is not None and stopped["status"] == "stopped"
+        ads.ads[(row["ads_account_id"], row["ad_id"])]["status"] = "active"
+        assert await service.admin_sync_all() == 1
+        resumed = await store.get_portal_order(order_id)
+        assert resumed is not None and resumed["status"] == "active"
+        await service.order_action(int(user["id"]), order_id, "delete")
+        await store.update_portal_order(
+            order_id, expected_version=resumed["version"], status="active"
+        )
+        closed = await store.get_portal_order(order_id)
+        assert closed is not None and closed["status"] == "deleted"
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize(("factor", "refund"), [("0.8", "0.8"), ("0.6", "0.6")])
+async def test_order_refund_uses_actual_budget_sent_upstream(
+    tmp_path: Any, factor: str, refund: str,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(
+        tmp_path, portal_order_factor=factor,
+    )
+    try:
+        created = await _create_portal_order(service, user, link, budget="1")
+        order = created["order"]
+        assert order["budget_input"] == "1"
+        assert order["budget_ordered"] == refund
+        assert order["estimated_refund_ton"] == refund
+        assert created["balance_ton"] == "99"
+        # The configured factor may change after the ad has been funded.
+        service._settings = service._settings.model_copy(update={"portal_order_factor": "0.5"})
+        result = await service.order_action(int(user["id"]), order["id"], "delete")
+        assert result["refund_ton"] == refund
+        assert result["balance_ton"] == str(Decimal("99") + Decimal(refund))
+    finally:
+        await store.close()
+
+
+async def test_partly_spent_ad_refunds_only_upstream_remainder(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        order_id = (await _create_portal_order(service, user, link, budget="1"))["order"]["id"]
+        (_, ad), = ads.ads.items()
+        ad.update(spent_budget=0.5, remaining_budget=0.3)
+        refreshed = await service.order_action(int(user["id"]), order_id, "refresh")
+        assert refreshed["order"]["estimated_refund_ton"] == "0.3"
+        result = await service.order_action(int(user["id"]), order_id, "delete")
+        assert result["refund_ton"] == "0.3"
+        assert result["balance_ton"] == "99.3"
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize("code, status", [("ADS_API_ERROR", 502), ("ADS_RATE_LIMITED", 429)])
+async def test_definite_withdrawal_rejection_allows_safe_retry(
+    tmp_path: Any, code: str, status: int,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    original_delete = ads.delete_ad
+    attempts = 0
+
+    async def reject_first(account_id: str, ad_id: int, **kwargs: Any) -> dict[str, Any]:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            await kwargs["before_withdrawal"](8)
+            raise ToolError(
+                code, "rejected", status=status, details={"api_code": "DECREASE_REJECTED"}
+            )
+        return await original_delete(account_id, ad_id, **kwargs)
+
+    ads.delete_ad = reject_first  # type: ignore[method-assign]
+    try:
+        order_id = (await _create_portal_order(service, user, link))["order"]["id"]
+        with pytest.raises(ToolError) as failure:
+            await service.order_action(user["id"], order_id, "delete")
+        assert failure.value.code == code
+        row = await store.get_portal_order(order_id)
+        assert row and row["delete_state"] == ""
+        result = await service.order_action(user["id"], order_id, "delete")
+        assert result["refund_ton"] == "8"
+        assert attempts == 2
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize("withdrawal_applied", [False, True])
+async def test_admin_can_recover_uncertain_withdrawal_without_double_debit(
+    tmp_path: Any, withdrawal_applied: bool,
+) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    original_delete = ads.delete_ad
+    withdraw_calls = 0
+
+    async def lose_first_response(account_id: str, ad_id: int, **kwargs: Any) -> dict[str, Any]:
+        nonlocal withdraw_calls
+        ad = ads.ads[(account_id, ad_id)]
+        if withdraw_calls == 0:
+            withdraw_calls += 1
+            await kwargs["before_withdrawal"](ad["remaining_budget"])
+            if withdrawal_applied:
+                ad["remaining_budget"] = 0
+            raise ToolError("ADS_NETWORK_ERROR", "timeout", status=502)
+        if kwargs["returned_budget"] is None:
+            withdraw_calls += 1
+        return await original_delete(account_id, ad_id, **kwargs)
+
+    ads.delete_ad = lose_first_response  # type: ignore[method-assign]
+    try:
+        order_id = (await _create_portal_order(service, user, link))["order"]["id"]
+        with pytest.raises(ToolError):
+            await service.order_action(user["id"], order_id, "delete")
+        with pytest.raises(ToolError) as unsafe:
+            await service.admin_reconcile_order(
+                order_id, action="close_deleted", actor="telegram:100",
+                note="核对广告删除", returned_budget="8",
+            )
+        assert unsafe.value.code == "PORTAL_AD_STILL_EXISTS"
+        result = await service.admin_reconcile_order(
+            order_id, action="resume_deletion" if withdrawal_applied else "retry_withdrawal",
+            actor="telegram:100", note="核对退回记录",
+            returned_budget="8" if withdrawal_applied else None,
+        )
+        assert result["status"] == "deleted"
+        assert withdraw_calls == (1 if withdrawal_applied else 2)
+        balance = await store.get_portal_user(user["id"])
+        assert balance and balance["balance_ton"] == "98"
+    finally:
+        await store.close()
+
+
+async def test_budget_rejection_on_replay_preserves_unconfirmed_first_debit(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        order_id = (await _create_portal_order(service, user, link))["order"]["id"]
+        for exc in (
+            ToolError("ADS_NETWORK_ERROR", "timeout", status=502),
+            ToolError("ADS_FORBIDDEN", "forbidden", status=403),
+        ):
+            ads.increase_ad_budget_error = exc
+            with pytest.raises(ToolError) as error:
+                await service.add_order_budget(user["id"], order_id, "20")
+            assert error.value.code == "PORTAL_BUDGET_PENDING"
+        assert await store.get_portal_budget_change(order_id)
+        balance = await store.get_portal_user(user["id"])
+        assert balance and balance["balance_ton"] == "80"
+    finally:
+        await store.close()
+
+
+async def test_unknown_order_cannot_reserve_budget(tmp_path: Any) -> None:
+    store, ads, service, user, link = await _seed_portal_service(tmp_path)
+    try:
+        order_id = (await _create_portal_order(service, user, link))["order"]["id"]
+        await store.update_portal_order(order_id, status="unknown")
+        with pytest.raises(ToolError) as error:
+            await service.add_order_budget(user["id"], order_id, "20")
+        assert error.value.code == "PORTAL_ORDER_NOT_READY"
+        assert not await store.begin_portal_budget_change(
+            order_id,
+            operation_key="direct-reservation",
+            target=Decimal("20"),
+            factor=Decimal("0.8"),
+        )
+        assert not any(call[0] == "increase_ad_budget" for call in ads.calls)
+    finally:
+        await store.close()
+
+
+def test_production_finance_requires_https_and_named_admin_session(tmp_path: Any) -> None:
+    settings = _settings(
+        tmp_path,
+        channel_tool_require_secure_transport=True,
+        channel_tool_password_login_always=True,
+    )
+    store = ChannelStore(settings.channel_tool_db_path)
+    app = _app(settings, store, _FakeAds(), _FakeAI())
+    legacy = "existing-admin-session"
+
+    async def seed() -> int:
+        await store.init()
+        await store.set_web_secret(LOGIN_TOKEN_SETTING, BOT_TOKEN)
+        await store.set_web_setting(LOGIN_ALLOWED_SETTING, "100")
+        await store.create_web_session(
+            hashlib.sha256(legacy.encode()).hexdigest(), int(time.time()) + 60
+        )
+        user = await store.upsert_portal_user(tg_user_id=42)
+        return int(user["id"])
+
+    try:
+        user = asyncio.run(seed())
+        with TestClient(app, base_url="https://testserver") as client:
+            insecure = client.post(
+                "http://testserver/api/auth/login", json={"password": "test-password"},
+            )
+            assert insecure.status_code == 403
+            url = f"/api/admin/portal/users/{user}/balance"
+            adjustment = {"amount": "5", "note": "test"}
+            assert (
+                client.post("/api/auth/login", json={"password": "test-password"}).status_code
+                == 200
+            )
+            response = client.post(url, json=adjustment)
+            assert response.status_code == 403
+            assert response.json()["error"]["code"] == "ADMIN_IDENTITY_REQUIRED"
+            response = client.post(
+                url, json=adjustment, headers={"Cookie": f"channel_tool_session={legacy}"}
+            )
+            assert response.status_code == 403
+            assert response.json()["error"]["code"] == "ADMIN_IDENTITY_REQUIRED"
+            start = client.get("/api/auth/telegram/start", follow_redirects=False)
+            callback = parse_qs(urlsplit(start.headers["location"]).query)["return_to"][0]
+            state = parse_qs(urlsplit(callback).query)["state"][0]
+            logged_in = client.get(
+                "/api/auth/telegram/callback", params={**_signed_query(tg_id=100), "state": state},
+                follow_redirects=False,
+            )
+            assert logged_in.headers["location"] == "/tgadmin"
+            response = client.post(url, json=adjustment)
+            assert response.status_code == 200
+            assert response.json()["data"]["transaction"]["actor"] == "telegram:100"
+            assert response.json()["data"]["user"]["balance_ton"] == "5"
+    finally:
+        asyncio.run(store.close())

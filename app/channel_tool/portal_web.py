@@ -6,7 +6,7 @@ import hashlib
 import secrets
 import time
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import (
     Depends,
@@ -96,6 +96,7 @@ class PortalOrderCopyBody(BaseModel):
     target_channels: str = Field(default="", max_length=20000)
     impression_frequency: int | None = Field(default=None, ge=1, le=4)
     is_paused: bool = False
+    request_key: str | None = Field(None, min_length=16, max_length=64)
 
 
 class PortalOrderBudgetBody(BaseModel):
@@ -115,6 +116,16 @@ class PortalTargetsBody(BaseModel):
 class AdminBalanceBody(BaseModel):
     amount: str = Field(min_length=1, max_length=32)
     note: str = Field(default="", max_length=500)
+
+
+class AdminOrderReconcileBody(BaseModel):
+    action: Literal[
+        "budget_applied", "budget_rejected", "attach_ad", "refund_creation",
+        "close_deleted", "retry_withdrawal", "resume_deletion",
+    ]
+    note: str = Field(min_length=4, max_length=500)
+    ad_id: int | None = Field(None, gt=0)
+    returned_budget: str | None = Field(None, min_length=1, max_length=32)
 
 
 class AdminLinksBody(BaseModel):
@@ -252,6 +263,18 @@ async def _logged_in_user(
     return await _portal_user(request)
 
 
+def _financial_actor(request: Request) -> str:
+    actor = str(request.state.admin_actor)
+    if (
+        request.app.state.settings.channel_tool_require_secure_transport
+        and not actor.startswith("telegram:")
+    ):
+        raise ToolError(
+            "ADMIN_IDENTITY_REQUIRED", "请使用管理员 Telegram 账号登录后处理资金", status=403,
+        )
+    return actor
+
+
 def register_portal_routes(app: FastAPI) -> None:
     # ---- public pages ----------------------------------------------------
 
@@ -364,24 +387,23 @@ def register_portal_routes(app: FastAPI) -> None:
     @app.get("/portal/api/auth/telegram/start")
     async def portal_telegram_start(request: Request) -> Response:
         try:
-            url = await request.app.state.telegram_login.start_url(
-                request,
-                callback_path="/portal/api/auth/telegram/callback",
+            return await request.app.state.telegram_login.start_response(
+                request, "/portal/api/auth/telegram/callback",
             )
         except ToolError as exc:
             return RedirectResponse(
                 f"/portal/login?telegram_error={exc.code}", status_code=303
             )
-        return RedirectResponse(url, status_code=303)
 
     @app.get("/portal/api/auth/telegram/callback")
     async def portal_telegram_callback(request: Request) -> Response:
         query = dict(request.query_params)
+        query.pop("state", None)
         if not query.get("hash"):
             return HTMLResponse(_PORTAL_CALLBACK_HTML)
         try:
-            tg_user = await request.app.state.telegram_login.verify(
-                query, require_allowed=False
+            tg_user = await request.app.state.telegram_login.complete_browser_login(
+                request, query, require_allowed=False
             )
         except ToolError as exc:
             return RedirectResponse(
@@ -402,9 +424,7 @@ def register_portal_routes(app: FastAPI) -> None:
     async def portal_telegram_webapp(
         request: Request, body: PortalWebAppAuthBody
     ) -> Response:
-        tg_user = await request.app.state.telegram_login.verify_webapp(
-            body.init_data, require_allowed=False
-        )
+        tg_user = await request.app.state.telegram_login.complete_webapp_login(body.init_data)
         user = await _store(request).upsert_portal_user(
             tg_user_id=int(tg_user["id"]),
             username=str(tg_user.get("username") or ""),
@@ -447,8 +467,8 @@ def register_portal_routes(app: FastAPI) -> None:
                     status=400,
                 )
             clean[str(key)] = text
-        tg_user = await request.app.state.telegram_login.verify(
-            clean, require_allowed=False
+        tg_user = await request.app.state.telegram_login.complete_browser_login(
+            request, clean, require_allowed=False
         )
         user = await _store(request).upsert_portal_user(
             tg_user_id=int(tg_user["id"]),
@@ -611,10 +631,18 @@ def register_portal_routes(app: FastAPI) -> None:
 
     @app.get("/portal/api/orders")
     async def portal_orders(
-        request: Request, user: dict[str, Any] = Depends(_logged_in_user)  # noqa: B008
+        request: Request,
+        before_id: int | None = Query(None, gt=0),
+        limit: int = Query(30, ge=1, le=100),
+        user: dict[str, Any] = Depends(_logged_in_user),  # noqa: B008
     ) -> dict[str, Any]:
-        data = await _service(request).list_orders(int(user["id"]))
-        return {"ok": True, "data": {"orders": data}}
+        data = await _service(request).list_orders(
+            int(user["id"]), limit=limit + 1, before_id=before_id,
+        )
+        return {"ok": True, "data": {
+            "orders": data[:limit],
+            "next_before_id": data[limit - 1]["id"] if len(data) > limit else None,
+        }}
 
     @app.post("/portal/api/orders")
     async def portal_create_order(
@@ -631,11 +659,12 @@ def register_portal_routes(app: FastAPI) -> None:
         photo_asset_id: Annotated[int | None, Form()] = None,
         show_userpic: Annotated[bool, Form()] = True,
         is_paused: Annotated[bool, Form()] = False,
+        request_key: Annotated[str | None, Form(min_length=16, max_length=64)] = None,
         photo: Annotated[UploadFile | None, File()] = None,
         user: dict[str, Any] = Depends(_logged_in_user)  # noqa: B008,
     ) -> dict[str, Any]:
         photo_data = (
-            await photo.read(_MAX_PHOTO_BYTES) if photo is not None else None
+            await photo.read(_MAX_PHOTO_BYTES + 1) if photo is not None else None
         )
         data = await _service(request).create_order(
             int(user["id"]),
@@ -652,6 +681,7 @@ def register_portal_routes(app: FastAPI) -> None:
             photo_data=photo_data,
             show_userpic=show_userpic,
             is_paused=is_paused,
+            request_key=request_key,
         )
         return {"ok": True, "data": data}
 
@@ -674,6 +704,7 @@ def register_portal_routes(app: FastAPI) -> None:
             target_channels=body.target_channels,
             impression_frequency=body.impression_frequency,
             is_paused=body.is_paused,
+            request_key=body.request_key,
         )
         return {"ok": True, "data": data}
 
@@ -683,7 +714,7 @@ def register_portal_routes(app: FastAPI) -> None:
         order_id: int,
         user: dict[str, Any] = Depends(_logged_in_user)  # noqa: B008,
     ) -> dict[str, Any]:
-        data = await _service(request).get_order(int(user["id"]), order_id)
+        data = await _service(request).get_order(int(user["id"]), order_id, sync=False)
         return {"ok": True, "data": data}
 
     @app.get("/portal/api/orders/{order_id}/photo")
@@ -816,7 +847,7 @@ def register_portal_routes(app: FastAPI) -> None:
         request: Request, user_id: int, body: AdminBalanceBody
     ) -> dict[str, Any]:
         data = await _service(request).admin_adjust_balance(
-            user_id, body.amount, body.note
+            user_id, body.amount, body.note, actor=_financial_actor(request),
         )
         return {"ok": True, "data": data}
 
@@ -911,6 +942,32 @@ def register_portal_routes(app: FastAPI) -> None:
         )
         return {"ok": True, "data": data}
 
+    @app.post("/api/admin/portal/orders/{order_id}/reconcile")
+    async def admin_portal_reconcile_order(
+        request: Request, order_id: int, body: AdminOrderReconcileBody,
+    ) -> dict[str, Any]:
+        data = await _service(request).admin_reconcile_order(
+            order_id, action=body.action, note=body.note, ad_id=body.ad_id,
+            returned_budget=body.returned_budget, actor=_financial_actor(request),
+        )
+        return {"ok": True, "data": data}
+
+    @app.post("/api/admin/portal/orders/{order_id}/delete")
+    async def admin_portal_delete_order(
+        request: Request, order_id: int,
+    ) -> dict[str, Any]:
+        data = await _service(request).admin_delete_order(order_id, actor=_financial_actor(request))
+        return {"ok": True, "data": data}
+
+    @app.post("/api/admin/portal/recharge/orders/{order_id}/rescan")
+    async def admin_portal_rescan_recharge(
+        request: Request, order_id: int,
+    ) -> dict[str, Any]:
+        data = await _service(request).admin_rescan_recharge(
+            order_id, actor=_financial_actor(request)
+        )
+        return {"ok": True, "data": data}
+
     @app.get("/api/admin/portal/orders/transfer-quote")
     async def admin_portal_transfer_quote(
         request: Request,
@@ -932,6 +989,7 @@ def register_portal_routes(app: FastAPI) -> None:
             ad_id=body.ad_id,
             user_id=body.user_id,
             note=body.note,
+            actor=_financial_actor(request),
         )
         return {"ok": True, "data": data}
 
@@ -939,7 +997,7 @@ def register_portal_routes(app: FastAPI) -> None:
     async def admin_portal_revoke_order(
         request: Request, order_id: int
     ) -> dict[str, Any]:
-        data = await _service(request).admin_revoke_share(order_id)
+        data = await _service(request).admin_revoke_share(order_id, actor=_financial_actor(request))
         return {"ok": True, "data": data}
 
     @app.get("/api/admin/portal/orders/{order_id}/photo")

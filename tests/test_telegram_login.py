@@ -7,7 +7,7 @@ import json
 import time
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
@@ -387,12 +387,20 @@ def test_telegram_login_web_callback_and_password_switch(tmp_path: Any) -> None:
                 key: int(value) if key in {"id", "auth_date"} else value
                 for key, value in payload.items()
             }
+            start = client.get("/api/auth/telegram/start", follow_redirects=False)
+            callback = parse_qs(urlsplit(start.headers["location"]).query)["return_to"][0]
+            state = parse_qs(urlsplit(callback).query)["state"][0]
             good = client.post(
                 "/api/auth/telegram/complete",
+                params={"state": state},
                 json={"data": numeric},
             )
             assert good.status_code == 200
             assert good.json()["data"]["id"] == 42
+            replay = client.post(
+                "/api/auth/telegram/complete", params={"state": state}, json={"data": numeric},
+            )
+            assert replay.status_code == 400
             assert client.get("/api/auth/status").json()["data"][
                 "authenticated"
             ] is True
