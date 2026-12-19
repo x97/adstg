@@ -107,6 +107,10 @@ class PortalRechargeBody(BaseModel):
     amount_usdt: str = Field(min_length=1, max_length=32)
 
 
+class PortalLinkBody(BaseModel):
+    url: str = Field(min_length=1, max_length=512)
+
+
 class PortalTargetsBody(BaseModel):
     targets: str = Field(min_length=1, max_length=20000)
     for_excluding: bool = False
@@ -512,6 +516,28 @@ def register_portal_routes(app: FastAPI) -> None:
     ) -> dict[str, Any]:
         data = await _service(request).list_links(int(user["id"]))
         return {"ok": True, "data": {"links": data}}
+
+    @app.post("/portal/api/links/parse")
+    async def portal_parse_link(
+        request: Request,
+        body: PortalLinkBody,
+        user: dict[str, Any] = Depends(_logged_in_user),  # noqa: B008
+    ) -> dict[str, Any]:
+        data = await _service(request).parse_user_link(
+            int(user["id"]), body.url
+        )
+        return {"ok": True, "data": data}
+
+    @app.post("/portal/api/links/purchase")
+    async def portal_purchase_link(
+        request: Request,
+        body: PortalLinkBody,
+        user: dict[str, Any] = Depends(_logged_in_user),  # noqa: B008
+    ) -> dict[str, Any]:
+        data = await _service(request).purchase_user_link(
+            int(user["id"]), body.url
+        )
+        return {"ok": True, "data": data}
 
     @app.get("/portal/api/links/{link_id}/avatar")
     async def portal_link_avatar(

@@ -79,6 +79,7 @@ TELEGRAM_ADS_PROXY=http://127.0.0.1:7897
 # 用户中心（TG流量引擎）
 PORTAL_ENABLED=true
 PORTAL_AI_IMAGE_PRICE_TON=0.08   # AI 生图每张扣费
+PORTAL_LINK_PRICE_TON=20         # 用户自行添加/开通推广链接每链接扣费
 PORTAL_ORDER_FACTOR=0.8         # 实际下单按用户输入金额的 80%
 PORTAL_MIN_CPM_GRAM=0.1
 PORTAL_MIN_BUDGET_GRAM=1
@@ -88,6 +89,11 @@ SUPPORT_USERNAME=adstgkf   # 充值客服，不带 @
 用户中心下单时，用户看到的 CPM 和初始预算保持其输入值；系统按
 `PORTAL_ORDER_FACTOR` 折扣后调用 Telegram Ads 创建订单，并按用户输入的初始预算
 预扣 TON 余额。删除订单后，上游未消耗预算会按比例退回用户余额。
+
+创建投流时，用户可选择管理员分配的推广链接，也可点击「添加链接」自行输入公开
+频道或机器人主页链接，解析后确认开通。开通费用由 `PORTAL_LINK_PRICE_TON` 配置
+（默认 20 TON），确认后从用户 TON 余额扣费并记录到资金流水；频道帖子、群组、
+私密链接和个人账号不支持开通。
 
 在线充值支持 USDT（TRC20）自动到账：在 `.env` 配置
 `RECHARGE_WALLET_ADDRESS`（可用逗号分隔多个 TRON 地址轮换）后，网站 `/portal`

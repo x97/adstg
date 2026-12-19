@@ -108,6 +108,12 @@ def test_rate_refresh_applies_markup_only_to_display(tmp_path: Any) -> None:
         assert "markup" not in str(config).lower()
 
         user = await store.upsert_portal_user(tg_user_id=1, first_name="A")
+        quote = await service.quote_order("10")
+        assert quote["base_amount_usdt"] == "10"
+        assert quote["rate_ton_per_usdt"] == "1.99"
+        assert quote["ton_amount"] == "19.9"
+        assert quote["ttl_minutes"] == 15
+        assert await store.list_portal_recharge_orders(int(user["id"])) == []
         order = await service.create_order(int(user["id"]), "10")
         assert order["pay_amount_usdt"].startswith("10.")
         assert order["ton_amount"] == "19.9"
@@ -528,6 +534,35 @@ def test_bot_start_marks_interaction_and_recharge_flow(tmp_path: Any) -> None:
                 ),
             ),
         )
+        confirm_text = bot.sent[-1]["text"]
+        assert "确认充值" in confirm_text
+        assert "充值金额：10 USDT" in confirm_text
+        assert "到账金额：19.9 TON" in confirm_text
+        assert "有效期：15 分钟" in confirm_text
+        confirm_buttons = [
+            button
+            for row_buttons in bot.sent[-1]["reply_markup"].inline_keyboard
+            for button in row_buttons
+        ]
+        assert any(
+            button.callback_data == "recharge:confirm:10"
+            for button in confirm_buttons
+        )
+        assert any(
+            button.callback_data == "recharge:cancel"
+            for button in confirm_buttons
+        )
+        assert await store.list_portal_recharge_orders(int(row["id"])) == []
+
+        await runtime._handle_update(
+            bot,
+            Update(
+                update_id=4,
+                callback_query=_make_callback(
+                    user, "recharge:confirm:10", 77
+                ),
+            ),
+        )
         order_text = bot.sent[-1]["text"]
         assert "支付金额" in order_text
         assert WALLET in order_text
@@ -536,7 +571,7 @@ def test_bot_start_marks_interaction_and_recharge_flow(tmp_path: Any) -> None:
         await runtime._handle_update(
             bot,
             Update(
-                update_id=4,
+                update_id=5,
                 callback_query=_make_callback(user, "recharge:custom", 77),
             ),
         )
@@ -544,7 +579,7 @@ def test_bot_start_marks_interaction_and_recharge_flow(tmp_path: Any) -> None:
         await runtime._handle_update(
             bot,
             Update(
-                update_id=5,
+                update_id=6,
                 message=_make_message(user, "abc", 77),
             ),
         )
@@ -552,7 +587,7 @@ def test_bot_start_marks_interaction_and_recharge_flow(tmp_path: Any) -> None:
         await runtime._handle_update(
             bot,
             Update(
-                update_id=6,
+                update_id=7,
                 message=_make_message(user, "10.5", 77),
             ),
         )
@@ -560,11 +595,33 @@ def test_bot_start_marks_interaction_and_recharge_flow(tmp_path: Any) -> None:
         await runtime._handle_update(
             bot,
             Update(
-                update_id=7,
+                update_id=8,
                 message=_make_message(user, "20", 77),
             ),
         )
-        assert "20 USDT" in bot.sent[-1]["text"]
+        custom_confirm = bot.sent[-1]["text"]
+        assert "充值金额：20 USDT" in custom_confirm
+        assert "到账金额：39.8 TON" in custom_confirm
+        custom_buttons = [
+            button
+            for row_buttons in bot.sent[-1]["reply_markup"].inline_keyboard
+            for button in row_buttons
+        ]
+        assert any(
+            button.callback_data == "recharge:confirm:20"
+            for button in custom_buttons
+        )
+        await runtime._handle_update(
+            bot,
+            Update(
+                update_id=9,
+                callback_query=_make_callback(
+                    user, "recharge:confirm:20", 77
+                ),
+            ),
+        )
+        assert "支付金额" in bot.sent[-1]["text"]
+        assert "39.8 TON" in bot.sent[-1]["text"]
 
         runtime._bot = bot  # type: ignore[assignment]
         await runtime.send_notice(77, "充值到账")

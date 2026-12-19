@@ -104,6 +104,10 @@ class Settings(BaseSettings):
     portal_ai_image_price_ton: Decimal = Field(
         default=Decimal("0.08"), ge=0, le=1000
     )
+    # Fee charged when a user adds/activates a promotion link themselves.
+    portal_link_price_ton: Decimal = Field(
+        default=Decimal("20"), ge=0, le=1000000
+    )
     portal_min_cpm_gram: Decimal = Field(default=Decimal("0.1"), gt=0)
     portal_min_ordered_cpm_gram: Decimal = Field(
         default=Decimal("0.1"), gt=0

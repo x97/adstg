@@ -298,7 +298,7 @@ class RechargeService:
             data["from_address"] = str(row.get("from_address") or "")
         return data
 
-    async def create_order(self, user_id: int, amount: object) -> dict[str, Any]:
+    def _validate_amount(self, amount: object) -> Decimal:
         if not self.enabled:
             raise ToolError("RECHARGE_DISABLED", "自动充值暂未开放", status=400)
         try:
@@ -331,10 +331,11 @@ class RechargeService:
                 f"最高充值 {_decimal_text(max_usdt)} USDT",
                 status=400,
             )
-        user = await self._store.get_portal_user(int(user_id))
-        if user is None:
-            raise ToolError("PORTAL_USER_NOT_FOUND", "用户不存在", status=404)
+        return base
 
+    async def _quote_amount(
+        self, base: Decimal
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         rate_row = await self._fresh_rate()
         display_rate = Decimal(str(rate_row["rate_ton_per_usdt"]))
         if not display_rate.is_finite() or display_rate <= 0:
@@ -348,15 +349,36 @@ class RechargeService:
             raise ToolError(
                 "RECHARGE_AMOUNT_INVALID", "充值金额过小", status=400
             )
+        quote = {
+            "base_amount_usdt": _decimal_text(base),
+            "rate_ton_per_usdt": _decimal_text(display_rate),
+            "ton_amount": money_str(ton_amount),
+            "ttl_minutes": int(self._settings.recharge_order_ttl_minutes),
+        }
+        return quote, rate_row
+
+    async def quote_order(self, amount: object) -> dict[str, Any]:
+        """Validate an amount and preview the credit without creating an order."""
+        base = self._validate_amount(amount)
+        quote, _ = await self._quote_amount(base)
+        return quote
+
+    async def create_order(self, user_id: int, amount: object) -> dict[str, Any]:
+        base = self._validate_amount(amount)
+        user = await self._store.get_portal_user(int(user_id))
+        if user is None:
+            raise ToolError("PORTAL_USER_NOT_FOUND", "用户不存在", status=404)
+
+        quote, rate_row = await self._quote_amount(base)
         order = await self._store.create_portal_recharge_order(
             user_id=int(user_id),
-            base_amount_usdt=_decimal_text(base),
-            rate_ton_per_usdt=_decimal_text(display_rate),
+            base_amount_usdt=quote["base_amount_usdt"],
+            rate_ton_per_usdt=quote["rate_ton_per_usdt"],
             market_price_usdt=str(rate_row.get("price_usdt") or ""),
             markup_percent=str(rate_row.get("markup_percent") or ""),
-            ton_amount=money_str(ton_amount),
+            ton_amount=quote["ton_amount"],
             wallets=self._wallets,
-            ttl_minutes=int(self._settings.recharge_order_ttl_minutes),
+            ttl_minutes=int(quote["ttl_minutes"]),
             amount_decimals=2,
         )
         return self._public_order(order)

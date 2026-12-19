@@ -3742,6 +3742,73 @@ class ChannelStore:
 
         return await self._call(do)
 
+    async def portal_user_has_link(self, user_id: int, link_id: int) -> bool:
+        def do() -> bool:
+            assert self._conn is not None
+            row = self._conn.execute(
+                "SELECT 1 FROM portal_user_links "
+                "WHERE user_id = ? AND link_id = ?",
+                (int(user_id), int(link_id)),
+            ).fetchone()
+            return row is not None
+
+        return await self._call(do)
+
+    async def purchase_portal_link(
+        self,
+        user_id: int,
+        link_id: int,
+        *,
+        price: object,
+        description: str,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
+        """Assign a link to a user, charging the fee only on first purchase."""
+        fee = to_money(price)
+
+        def do() -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
+            assert self._conn is not None
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                link_row = self._conn.execute(
+                    "SELECT * FROM portal_links WHERE id = ?", (int(link_id),)
+                ).fetchone()
+                if link_row is None:
+                    raise StoreError("portal link not found")
+                owned = self._conn.execute(
+                    "SELECT 1 FROM portal_user_links "
+                    "WHERE user_id = ? AND link_id = ?",
+                    (int(user_id), int(link_id)),
+                ).fetchone()
+                transaction: dict[str, Any] | None = None
+                if owned is None:
+                    if not bool(link_row["is_active"]):
+                        raise StoreError("portal link is inactive")
+                    if fee > 0:
+                        _, transaction = self._adjust_portal_balance_tx(
+                            self._conn,
+                            user_id=int(user_id),
+                            amount=-fee,
+                            kind="link_purchase",
+                            description=description,
+                        )
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO portal_user_links "
+                        "(user_id, link_id, created_at) VALUES (?, ?, ?)",
+                        (int(user_id), int(link_id), _now()),
+                    )
+                user_row = self._conn.execute(
+                    "SELECT * FROM portal_users WHERE id = ?", (int(user_id),)
+                ).fetchone()
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            if user_row is None:
+                raise StoreError("portal user not found")
+            return dict(user_row), transaction, owned is None
+
+        return await self._call(do)
+
     # ---- portal assets ---------------------------------------------------
 
     async def create_portal_asset(

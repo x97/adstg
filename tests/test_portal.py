@@ -2841,6 +2841,239 @@ def test_production_finance_requires_https_and_named_admin_session(tmp_path: Any
         asyncio.run(store.close())
 
 
+def test_portal_user_purchases_promotion_link(tmp_path: Any) -> None:
+    settings = _settings(tmp_path)
+    store = ChannelStore(settings.channel_tool_db_path)
+    ads = _FakeAds()
+    ai = _FakeAI()
+
+    async def setup() -> None:
+        await store.init()
+        await store.set_web_secret(LOGIN_TOKEN_SETTING, BOT_TOKEN)
+        await store.set_web_setting(LOGIN_USERNAME_SETTING, BOT_USERNAME)
+        user = await store.upsert_portal_user(tg_user_id=42)
+        await store.adjust_portal_balance(
+            int(user["id"]), 50, kind="recharge", description="seed"
+        )
+
+    asyncio.run(setup())
+    app = _app(settings, store, ads, ai)
+    try:
+        with TestClient(app, base_url="https://testserver") as client:
+            dashboard = _login_as(client, 42)
+            assert dashboard["config"]["link_price_ton"] == "20"
+
+            for url in (
+                "https://t.me/buyer_channel/123",
+                "https://t.me/+privateInvite",
+                "https://t.me/joinchat/abc",
+                "https://t.me/c/12345/6",
+            ):
+                rejected = client.post(
+                    "/portal/api/links/parse", json={"url": url}
+                )
+                assert rejected.status_code == 400
+                assert rejected.json()["error"]["code"] == "PORTAL_LINK_INVALID"
+
+            parsed = client.post(
+                "/portal/api/links/parse",
+                json={"url": "https://t.me/buyer_channel"},
+            )
+            assert parsed.status_code == 200
+            preview = parsed.json()["data"]
+            assert preview["title"] == "buyer_channel"
+            assert preview["kind"] == "channel"
+            assert preview["username"] == "buyer_channel"
+            assert preview["exists"] is False
+            assert preview["already_assigned"] is False
+            assert preview["price_ton"] == "20"
+            assert preview["balance_ton"] == "50"
+            assert preview["can_afford"] is True
+            assert (
+                client.get("/portal/api/links").json()["data"]["links"] == []
+            )
+
+            purchased = client.post(
+                "/portal/api/links/purchase",
+                json={"url": "https://t.me/buyer_channel"},
+            )
+            assert purchased.status_code == 200
+            purchase = purchased.json()["data"]
+            link = purchase["link"]
+            assert purchase["purchased"] is True
+            assert purchase["price_ton"] == "20"
+            assert purchase["balance_ton"] == "30"
+            assert purchase["transaction"]["kind"] == "link_purchase"
+            assert purchase["transaction"]["amount_ton"] == "-20"
+            assert "开通推广链接" in purchase["transaction"]["description"]
+            assert link["username"] == "buyer_channel"
+
+            links = client.get("/portal/api/links").json()["data"]["links"]
+            assert [item["id"] for item in links] == [link["id"]]
+
+            # Re-parsing and buying an already-owned link never charges again.
+            again_parse = client.post(
+                "/portal/api/links/parse",
+                json={"url": "@buyer_channel"},
+            ).json()["data"]
+            assert again_parse["already_assigned"] is True
+            assert again_parse["link_id"] == link["id"]
+            again = client.post(
+                "/portal/api/links/purchase",
+                json={"url": "@buyer_channel"},
+            ).json()["data"]
+            assert again["purchased"] is False
+            assert again["price_ton"] == "0"
+            assert again["balance_ton"] == "30"
+            transactions = client.get("/portal/api/transactions").json()[
+                "data"
+            ]["transactions"]
+            link_txs = [
+                tx for tx in transactions if tx["kind"] == "link_purchase"
+            ]
+            assert len(link_txs) == 1
+
+            # The activated link can immediately be used to place an order.
+            created = client.post(
+                "/portal/api/orders",
+                data={
+                    "link_id": str(link["id"]),
+                    "title": "自开通链接投流",
+                    "text": "测试广告文案",
+                    "cpm": "2",
+                    "budget": "1",
+                    "target_channels": "@target_one",
+                },
+            )
+            assert created.status_code == 200
+            assert created.json()["data"]["order"]["link_id"] == link["id"]
+    finally:
+        asyncio.run(store.close())
+
+
+def test_portal_user_link_purchase_fee_config_and_balance(tmp_path: Any) -> None:
+    settings = _settings(tmp_path, portal_link_price_ton="7.5")
+    store = ChannelStore(settings.channel_tool_db_path)
+    ads = _FakeAds()
+    ai = _FakeAI()
+
+    async def setup() -> int:
+        await store.init()
+        await store.set_web_secret(LOGIN_TOKEN_SETTING, BOT_TOKEN)
+        await store.set_web_setting(LOGIN_USERNAME_SETTING, BOT_USERNAME)
+        user = await store.upsert_portal_user(tg_user_id=42)
+        await store.adjust_portal_balance(
+            int(user["id"]), 3, kind="recharge", description="seed"
+        )
+        return int(user["id"])
+
+    user_id = asyncio.run(setup())
+    app = _app(settings, store, ads, ai)
+    try:
+        with TestClient(app, base_url="https://testserver") as client:
+            dashboard = _login_as(client, 42)
+            assert dashboard["config"]["link_price_ton"] == "7.5"
+            preview = client.post(
+                "/portal/api/links/parse",
+                json={"url": "https://t.me/custom_fee_channel"},
+            ).json()["data"]
+            assert preview["price_ton"] == "7.5"
+            assert preview["can_afford"] is False
+
+            rejected = client.post(
+                "/portal/api/links/purchase",
+                json={"url": "https://t.me/custom_fee_channel"},
+            )
+            assert rejected.status_code == 400
+            assert rejected.json()["error"]["code"] == "PORTAL_BALANCE_LOW"
+            assert (
+                client.get("/portal/api/links").json()["data"]["links"] == []
+            )
+
+            async def top_up() -> None:
+                await store.adjust_portal_balance(
+                    user_id, "4.5", kind="recharge", description="top up"
+                )
+
+            asyncio.run(top_up())
+            purchased = client.post(
+                "/portal/api/links/purchase",
+                json={"url": "https://t.me/custom_fee_channel"},
+            )
+            assert purchased.status_code == 200
+            data = purchased.json()["data"]
+            assert data["purchased"] is True
+            assert data["price_ton"] == "7.5"
+            assert data["balance_ton"] == "0"
+            assert data["transaction"]["amount_ton"] == "-7.5"
+    finally:
+        asyncio.run(store.close())
+
+
+async def test_portal_user_link_rejects_personal_and_group_profiles(
+    tmp_path: Any,
+) -> None:
+    class _ProfileOnlyAds(_FakeAds):
+        async def resolve_channels(
+            self,
+            account_id: str,
+            *,
+            promote_url: str = "",
+            channel_links: str = "",
+            for_excluding: bool = False,
+            max_channels: int = 20,
+        ) -> dict[str, Any]:
+            return {
+                "promote": None,
+                "promote_error": None,
+                "targets": [],
+                "target_errors": [],
+                "resolved_at": "2026-01-01T00:00:00+00:00",
+            }
+
+        async def resolve_profile(
+            self, ref: str
+        ) -> dict[str, Any] | None:
+            name = ref.strip().lstrip("@")
+            if name == "service_group":
+                raise ToolError(
+                    "PROMOTE_NOT_CHANNEL_OR_BOT",
+                    "推广链接仅支持公开频道或机器人，不支持群组链接",
+                    status=400,
+                )
+            kinds = {"personal_account": "user", "group_chat": "group"}
+            kind = kinds.get(name)
+            if kind is None:
+                return None
+            return {
+                "id": 910000 + len(name),
+                "kind": kind,
+                "title": name,
+                "username": name,
+                "photo_url": "",
+            }
+
+    settings = _settings(tmp_path)
+    store = ChannelStore(settings.channel_tool_db_path)
+    await store.init()
+    service = PortalService(settings, store, _ProfileOnlyAds())
+    try:
+        user = await store.upsert_portal_user(tg_user_id=42)
+        for url in (
+            "https://t.me/personal_account",
+            "https://t.me/group_chat",
+            "https://t.me/service_group",
+        ):
+            with pytest.raises(ToolError) as error:
+                await service.parse_user_link(int(user["id"]), url)
+            assert error.value.code == "PORTAL_LINK_UNSUPPORTED"
+            with pytest.raises(ToolError) as error:
+                await service.purchase_user_link(int(user["id"]), url)
+            assert error.value.code == "PORTAL_LINK_UNSUPPORTED"
+    finally:
+        await store.close()
+
+
 @pytest.mark.parametrize("action", ["resume_deletion", "close_deleted"])
 async def test_admin_refund_must_match_recorded_withdrawal(tmp_path: Any, action: str) -> None:
     store, ads, service, user, link = await _seed_portal_service(tmp_path)

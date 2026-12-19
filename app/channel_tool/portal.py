@@ -1,10 +1,11 @@
 """User-facing TON portal business logic.
 
 The portal is a reseller front for Telegram Ads: users top up a TON balance,
-pick one of the promotion links an administrator assigned to them, and place
-an ad order.  The order is created with our own Telegram Ads account and the
-upstream values are adjusted by ``PORTAL_ORDER_FACTOR`` while the portal keeps
-showing the values the user entered.
+pick one of their activated promotion links (assigned by an administrator or
+added themselves for a fee), and place an ad order.  The order is created with
+our own Telegram Ads account and the upstream values are adjusted by
+``PORTAL_ORDER_FACTOR`` while the portal keeps showing the values the user
+entered.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from app.channel_tool.store import (
     ChannelStore,
     InsufficientPortalBalance,
     PortalLinkAdLimitExceeded,
+    StoreError,
 )
 from app.config import Settings
 
@@ -78,26 +80,33 @@ def _split_channels(value: str) -> list[str]:
 
 
 def _parse_link_username(value: str) -> str:
-    """Extract a public Telegram username from a t.me link or @username."""
+    """Extract a public channel/bot username from a main t.me profile link.
+
+    Post links (``t.me/name/123``), invite/private links, preview links and
+    usernames with extra path segments are rejected here; groups and personal
+    accounts are additionally rejected after entity resolution.
+    """
     raw = (value or "").strip()
     if not raw:
         raise ToolError("PORTAL_LINK_REQUIRED", "请输入频道或机器人链接", status=400)
     if raw.startswith("@"):
         name = raw[1:]
     else:
-        name = re.sub(r"^https?://", "", raw, flags=re.IGNORECASE)
-        name = re.sub(
+        text = re.sub(r"^https?://", "", raw, flags=re.IGNORECASE)
+        text = re.sub(
             r"^(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/",
             "",
-            name,
+            text,
             flags=re.IGNORECASE,
         )
-        name = (
-            name.split("/", 1)[0]
-            .split("?", 1)[0]
-            .split("#", 1)[0]
-            .lstrip("@")
-        )
+        target = text.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+        if "/" in target or ":" in target or "@" in target:
+            raise ToolError(
+                "PORTAL_LINK_INVALID",
+                "仅支持公开频道或机器人的主页链接，不能使用帖子、群组、私密链接或个人账号",
+                status=400,
+            )
+        name = target.lstrip("@")
     if (
         not name
         or name.startswith("+")
@@ -106,7 +115,10 @@ def _parse_link_username(value: str) -> str:
     ):
         raise ToolError(
             "PORTAL_LINK_INVALID",
-            f"链接无效或不支持：{value}；请使用公开的 t.me 链接或 @username",
+            (
+                f"链接无效或不支持：{value}；仅支持公开频道或机器人的主页链接"
+                "（不能使用帖子、群组、私密链接或个人账号）"
+            ),
             status=400,
         )
     return name
@@ -178,6 +190,21 @@ class PortalService:
 
     def _image_price(self) -> Decimal:
         return to_money(self._settings.portal_ai_image_price_ton)
+
+    def _link_price(self) -> Decimal:
+        return to_money(self._settings.portal_link_price_ton)
+
+    @staticmethod
+    def _ensure_link_kind_allowed(kind: str) -> None:
+        if kind not in {"channel", "bot"}:
+            raise ToolError(
+                "PORTAL_LINK_UNSUPPORTED",
+                (
+                    "仅支持公开频道或机器人的主页链接，"
+                    "不支持帖子、群组、私密频道或个人账号"
+                ),
+                status=400,
+            )
 
     def _currency(self) -> str:
         return (self._settings.portal_currency_label or "Gram").strip()
@@ -450,6 +477,7 @@ class PortalService:
             "enabled": self.enabled,
             "currency": self._currency(),
             "ai_price_ton": money_str(self._image_price()),
+            "link_price_ton": money_str(self._link_price()),
             "ai_configured": configured,
             "min_cpm_gram": money_str(self._settings.portal_min_cpm_gram),
             "min_budget_gram": money_str(
@@ -526,6 +554,132 @@ class PortalService:
             user_id, active_only=True
         )
         return [self._public_link(row) for row in rows]
+
+    async def _find_existing_link(
+        self, entity: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        link_id = int(entity.get("existing_link_id") or 0)
+        if link_id > 0:
+            row = await self._store.get_portal_link(link_id)
+            if row is not None:
+                return row
+        if int(entity.get("entity_id") or 0) > 0:
+            row = await self._store.find_portal_link_by_entity(
+                str(entity.get("kind") or "channel"),
+                int(entity["entity_id"]),
+            )
+            if row is not None:
+                return row
+        return await self._store.find_portal_link_by_username(
+            str(entity.get("username") or "")
+        )
+
+    @staticmethod
+    def _ensure_link_available(link: dict[str, Any]) -> None:
+        PortalService._ensure_link_kind_allowed(
+            str(link.get("kind") or "")
+        )
+        if not bool(link.get("is_active")):
+            raise ToolError(
+                "PORTAL_LINK_UNAVAILABLE",
+                "该链接暂不可用，请联系客服",
+                status=400,
+            )
+
+    async def parse_user_link(
+        self, user_id: int, url: str
+    ) -> dict[str, Any]:
+        """Resolve a user-supplied channel/bot link and quote its fee."""
+        user = await self._user(user_id)
+        entity = await self._resolve_link_entity(url)
+        self._ensure_link_kind_allowed(str(entity.get("kind") or ""))
+        existing = await self._find_existing_link(entity)
+        if existing is not None:
+            self._ensure_link_available(existing)
+        already_assigned = (
+            await self._store.portal_user_has_link(
+                user_id, int(existing["id"])
+            )
+            if existing is not None
+            else False
+        )
+        price = self._link_price()
+        balance = to_money(user.get("balance_ton") or "0")
+        return {
+            "title": str(
+                entity.get("title") or entity.get("username") or ""
+            ),
+            "url": str(entity.get("url") or ""),
+            "kind": str(entity.get("kind") or "channel"),
+            "entity_id": int(entity.get("entity_id") or 0),
+            "username": str(entity.get("username") or ""),
+            "photo_url": str(entity.get("photo_url") or ""),
+            "source": str(entity.get("source") or ""),
+            "link_id": int(existing["id"]) if existing else None,
+            "exists": existing is not None,
+            "already_assigned": already_assigned,
+            "price_ton": money_str(price),
+            "balance_ton": money_str(balance),
+            "can_afford": price <= 0 or balance >= price,
+        }
+
+    async def purchase_user_link(
+        self, user_id: int, url: str
+    ) -> dict[str, Any]:
+        """Charge the configured fee and activate the link for the user."""
+        user = await self._user(user_id)
+        price = self._link_price()
+        entity = await self._resolve_link_entity(url)
+        self._ensure_link_kind_allowed(str(entity.get("kind") or ""))
+        existing = await self._find_existing_link(entity)
+        if existing is not None:
+            self._ensure_link_available(existing)
+        if price > 0 and to_money(user.get("balance_ton") or "0") < price:
+            raise ToolError(
+                "PORTAL_BALANCE_LOW",
+                f"余额不足，开通推广链接需要 {money_str(price)} TON",
+                status=400,
+            )
+        link = await self._find_or_create_link(entity)
+        self._ensure_link_available(link)
+        description = f"开通推广链接：{self._link_display_name(link)}"
+        try:
+            _, transaction, newly_assigned = (
+                await self._store.purchase_portal_link(
+                    int(user_id),
+                    int(link["id"]),
+                    price=price,
+                    description=description,
+                )
+            )
+        except InsufficientPortalBalance:
+            raise ToolError(
+                "PORTAL_BALANCE_LOW",
+                f"余额不足，开通推广链接需要 {money_str(price)} TON",
+                status=400,
+            ) from None
+        except StoreError as exc:
+            if "inactive" in str(exc):
+                raise ToolError(
+                    "PORTAL_LINK_UNAVAILABLE",
+                    "该链接暂不可用，请联系客服",
+                    status=400,
+                ) from None
+            raise ToolError(
+                "PORTAL_LINK_NOT_FOUND", "推广链接不存在", status=404
+            ) from None
+        updated = await self._store.get_portal_user(int(user_id)) or user
+        return {
+            "link": self._public_link(link),
+            "purchased": newly_assigned,
+            "price_ton": money_str(price if newly_assigned else 0),
+            "balance_ton": money_str(updated.get("balance_ton") or "0"),
+            "transaction": (
+                self._public_transaction(transaction)
+                if transaction is not None
+                else None
+            ),
+        }
 
     async def link_avatar(
         self, user_id: int, link_id: int
@@ -2482,8 +2636,7 @@ class PortalService:
                 else:
                     if isinstance(profile, dict) and profile:
                         kind = str(profile.get("kind") or "").strip()
-                        if kind not in {"channel", "bot", "user"}:
-                            kind = "channel"
+                        self._ensure_link_kind_allowed(kind)
                         entity_id = int(profile.get("id") or 0)
                         resolved_username = str(
                             profile.get("username") or username
@@ -2516,11 +2669,29 @@ class PortalService:
                                 "existing_link_id": None,
                             }
 
-        hint = "请确认链接是公开的频道、机器人或用户"
-        for error in (ads_error, profile_error):
-            if error is not None and error.message:
-                hint = error.message
-                break
+        errors = [
+            error
+            for error in (ads_error, profile_error)
+            if error is not None and error.message
+        ]
+        unsupported = next(
+            (
+                error
+                for error in errors
+                if error.code
+                in {"PROMOTE_NOT_CHANNEL_OR_BOT", "PORTAL_LINK_UNSUPPORTED"}
+            ),
+            None,
+        )
+        if unsupported is not None:
+            raise ToolError(
+                "PORTAL_LINK_UNSUPPORTED", unsupported.message, status=400
+            )
+        hint = (
+            errors[0].message
+            if errors
+            else "请确认链接是公开的频道或机器人"
+        )
         raise ToolError(
             "PORTAL_LINK_RESOLVE_FAILED",
             f"无法解析该链接：{hint}",

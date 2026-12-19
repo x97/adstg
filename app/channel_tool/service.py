@@ -637,6 +637,14 @@ class ChannelToolService:
                 ) from exc
 
             if isinstance(entity, Channel):
+                if getattr(entity, "megagroup", False) or getattr(
+                    entity, "gigagroup", False
+                ):
+                    raise ToolError(
+                        "PROMOTE_NOT_CHANNEL_OR_BOT",
+                        "推广链接仅支持公开频道或机器人，不支持群组链接",
+                        status=400,
+                    )
                 kind = "channel"
                 title = str(getattr(entity, "title", "") or "")
             elif isinstance(entity, User) and getattr(entity, "bot", False):
@@ -650,22 +658,24 @@ class ChannelToolService:
                     if part
                 )
             elif isinstance(entity, User):
-                kind = "user"
-                title = " ".join(
-                    part
-                    for part in (
-                        getattr(entity, "first_name", "") or "",
-                        getattr(entity, "last_name", "") or "",
-                    )
-                    if part
+                raise ToolError(
+                    "PROMOTE_NOT_CHANNEL_OR_BOT",
+                    "推广链接仅支持公开频道或机器人，不支持个人账号",
+                    status=400,
                 )
             else:
                 raise ToolError(
                     "PROMOTE_NOT_CHANNEL_OR_BOT",
-                    "推广链接必须是公开频道、机器人或用户",
+                    "推广链接仅支持公开频道或机器人，不支持群组、私密频道或个人账号",
                     status=400,
                 )
             username = str(getattr(entity, "username", "") or "")
+            if not username:
+                raise ToolError(
+                    "PROMOTE_NOT_CHANNEL_OR_BOT",
+                    "推广链接仅支持公开频道或机器人，不支持私密频道",
+                    status=400,
+                )
             photo_data = b""
             if getattr(entity, "photo", None) is not None:
                 buffer = BytesIO()

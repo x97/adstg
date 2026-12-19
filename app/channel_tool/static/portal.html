@@ -145,13 +145,14 @@
           <section class="portal-form-card">
             <div class="form-card-head">
               <span class="form-step">01</span>
-              <div><h2>推广链接</h2><p>由平台审核并分配，只能选择，不能自行输入</p></div>
-              <button type="button" class="info-dot" data-tip="推广链接由平台提前审核配置，避免填写错误或违规链接。你只能选择管理员分配给自己的链接。">?</button>
+              <div><h2>推广链接</h2><p>选择已开通的链接，或自行解析添加（每个链接 <strong id="create-link-price">20 TON</strong>）</p></div>
+              <button type="button" id="create-link-add" class="portal-btn soft small create-link-add">＋ 添加链接</button>
+              <button type="button" class="info-dot" data-tip="推广链接仅支持公开频道或机器人的主页链接，不支持帖子、群组、私密链接或个人账号。可联系客服分配，也可点击「添加链接」解析并开通，确认后从余额扣费。">?</button>
             </div>
             <div id="create-links" class="create-links"></div>
             <div id="create-link-detail" class="create-link-detail" hidden></div>
             <p id="create-links-empty" class="portal-empty" hidden>
-              暂无可用的推广链接，请联系客服为你分配投放链接：
+              暂无可用的推广链接，可点击「添加链接」自行开通，或联系客服为你分配投放链接：
               <a id="create-links-contact" class="portal-inline-link"
                  href="https://t.me/adstgkf" target="_blank"
                  rel="noreferrer">私聊客服</a>
@@ -799,7 +800,7 @@
             <strong id="recharge-rate">—</strong>
             <span id="recharge-rate-updated" class="recharge-rate-updated"></span>
           </div>
-          <p class="recharge-copy">选择充值金额后按提示向收款地址转账，到账后自动增加 TON 余额。仅支持 USDT（TRC20）网络。</p>
+          <p class="recharge-copy">选择充值金额并确认订单后，按提示向收款地址转账，到账后自动增加 TON 余额。仅支持 USDT（TRC20）网络。</p>
           <div id="recharge-presets" class="recharge-presets"></div>
           <div class="recharge-custom-row">
             <input id="recharge-custom-input" type="text" inputmode="numeric" maxlength="8" placeholder="自定义金额（整数 USDT）" autocomplete="off">
@@ -962,6 +963,75 @@
         <button type="button" id="portal-confirm-cancel" class="portal-btn ghost">取消</button>
         <button type="button" id="portal-confirm-ok" class="portal-btn danger">确认删除</button>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="link-add-dialog" class="portal-dialog link-add-dialog">
+    <div class="dialog-head">
+      <div>
+        <h2>添加推广链接</h2>
+        <p>仅支持公开频道或机器人主页链接，帖子、群组、私密链接及个人账号不可用。每个链接收费 <strong id="link-add-price">— TON</strong>。</p>
+      </div>
+      <button type="button" id="link-add-close" class="dialog-close" aria-label="关闭">×</button>
+    </div>
+    <form id="link-add-form" novalidate>
+      <div class="link-add-row">
+        <input id="link-add-input" type="text" maxlength="512" placeholder="https://t.me/your_channel 或 @username" autocomplete="off">
+        <button type="button" id="link-add-parse" class="portal-btn soft">解析链接</button>
+      </div>
+      <div id="link-add-preview" class="link-add-preview" hidden>
+        <div class="link-add-summary">
+          <span id="link-add-kind" class="link-add-kind">频道</span>
+          <div>
+            <strong id="link-add-title">—</strong>
+            <span id="link-add-meta"></span>
+          </div>
+        </div>
+        <div class="link-add-rows">
+          <div class="link-add-row-line"><span>开通费用</span><strong id="link-add-fee">—</strong></div>
+          <div class="link-add-row-line subtle"><span>当前余额</span><strong id="link-add-balance">—</strong></div>
+        </div>
+        <p id="link-add-note" class="link-add-note"></p>
+      </div>
+      <p id="link-add-error" class="portal-result error" hidden></p>
+      <div class="portal-confirm-actions">
+        <button type="button" id="link-add-cancel" class="portal-btn ghost">取消</button>
+        <button type="submit" id="link-add-confirm" class="portal-btn primary" disabled>确认开通</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="recharge-confirm-dialog" class="portal-dialog recharge-confirm-dialog">
+    <div class="dialog-head">
+      <div>
+        <h2>确认充值</h2>
+        <p>请核对充值信息，确认后生成支付订单。</p>
+      </div>
+      <button type="button" id="recharge-confirm-close" class="dialog-close" aria-label="关闭">×</button>
+    </div>
+    <div class="recharge-confirm-card">
+      <div class="recharge-confirm-row">
+        <span>充值金额</span>
+        <strong id="recharge-confirm-base">— USDT</strong>
+      </div>
+      <div class="recharge-confirm-row highlight">
+        <span>到账金额</span>
+        <strong id="recharge-confirm-ton">— TON</strong>
+      </div>
+      <div class="recharge-confirm-row subtle">
+        <span>当前汇率</span>
+        <strong id="recharge-confirm-rate">—</strong>
+      </div>
+      <div class="recharge-confirm-row subtle">
+        <span>有效期</span>
+        <strong id="recharge-confirm-ttl">—</strong>
+      </div>
+    </div>
+    <p class="recharge-confirm-note">确认后将生成专属支付金额（含唯一小数）与 TRC20 收款地址，请在有效期内完成转账。</p>
+    <p id="recharge-confirm-error" class="portal-result error" hidden></p>
+    <div class="portal-confirm-actions">
+      <button type="button" id="recharge-confirm-cancel" class="portal-btn ghost">取消</button>
+      <button type="button" id="recharge-confirm-ok" class="portal-btn primary">确认充值</button>
     </div>
   </dialog>
 

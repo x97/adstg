@@ -109,6 +109,7 @@
     recharge: { label: "余额充值", icon: "＋" },
     adjust: { label: "余额调整", icon: "±" },
     ai_image: { label: "AI 生图", icon: "✦" },
+    link_purchase: { label: "推广链接开通", icon: "◎" },
     order: { label: "投流消费", icon: "↗" },
     refund: { label: "退款", icon: "↩" },
   };
@@ -125,6 +126,8 @@
     links: [],
     linksLoaded: false,
     selectedLinkId: null,
+    linkAddResult: null,
+    linkAddBusy: false,
     resolvedTargets: [],
     targetErrors: [],
     targetMode: "channels",
@@ -165,6 +168,8 @@
     rechargePreviewTon: null,
     rechargeOrders: [],
     rechargeOrder: null,
+    rechargeConfirmAmount: null,
+    rechargeSubmitting: false,
     rechargePollTimer: null,
     rechargeCountdownTimer: null,
     confirmResolve: null,
@@ -517,7 +522,7 @@
       body.append(el("span", null, `${kindLabel(link.kind)}${link.username ? ` · @${link.username}` : ""}`));
       body.append(el("small", null, link.entity_id
         ? `ID ${link.entity_id}`
-        : "平台已审核链接"));
+        : "已开通链接"));
       const maxAds = maxAdsPerLink();
       if (maxAds > 0) {
         const reached = linkReachedAdLimit(link);
@@ -601,6 +606,189 @@
       box.append(
         el("p", "link-limit-warning", linkAdLimitMessage(link))
       );
+    }
+  }
+
+  function linkPriceText() {
+    const config = state.config || {};
+    const price = Number(config.link_price_ton || 0);
+    return price > 0 ? `${fmtMoney(config.link_price_ton)} TON` : "免费";
+  }
+
+  function openLinkAddDialog() {
+    const dialog = $("link-add-dialog");
+    const error = $("link-add-error");
+    state.linkAddResult = null;
+    state.linkAddBusy = false;
+    $("link-add-price").textContent = linkPriceText();
+    $("link-add-input").value = "";
+    $("link-add-preview").hidden = true;
+    error.hidden = true;
+    error.textContent = "";
+    const price = Number((state.config || {}).link_price_ton || 0);
+    const confirm = $("link-add-confirm");
+    confirm.disabled = true;
+    confirm.textContent = price > 0 ? `确认开通（${linkPriceText()}）` : "确认开通";
+    $("link-add-cancel").disabled = false;
+    $("link-add-parse").disabled = false;
+    $("link-add-close").disabled = false;
+    if (!dialog.open) dialog.showModal();
+    window.setTimeout(() => {
+      if (dialog.open) $("link-add-input").focus();
+    }, 0);
+  }
+
+  function closeLinkAddDialog() {
+    if (state.linkAddBusy) return;
+    const dialog = $("link-add-dialog");
+    if (dialog.open) dialog.close();
+  }
+
+  function resetLinkAddPreview() {
+    state.linkAddResult = null;
+    $("link-add-preview").hidden = true;
+    $("link-add-error").hidden = true;
+    const confirm = $("link-add-confirm");
+    const price = Number((state.config || {}).link_price_ton || 0);
+    confirm.disabled = true;
+    confirm.textContent = price > 0 ? `确认开通（${linkPriceText()}）` : "确认开通";
+  }
+
+  function renderLinkAddPreview(data) {
+    const preview = $("link-add-preview");
+    preview.hidden = false;
+    $("link-add-kind").textContent = data.kind === "bot" ? "机器人" : "频道";
+    $("link-add-title").textContent =
+      data.title || data.username || data.url || "推广链接";
+    const meta = [];
+    if (data.username) meta.push(`@${data.username}`);
+    if (data.entity_id) meta.push(`ID ${data.entity_id}`);
+    $("link-add-meta").textContent = meta.join(" · ") || data.url || "";
+    const feeNode = $("link-add-fee");
+    const note = $("link-add-note");
+    const price = Number(data.price_ton || 0);
+    const feeText = price > 0 ? `${fmtMoney(data.price_ton)} TON` : "免费";
+    note.classList.remove("warn");
+    if (data.already_assigned) {
+      feeNode.textContent = "已开通 · 无需支付";
+      note.textContent =
+        "该链接已在你的可用列表中，确认后将直接选中用于投流。";
+    } else {
+      feeNode.textContent = feeText;
+      if (!data.can_afford) {
+        const shortfall = Math.max(
+          0,
+          price - Number(data.balance_ton || 0)
+        );
+        note.textContent = `余额不足，还差 ${fmtMoney(shortfall)} TON，请先充值后再开通。`;
+        note.classList.add("warn");
+      } else {
+        note.textContent =
+          "确认后将立即从余额扣费并开通该链接，开通后即可选择用于投流。";
+      }
+    }
+    $("link-add-balance").textContent = `${fmtMoney(data.balance_ton)} TON`;
+    const confirm = $("link-add-confirm");
+    confirm.textContent = data.already_assigned
+      ? "使用该链接"
+      : `确认开通（${feeText}）`;
+    confirm.disabled = data.already_assigned ? false : !data.can_afford;
+  }
+
+  async function parseUserLink() {
+    if (state.linkAddBusy) return;
+    const input = $("link-add-input");
+    const url = input.value.trim();
+    const error = $("link-add-error");
+    error.hidden = true;
+    error.textContent = "";
+    $("link-add-preview").hidden = true;
+    state.linkAddResult = null;
+    const confirm = $("link-add-confirm");
+    confirm.disabled = true;
+    confirm.textContent = Number((state.config || {}).link_price_ton || 0) > 0
+      ? `确认开通（${linkPriceText()}）`
+      : "确认开通";
+    if (!url) {
+      error.textContent = "请输入频道或机器人主页链接";
+      error.hidden = false;
+      return;
+    }
+    const button = $("link-add-parse");
+    setBusyButton(button, true, "解析中…");
+    try {
+      const data = await api("/portal/api/links/parse", {
+        method: "POST",
+        body: { url },
+      });
+      state.linkAddResult = data;
+      renderLinkAddPreview(data);
+    } catch (err) {
+      error.textContent = (err && err.message) || "链接解析失败，请稍后重试";
+      error.hidden = false;
+    } finally {
+      setBusyButton(button, false);
+    }
+  }
+
+  async function purchaseUserLink() {
+    const result = state.linkAddResult;
+    if (!result || state.linkAddBusy) return;
+    const url = $("link-add-input").value.trim() || result.url || "";
+    const error = $("link-add-error");
+    error.hidden = true;
+    error.textContent = "";
+    const confirm = $("link-add-confirm");
+    const cancel = $("link-add-cancel");
+    const parseButton = $("link-add-parse");
+    const closeButton = $("link-add-close");
+    state.linkAddBusy = true;
+    cancel.disabled = true;
+    parseButton.disabled = true;
+    closeButton.disabled = true;
+    setBusyButton(
+      confirm,
+      true,
+      result.already_assigned ? "处理中…" : "开通中…"
+    );
+    try {
+      const data = await api("/portal/api/links/purchase", {
+        method: "POST",
+        body: { url },
+      });
+      const link = data && data.link;
+      if (data && data.balance_ton !== undefined) {
+        setBalance(data.balance_ton);
+      }
+      state.transactionsLoaded = false;
+      state.linkAddBusy = false;
+      $("link-add-dialog").close();
+      if (link && link.id) {
+        await loadLinks(true);
+        if (state.links.some((item) => Number(item.id) === Number(link.id))) {
+          selectLink(link.id);
+        }
+      }
+      if (data && data.purchased) {
+        const price = Number(data.price_ton || 0);
+        toast(
+          price > 0
+            ? `推广链接已开通，已扣除 ${fmtMoney(data.price_ton)} TON`
+            : "推广链接已开通",
+          "success"
+        );
+      } else {
+        toast("该链接已开通，可直接用于投流", "success");
+      }
+    } catch (err) {
+      error.textContent = (err && err.message) || "开通失败，请稍后重试";
+      error.hidden = false;
+    } finally {
+      state.linkAddBusy = false;
+      setBusyButton(confirm, false);
+      cancel.disabled = false;
+      parseButton.disabled = false;
+      closeButton.disabled = false;
     }
   }
 
@@ -1788,6 +1976,10 @@
     const config = state.config;
     if (!config) return;
     $("ai-price-label").textContent = `AI 生图 ${fmtMoney(config.ai_price_ton, 3)} TON / 张`;
+    const linkPrice = $("create-link-price");
+    if (linkPrice) linkPrice.textContent = linkPriceText();
+    const linkAddPrice = $("link-add-price");
+    if (linkAddPrice) linkAddPrice.textContent = linkPriceText();
     $("ai-dialog-price").textContent = `${fmtMoney(config.ai_price_ton, 3)} TON`;
     $("ai-generate-price").textContent = `${fmtMoney(config.ai_price_ton, 3)} TON`;
     $("cpm-hint").textContent = `最低 ${fmtMoney(config.min_cpm_gram, 3)} ${config.currency} · 按千次展示计费`;
@@ -4449,11 +4641,36 @@
     }
   }
 
+  function estimateRechargeTon(amount) {
+    const config = state.rechargeConfig || {};
+    const rate = Number(config.rate_ton_per_usdt || 0);
+    const value = Number(amount);
+    if (
+      !Number.isFinite(rate) ||
+      rate <= 0 ||
+      !Number.isFinite(value) ||
+      value <= 0
+    ) {
+      return null;
+    }
+    return Number((value * rate).toFixed(9));
+  }
+
+  function showRechargeError(message) {
+    const error = $("recharge-error");
+    if (!error) return;
+    if (!message) {
+      error.hidden = true;
+      error.textContent = "";
+      return;
+    }
+    error.textContent = message;
+    error.hidden = false;
+  }
+
   function updateRechargePreview(overrideTon = null) {
     const box = $("recharge-preview");
     if (!box) return;
-    const config = state.rechargeConfig || {};
-    const rate = Number(config.rate_ton_per_usdt || 0);
     const amount = Number(state.rechargeAmount);
     let ton = null;
     if (
@@ -4462,13 +4679,8 @@
       Number.isFinite(Number(overrideTon))
     ) {
       ton = Number(overrideTon);
-    } else if (
-      Number.isFinite(rate) &&
-      rate > 0 &&
-      Number.isFinite(amount) &&
-      amount > 0
-    ) {
-      ton = Number((amount * rate).toFixed(9));
+    } else {
+      ton = estimateRechargeTon(state.rechargeAmount);
     }
     if (ton === null || !Number.isFinite(ton) || ton <= 0) {
       box.hidden = true;
@@ -4482,23 +4694,63 @@
     box.hidden = false;
   }
 
-  function selectRechargeAmount(amount, create = false) {
-    state.rechargeAmount = String(amount ?? "").trim();
+  function openRechargeConfirm(amount) {
+    const raw = String(amount ?? "").trim();
+    const config = state.rechargeConfig || {};
+    showRechargeError("");
+    if (!raw) {
+      showRechargeError("请输入充值金额");
+      return;
+    }
+    const numeric = Number(raw);
+    if (!Number.isFinite(numeric) || numeric <= 0 || !Number.isInteger(numeric)) {
+      showRechargeError("充值金额只能输入整数");
+      return;
+    }
+    const value = String(numeric);
+    state.rechargeAmount = value;
     syncRechargeSelectedButton();
     updateRechargePreview();
-    if (create) {
-      void createRechargeOrder(state.rechargeAmount);
+    const min = Number(config.min_usdt || 0);
+    const max = Number(config.max_usdt || 0);
+    if (min > 0 && numeric < min) {
+      showRechargeError(`最低充值 ${config.min_usdt} USDT`);
+      return;
     }
+    if (max > 0 && numeric > max) {
+      showRechargeError(`最高充值 ${config.max_usdt} USDT`);
+      return;
+    }
+    const ton = estimateRechargeTon(value);
+    if (ton === null) {
+      showRechargeError("汇率暂未更新，请稍后再试");
+      return;
+    }
+    const rate = String(config.rate_ton_per_usdt || "").trim();
+    state.rechargeConfirmAmount = value;
+    $("recharge-confirm-base").textContent = `${value} USDT`;
+    $("recharge-confirm-ton").textContent = `${fmtMoney(ton, 9)} TON`;
+    $("recharge-confirm-rate").textContent = rate
+      ? `1 USDT = ${rate} TON`
+      : "—";
+    $("recharge-confirm-ttl").textContent = config.ttl_minutes
+      ? `${config.ttl_minutes} 分钟`
+      : "—";
+    const error = $("recharge-confirm-error");
+    error.hidden = true;
+    error.textContent = "";
+    $("recharge-confirm-ok").disabled = false;
+    $("recharge-confirm-ok").textContent = "确认充值";
+    $("recharge-confirm-cancel").disabled = false;
+    const dialog = $("recharge-confirm-dialog");
+    if (!dialog.open) dialog.showModal();
   }
 
   function submitRechargeCustom() {
     const input = $("recharge-custom-input");
     const value = String(input.value || "").replace(/[^\d]/g, "");
     if (value !== input.value) input.value = value;
-    state.rechargeAmount = value;
-    syncRechargeSelectedButton();
-    updateRechargePreview();
-    void createRechargeOrder(value);
+    openRechargeConfirm(value);
   }
 
   function renderRechargeHistory(orders) {
@@ -4639,12 +4891,15 @@
     const presets = $("recharge-presets");
     presets.replaceChildren();
     for (const amount of config.presets || []) {
-      const button = el("button", "recharge-amount-btn", `${amount} USDT`);
+      const button = el("button", "recharge-amount-btn");
       button.type = "button";
       button.dataset.amount = String(amount);
-      button.addEventListener("click", () =>
-        selectRechargeAmount(amount, true)
+      const ton = estimateRechargeTon(amount);
+      button.append(
+        el("strong", null, `${amount} USDT`),
+        el("span", null, ton === null ? "—" : `约 ${fmtMoney(ton)} TON`)
       );
+      button.addEventListener("click", () => openRechargeConfirm(amount));
       presets.append(button);
     }
     const input = $("recharge-custom-input");
@@ -4682,40 +4937,43 @@
     }
   }
 
-  async function createRechargeOrder(amount) {
-    const value = String(amount ?? "").trim();
-    const error = $("recharge-error");
-    if (error) error.hidden = true;
-    if (!value) {
-      if (error) {
-        error.textContent = "请输入充值金额";
-        error.hidden = false;
-      }
-      return;
-    }
-    $("recharge-custom-submit").disabled = true;
+  async function confirmRechargeOrder() {
+    const amount = state.rechargeConfirmAmount;
+    if (!amount || state.rechargeSubmitting) return;
+    const ok = $("recharge-confirm-ok");
+    const cancel = $("recharge-confirm-cancel");
+    const error = $("recharge-confirm-error");
+    error.hidden = true;
+    error.textContent = "";
+    state.rechargeSubmitting = true;
+    ok.disabled = true;
+    cancel.disabled = true;
+    ok.textContent = "创建订单中…";
     try {
       const data = await api("/portal/api/recharge/orders", {
         method: "POST",
-        body: { amount_usdt: value },
+        body: { amount_usdt: amount },
       });
       const order = data && data.order;
-      if (!order) return;
+      if (!order) throw new Error("创建订单失败，请稍后重试");
       state.rechargeOrders = [
         order,
         ...state.rechargeOrders.filter((item) => item.id !== order.id),
       ];
-      state.rechargeAmount = String(order.base_amount_usdt || value);
+      state.rechargeAmount = String(order.base_amount_usdt || amount);
+      state.rechargeConfirmAmount = null;
+      $("recharge-custom-input").value = "";
+      $("recharge-confirm-dialog").close();
       showRechargeOrder(order);
       renderRechargeHistory(state.rechargeOrders);
-      $("recharge-custom-input").value = "";
     } catch (err) {
-      if (error) {
-        error.textContent = err.message;
-        error.hidden = false;
-      }
+      error.textContent = (err && err.message) || "创建订单失败，请稍后重试";
+      error.hidden = false;
     } finally {
-      $("recharge-custom-submit").disabled = false;
+      state.rechargeSubmitting = false;
+      ok.disabled = false;
+      cancel.disabled = false;
+      ok.textContent = "确认充值";
     }
   }
 
@@ -5013,6 +5271,36 @@
         void showPortalView("recharge");
       });
     }
+    $("create-link-add").addEventListener("click", openLinkAddDialog);
+    $("link-add-parse").addEventListener("click", () => void parseUserLink());
+    $("link-add-input").addEventListener("input", resetLinkAddPreview);
+    $("link-add-input").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        void parseUserLink();
+      }
+    });
+    $("link-add-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (state.linkAddResult) {
+        void purchaseUserLink();
+      } else {
+        void parseUserLink();
+      }
+    });
+    const linkAddDialog = $("link-add-dialog");
+    $("link-add-close").addEventListener("click", closeLinkAddDialog);
+    $("link-add-cancel").addEventListener("click", closeLinkAddDialog);
+    linkAddDialog.addEventListener("cancel", (event) => {
+      if (state.linkAddBusy) event.preventDefault();
+    });
+    linkAddDialog.addEventListener("click", (event) => {
+      if (event.target === linkAddDialog) closeLinkAddDialog();
+    });
+    linkAddDialog.addEventListener("close", () => {
+      state.linkAddResult = null;
+      state.linkAddBusy = false;
+    });
     $("recharge-custom-submit").addEventListener("click", () => {
       submitRechargeCustom();
     });
@@ -5051,6 +5339,26 @@
       updateRechargePreview();
       const error = $("recharge-error");
       if (error) error.hidden = true;
+    });
+
+    const rechargeConfirmDialog = $("recharge-confirm-dialog");
+    const closeRechargeConfirm = () => {
+      if (state.rechargeSubmitting) return;
+      if (rechargeConfirmDialog.open) rechargeConfirmDialog.close();
+    };
+    $("recharge-confirm-close").addEventListener("click", closeRechargeConfirm);
+    $("recharge-confirm-cancel").addEventListener("click", closeRechargeConfirm);
+    $("recharge-confirm-ok").addEventListener("click", () => {
+      void confirmRechargeOrder();
+    });
+    rechargeConfirmDialog.addEventListener("cancel", (event) => {
+      if (state.rechargeSubmitting) event.preventDefault();
+    });
+    rechargeConfirmDialog.addEventListener("click", (event) => {
+      if (event.target === rechargeConfirmDialog) closeRechargeConfirm();
+    });
+    rechargeConfirmDialog.addEventListener("close", () => {
+      state.rechargeConfirmAmount = null;
     });
 
     $("portal-confirm-cancel").addEventListener("click", () =>

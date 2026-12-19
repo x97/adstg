@@ -1274,18 +1274,27 @@ button { cursor: pointer; }
 .recharge-rate-updated { color: var(--p-muted); font-size: 11px; }
 .recharge-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 9px; }
 .recharge-amount-btn {
-  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 54px;
   border: 1px solid rgba(47, 143, 245, 0.28);
   border-radius: 11px;
   background: rgba(255, 255, 255, 0.82);
   color: var(--p-text);
   font-size: 13px;
   font-weight: 650;
+  line-height: 1.2;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
 }
+.recharge-amount-btn strong { font-size: 13px; font-weight: 700; }
+.recharge-amount-btn span { color: var(--p-muted); font-size: 10.5px; font-weight: 500; }
 .recharge-amount-btn:hover { border-color: rgba(47, 143, 245, 0.55); background: var(--p-mint-soft); transform: translateY(-1px); }
 .recharge-amount-btn.selected { border-color: rgba(47, 143, 245, 0.72); background: var(--p-mint-soft); color: #1d5fa8; box-shadow: 0 0 0 2px rgba(47, 143, 245, 0.1); }
+.recharge-amount-btn.selected span { color: #1d5fa8; }
 .recharge-custom-row { display: flex; gap: 8px; }
 .recharge-custom-row input {
   flex: 1;
@@ -1382,6 +1391,79 @@ button { cursor: pointer; }
   letter-spacing: 0.01em;
 }
 .recharge-body .portal-btn.block { text-decoration: none; }
+
+.create-link-add { flex: 0 0 auto; white-space: nowrap; }
+.link-add-dialog { width: min(480px, calc(100% - 28px)); }
+.link-add-row { display: flex; gap: 8px; }
+.link-add-row input {
+  flex: 1;
+  min-width: 0;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--p-line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--p-text);
+  font-size: 13px;
+  outline: none;
+}
+.link-add-row input:focus { border-color: rgba(47, 143, 245, 0.5); box-shadow: 0 0 0 3px rgba(47, 143, 245, 0.08); }
+.link-add-row .portal-btn { flex: 0 0 auto; min-height: 42px; }
+.link-add-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  margin-top: 14px;
+  padding: 15px 16px;
+  border: 1px solid rgba(47, 143, 245, 0.26);
+  border-radius: 14px;
+  background:
+    radial-gradient(circle at 94% 0%, rgba(47, 143, 245, 0.13), transparent 46%),
+    rgba(240, 248, 255, 0.78);
+}
+.link-add-summary { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.link-add-kind {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--p-mint-soft);
+  color: #1d5fa8;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-align: center;
+  line-height: 1.2;
+}
+.link-add-summary > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.link-add-summary strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-add-summary span { color: var(--p-muted); font-size: 11px; overflow-wrap: anywhere; }
+.link-add-rows { display: flex; flex-direction: column; gap: 8px; padding-top: 11px; border-top: 1px dashed rgba(47, 143, 245, 0.24); }
+.link-add-row-line { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--p-muted-strong); font-size: 12px; }
+.link-add-row-line strong { color: #1d5fa8; font-size: 15px; }
+.link-add-row-line.subtle strong { color: var(--p-muted-strong); font-size: 12.5px; font-weight: 600; }
+.link-add-note { margin: 0; color: var(--p-muted); font-size: 11.5px; line-height: 1.65; }
+.link-add-note.warn { color: #c0263f; font-weight: 600; }
+
+.recharge-confirm-dialog { width: min(420px, calc(100% - 28px)); }
+.recharge-confirm-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 17px 18px;
+  border: 1px solid rgba(47, 143, 245, 0.24);
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 92% 0%, rgba(47, 143, 245, 0.14), transparent 48%),
+    rgba(240, 248, 255, 0.8);
+}
+.recharge-confirm-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--p-muted-strong); font-size: 12.5px; }
+.recharge-confirm-row strong { color: var(--p-text); font-size: 15px; }
+.recharge-confirm-row.highlight { padding-bottom: 12px; border-bottom: 1px dashed rgba(47, 143, 245, 0.24); }
+.recharge-confirm-row.highlight strong { color: #1d5fa8; font-size: 22px; letter-spacing: -0.01em; }
+.recharge-confirm-row.subtle strong { color: var(--p-muted-strong); font-size: 12.5px; font-weight: 600; }
+.recharge-confirm-note { margin: 14px 0 0; color: var(--p-muted); font-size: 11.5px; line-height: 1.65; }
 
 .portal-toast {
   position: fixed;

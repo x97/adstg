@@ -134,6 +134,36 @@ def _format_expiry(value: object) -> str:
         return str(value or "")
 
 
+def recharge_confirm_text(quote: dict[str, Any]) -> str:
+    return "\n".join(
+        [
+            "确认充值",
+            "",
+            f"充值金额：{quote.get('base_amount_usdt')} USDT",
+            f"到账金额：{quote.get('ton_amount')} TON",
+            f"汇率：1 USDT = {quote.get('rate_ton_per_usdt')} TON",
+            f"有效期：{quote.get('ttl_minutes')} 分钟",
+            "",
+            "确认后将生成专属支付金额和收款地址，请在有效期内完成转账。",
+            "仅支持 TRC20 网络。",
+        ]
+    )
+
+
+def recharge_confirm_keyboard(amount: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="确认充值",
+                    callback_data=f"recharge:confirm:{amount}",
+                ),
+                InlineKeyboardButton(text="取消", callback_data="recharge:cancel"),
+            ]
+        ]
+    )
+
+
 def recharge_order_text(order: dict[str, Any]) -> str:
     status = str(order.get("status") or "pending")
     status_label = _RECHARGE_STATUS_LABELS.get(status, status)
@@ -462,6 +492,11 @@ class PortalBotRuntime:
         if data.startswith("recharge:amount:"):
             self._awaiting_amount.discard(user_id)
             amount = data.split(":", 2)[2]
+            await self._send_recharge_confirm(bot, chat_id, amount)
+            return
+        if data.startswith("recharge:confirm:"):
+            self._awaiting_amount.discard(user_id)
+            amount = data.split(":", 2)[2]
             await self._create_and_send_order(
                 bot, chat_id, int(row["id"]), amount
             )
@@ -478,6 +513,31 @@ class PortalBotRuntime:
             except (TypeError, ValueError):
                 return
             await self._send_recharge_order(bot, chat_id, order)
+
+    async def _send_recharge_confirm(
+        self, bot: Bot, chat_id: int, amount: str, *, retry_hint: bool = False
+    ) -> bool:
+        try:
+            quote = await self._recharge.quote_order(amount)
+        except ToolError as exc:
+            message = exc.message
+            if retry_hint:
+                message += "\n请重新输入金额，或发送 /start 返回。"
+            await self._send_text(bot, chat_id, message)
+            return False
+        except Exception:  # noqa: BLE001 - bot must answer
+            logger.exception("portal_bot_recharge_quote_failed")
+            await self._send_text(bot, chat_id, "获取充值信息失败，请稍后重试。")
+            return False
+        await self._send_text(
+            bot,
+            chat_id,
+            recharge_confirm_text(quote),
+            reply_markup=recharge_confirm_keyboard(
+                str(quote.get("base_amount_usdt") or amount)
+            ),
+        )
+        return True
 
     async def _create_and_send_order(
         self, bot: Bot, chat_id: int, user_id: int, amount: str
@@ -532,22 +592,11 @@ class PortalBotRuntime:
                 "自动充值暂未开放，请联系客服（支持虚拟货币、微信、支付宝充值）。",
             )
             return
-        row = await self._ensure_portal_user(user)
-        try:
-            order = await self._recharge.create_order(int(row["id"]), text)
-        except ToolError as exc:
-            await self._send_text(
-                bot,
-                chat_id,
-                f"{exc.message}\n请重新输入金额，或发送 /start 返回。",
-            )
-            return
-        except Exception:  # noqa: BLE001 - bot must answer
-            logger.exception("portal_bot_recharge_custom_failed")
-            await self._send_text(bot, chat_id, "创建充值订单失败，请稍后重试。")
-            return
-        self._awaiting_amount.discard(user_id)
-        await self._send_recharge_order(bot, chat_id, order)
+        confirmed = await self._send_recharge_confirm(
+            bot, chat_id, text, retry_hint=True
+        )
+        if confirmed:
+            self._awaiting_amount.discard(user_id)
 
     async def _send_welcome(self, bot: Bot, message: Message) -> None:
         user = message.from_user
