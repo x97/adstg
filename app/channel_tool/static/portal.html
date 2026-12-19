@@ -795,40 +795,64 @@
 
       <section class="portal-panel recharge-panel">
         <div id="recharge-auto" hidden>
-          <div class="recharge-rate-card">
-            <span class="recharge-rate-label">当前汇率</span>
-            <strong id="recharge-rate">—</strong>
-            <span id="recharge-rate-updated" class="recharge-rate-updated"></span>
-          </div>
-          <p class="recharge-copy">选择充值金额并确认订单后，按提示向收款地址转账，到账后自动增加 TON 余额。仅支持 USDT（TRC20）网络。</p>
-          <div id="recharge-presets" class="recharge-presets"></div>
-          <div class="recharge-custom-row">
-            <input id="recharge-custom-input" type="text" inputmode="numeric" maxlength="8" placeholder="自定义金额（整数 USDT）" autocomplete="off">
-            <button type="button" id="recharge-custom-submit" class="portal-btn primary small">确定</button>
-          </div>
-          <div id="recharge-preview" class="recharge-preview" hidden>
-            <span>预计到账</span>
-            <strong id="recharge-preview-ton">— TON</strong>
-            <small id="recharge-preview-detail"></small>
-          </div>
-          <p id="recharge-error" class="portal-result error" hidden></p>
-          <div id="recharge-order" class="recharge-order" hidden>
-            <div class="recharge-order-head">
-              <span id="recharge-order-status" class="recharge-status">等待支付</span>
-              <span id="recharge-order-countdown" class="portal-muted small"></span>
+          <div class="recharge-grid">
+            <div class="recharge-select-col">
+              <div class="recharge-step-head">
+                <span class="recharge-step-badge">1</span>
+                <div><strong>选择充值金额</strong><span>选择预设金额，或输入自定义整数 USDT</span></div>
+              </div>
+              <div class="recharge-rate-card">
+                <span class="recharge-rate-label">当前汇率</span>
+                <strong id="recharge-rate">—</strong>
+                <span id="recharge-rate-updated" class="recharge-rate-updated"></span>
+              </div>
+              <p class="recharge-copy">选择充值金额并确认订单后，按提示向收款地址转账，到账后自动增加 TON 余额。仅支持 USDT（TRC20）网络。</p>
+              <div id="recharge-presets" class="recharge-presets"></div>
+              <div class="recharge-custom-row">
+                <input id="recharge-custom-input" type="text" inputmode="numeric" maxlength="8" placeholder="自定义金额（整数 USDT）" autocomplete="off">
+                <button type="button" id="recharge-custom-submit" class="portal-btn primary small">确定</button>
+              </div>
+              <div id="recharge-preview" class="recharge-preview" hidden>
+                <span>预计到账</span>
+                <strong id="recharge-preview-ton">— TON</strong>
+                <small id="recharge-preview-detail"></small>
+              </div>
+              <p id="recharge-error" class="portal-result error" hidden></p>
             </div>
-            <div class="recharge-order-row"><span>订单号</span><strong id="recharge-order-id">—</strong></div>
-            <div class="recharge-order-row"><span>支付金额</span><strong id="recharge-order-pay">—</strong></div>
-            <div class="recharge-order-row highlight"><span>到账金额</span><strong id="recharge-order-ton">—</strong></div>
-            <div class="recharge-address-box">
-              <span>收款地址（TRC20）</span>
-              <code id="recharge-order-address">—</code>
-              <button type="button" id="recharge-copy" class="portal-btn ghost small">复制地址</button>
+            <div class="recharge-pay-col">
+              <div class="recharge-step-head">
+                <span class="recharge-step-badge">2</span>
+                <div><strong>支付并到账</strong><span>确认订单后按专属金额转账，自动到账</span></div>
+              </div>
+              <div id="recharge-order" class="recharge-order" hidden>
+                <div class="recharge-order-head">
+                  <span id="recharge-order-status" class="recharge-status">等待支付</span>
+                  <span id="recharge-order-countdown" class="portal-muted small"></span>
+                </div>
+                <div class="recharge-order-row"><span>订单号</span><strong id="recharge-order-id">—</strong></div>
+                <div class="recharge-order-row"><span>支付金额</span><strong id="recharge-order-pay">—</strong></div>
+                <div class="recharge-order-row highlight"><span>到账金额</span><strong id="recharge-order-ton">—</strong></div>
+                <div class="recharge-address-box">
+                  <span>收款地址（TRC20）<em>复制后到钱包转账</em></span>
+                  <code id="recharge-order-address">—</code>
+                  <button type="button" id="recharge-copy" class="portal-btn primary small">复制收款地址</button>
+                </div>
+                <p class="recharge-copy">请使用 <strong>TRC20</strong> 网络，并精确转账<strong>支付金额</strong>；转账其他金额或其他网络无法自动到账。</p>
+                <button type="button" id="recharge-new-order" class="portal-btn ghost block">重新选择金额</button>
+              </div>
+              <div class="recharge-empty-state">
+                <span class="recharge-empty-icon" aria-hidden="true">⇄</span>
+                <strong>还没有待支付订单</strong>
+                <p>在左侧选择充值金额并确认，系统会生成专属支付金额和 TRC20 收款地址，转账到账后自动增加 TON 余额。</p>
+                <ul>
+                  <li>仅支持 USDT（TRC20）网络转账</li>
+                  <li>请按订单显示的精确支付金额转账</li>
+                  <li>订单有效期内完成支付即可自动到账</li>
+                </ul>
+              </div>
+              <div id="recharge-orders-history" class="recharge-history"></div>
             </div>
-            <p class="recharge-copy">请使用 <strong>TRC20</strong> 网络，并精确转账<strong>支付金额</strong>；转账其他金额或其他网络无法自动到账。</p>
-            <button type="button" id="recharge-new-order" class="portal-btn ghost block">重新选择金额</button>
           </div>
-          <div id="recharge-orders-history" class="recharge-history"></div>
         </div>
         <div id="recharge-manual">
           <p class="recharge-copy">客服会为你核对金额并手动充值，到账后即可创建投流。</p>
