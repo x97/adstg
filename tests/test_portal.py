@@ -2973,12 +2973,14 @@ def test_portal_user_link_purchase_fee_config_and_balance(tmp_path: Any) -> None
         with TestClient(app, base_url="https://testserver") as client:
             dashboard = _login_as(client, 42)
             assert dashboard["config"]["link_price_ton"] == "7.5"
-            preview = client.post(
+            blocked = client.post(
                 "/portal/api/links/parse",
                 json={"url": "https://t.me/custom_fee_channel"},
-            ).json()["data"]
-            assert preview["price_ton"] == "7.5"
-            assert preview["can_afford"] is False
+            )
+            assert blocked.status_code == 400
+            assert blocked.json()["error"]["code"] == "PORTAL_BALANCE_LOW"
+            assert "余额不足" in blocked.json()["error"]["message"]
+            assert "7.5 TON" in blocked.json()["error"]["message"]
 
             rejected = client.post(
                 "/portal/api/links/purchase",
@@ -2996,6 +2998,13 @@ def test_portal_user_link_purchase_fee_config_and_balance(tmp_path: Any) -> None
                 )
 
             asyncio.run(top_up())
+            preview = client.post(
+                "/portal/api/links/parse",
+                json={"url": "https://t.me/custom_fee_channel"},
+            ).json()["data"]
+            assert preview["price_ton"] == "7.5"
+            assert preview["balance_ton"] == "7.5"
+            assert preview["can_afford"] is True
             purchased = client.post(
                 "/portal/api/links/purchase",
                 json={"url": "https://t.me/custom_fee_channel"},
@@ -3059,6 +3068,9 @@ async def test_portal_user_link_rejects_personal_and_group_profiles(
     service = PortalService(settings, store, _ProfileOnlyAds())
     try:
         user = await store.upsert_portal_user(tg_user_id=42)
+        await store.adjust_portal_balance(
+            int(user["id"]), 100, kind="recharge", description="seed"
+        )
         for url in (
             "https://t.me/personal_account",
             "https://t.me/group_chat",

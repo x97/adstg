@@ -591,6 +591,17 @@ class PortalService:
     ) -> dict[str, Any]:
         """Resolve a user-supplied channel/bot link and quote its fee."""
         user = await self._user(user_id)
+        price = self._link_price()
+        balance = to_money(user.get("balance_ton") or "0")
+        if price > 0 and balance < price:
+            raise ToolError(
+                "PORTAL_BALANCE_LOW",
+                (
+                    f"余额不足，开通推广链接需要 {money_str(price)} TON，"
+                    "请先充值后再解析"
+                ),
+                status=400,
+            )
         entity = await self._resolve_link_entity(url)
         self._ensure_link_kind_allowed(str(entity.get("kind") or ""))
         existing = await self._find_existing_link(entity)
@@ -603,8 +614,6 @@ class PortalService:
             if existing is not None
             else False
         )
-        price = self._link_price()
-        balance = to_money(user.get("balance_ton") or "0")
         return {
             "title": str(
                 entity.get("title") or entity.get("username") or ""
