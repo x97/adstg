@@ -115,6 +115,7 @@ def test_rate_refresh_applies_markup_only_to_display(tmp_path: Any) -> None:
         assert quote["ttl_minutes"] == 15
         assert await store.list_portal_recharge_orders(int(user["id"])) == []
         order = await service.create_order(int(user["id"]), "10")
+        assert order["id"] == 10001
         assert order["pay_amount_usdt"].startswith("10.")
         assert order["ton_amount"] == "19.9"
         assert order["rate_ton_per_usdt"] == "1.99"
@@ -127,6 +128,37 @@ def test_rate_refresh_applies_markup_only_to_display(tmp_path: Any) -> None:
         await service.close()
 
     asyncio.run(run())
+
+
+def test_recharge_order_ids_start_at_10001_and_keep_increasing(
+    tmp_path: Any,
+) -> None:
+    settings = _settings(tmp_path)
+    store = ChannelStore(settings.channel_tool_db_path)
+
+    async def first() -> None:
+        await store.init()
+        await _seed_rate(store)
+        service = RechargeService(settings, store)
+        user = await store.upsert_portal_user(tg_user_id=11)
+        order = await service.create_order(int(user["id"]), "10")
+        assert order["id"] == 10001
+        await service.close()
+        await store.close()
+
+    asyncio.run(first())
+    second_store = ChannelStore(settings.channel_tool_db_path)
+
+    async def second() -> None:
+        await second_store.init()
+        service = RechargeService(settings, second_store)
+        user = await second_store.upsert_portal_user(tg_user_id=11)
+        order = await service.create_order(int(user["id"]), "20")
+        assert order["id"] == 10002
+        await service.close()
+        await second_store.close()
+
+    asyncio.run(second())
 
 
 def test_rate_source_fallback_and_stale_rate_blocks_orders(

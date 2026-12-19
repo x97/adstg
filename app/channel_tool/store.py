@@ -24,6 +24,8 @@ from app.channel_tool.secrets import SecretBox
 
 logger = structlog.get_logger(__name__)
 
+_PORTAL_RECHARGE_ORDER_ID_FLOOR = 10000
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     session_name TEXT PRIMARY KEY,
@@ -541,6 +543,32 @@ def _ensure_columns(
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
 
 
+def _ensure_portal_recharge_order_sequence(conn: sqlite3.Connection) -> None:
+    """Keep newly generated recharge order IDs starting from 10001.
+
+    Existing order IDs are never rewritten; the AUTOINCREMENT counter is only
+    raised so the next generated ID is at least 10001.
+    """
+    row = conn.execute(
+        "SELECT COALESCE(MAX(id), 0) AS max_id FROM portal_recharge_orders"
+    ).fetchone()
+    max_id = int(row["max_id"] or 0) if row is not None else 0
+    target = max(max_id, _PORTAL_RECHARGE_ORDER_ID_FLOOR)
+    seq_row = conn.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'portal_recharge_orders'"
+    ).fetchone()
+    if seq_row is None:
+        conn.execute(
+            "INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)",
+            ("portal_recharge_orders", target),
+        )
+    elif int(seq_row["seq"] or 0) < target:
+        conn.execute(
+            "UPDATE sqlite_sequence SET seq = ? WHERE name = ?",
+            (target, "portal_recharge_orders"),
+        )
+
+
 def _portal_link_ad_count(
     conn: sqlite3.Connection,
     *,
@@ -770,6 +798,7 @@ class ChannelStore:
             "ON traffic_orders (post_key)"
         )
         _ensure_columns(conn, "portal_recharge_orders", (("chain_txid", "TEXT"),))
+        _ensure_portal_recharge_order_sequence(conn)
         _ensure_columns(conn, "web_sessions", (("actor", "TEXT NOT NULL DEFAULT ''"),))
         _ensure_columns(conn, "portal_transactions", (("actor", "TEXT NOT NULL DEFAULT ''"),))
         _ensure_columns(conn, "portal_budget_operations", (("created_at", "TEXT"),))
