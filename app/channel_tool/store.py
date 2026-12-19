@@ -543,6 +543,42 @@ def _ensure_columns(
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
 
 
+def _migrate_portal_recharge_order_ids(conn: sqlite3.Connection) -> None:
+    """Renumber legacy recharge orders (IDs below 10001) from 10001 onward."""
+    rows = conn.execute(
+        "SELECT id FROM portal_recharge_orders WHERE id < ? ORDER BY id",
+        (_PORTAL_RECHARGE_ORDER_ID_FLOOR + 1,),
+    ).fetchall()
+    if not rows:
+        return
+    used = {
+        int(row["id"])
+        for row in conn.execute(
+            "SELECT id FROM portal_recharge_orders WHERE id >= ?",
+            (_PORTAL_RECHARGE_ORDER_ID_FLOOR + 1,),
+        )
+    }
+    next_id = _PORTAL_RECHARGE_ORDER_ID_FLOOR + 1
+    for row in rows:
+        old_id = int(row["id"])
+        while next_id in used:
+            next_id += 1
+        if old_id != next_id:
+            conn.execute(
+                "UPDATE portal_recharge_orders SET id = ? WHERE id = ?",
+                (next_id, old_id),
+            )
+            old_marker = f"（订单 #{old_id}）"
+            new_marker = f"（订单 #{next_id}）"
+            conn.execute(
+                "UPDATE portal_transactions SET description = replace("
+                "description, ?, ?) WHERE kind = 'recharge' AND description LIKE ?",
+                (old_marker, new_marker, f"%{old_marker}%"),
+            )
+        used.add(next_id)
+        next_id += 1
+
+
 def _ensure_portal_recharge_order_sequence(conn: sqlite3.Connection) -> None:
     """Keep newly generated recharge order IDs starting from 10001.
 
@@ -798,6 +834,7 @@ class ChannelStore:
             "ON traffic_orders (post_key)"
         )
         _ensure_columns(conn, "portal_recharge_orders", (("chain_txid", "TEXT"),))
+        _migrate_portal_recharge_order_ids(conn)
         _ensure_portal_recharge_order_sequence(conn)
         _ensure_columns(conn, "web_sessions", (("actor", "TEXT NOT NULL DEFAULT ''"),))
         _ensure_columns(conn, "portal_transactions", (("actor", "TEXT NOT NULL DEFAULT ''"),))

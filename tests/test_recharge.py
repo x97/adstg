@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -159,6 +160,74 @@ def test_recharge_order_ids_start_at_10001_and_keep_increasing(
         await second_store.close()
 
     asyncio.run(second())
+
+
+def test_legacy_recharge_order_ids_are_renumbered(tmp_path: Any) -> None:
+    settings = _settings(tmp_path)
+    db_path = settings.channel_tool_db_path
+    store = ChannelStore(db_path)
+    asyncio.run(store.init())
+    asyncio.run(store.close())
+
+    now = "2026-12-15T00:00:00+00:00"
+    conn = sqlite3.connect(db_path)
+    try:
+        for old_id in (1, 2):
+            conn.execute(
+                "INSERT INTO portal_recharge_orders ("
+                "id, user_id, wallet_address, base_amount_usdt, "
+                "pay_amount_usdt, rate_ton_per_usdt, ton_amount, status, "
+                "expires_at, created_at, updated_at"
+                ") VALUES (?, 1, ?, '10', ?, '2', '20', 'expired', ?, ?, ?)",
+                (
+                    old_id,
+                    WALLET,
+                    f"10.{old_id}",
+                    "2026-12-15T00:15:00+00:00",
+                    now,
+                    now,
+                ),
+            )
+        conn.execute(
+            "UPDATE sqlite_sequence SET seq = 2 "
+            "WHERE name = 'portal_recharge_orders'"
+        )
+        conn.execute(
+            "INSERT INTO portal_transactions ("
+            "user_id, kind, amount_ton, balance_after_ton, description, "
+            "created_at, actor"
+            ") VALUES (1, 'recharge', '20', '20', ?, ?, '')",
+            ("USDT 充值 10 USDT（订单 #1）", now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    migrated = ChannelStore(db_path)
+
+    async def verify() -> None:
+        await migrated.init()
+        assert await migrated.get_portal_recharge_order(1) is None
+        first = await migrated.get_portal_recharge_order(10001)
+        second = await migrated.get_portal_recharge_order(10002)
+        assert first is not None and second is not None
+        assert first["created_at"] == now
+        transactions = await migrated.list_portal_transactions(1, limit=10)
+        assert any(
+            "订单 #10001" in tx["description"] for tx in transactions
+        )
+        await migrated.close()
+
+    asyncio.run(verify())
+    conn = sqlite3.connect(db_path)
+    try:
+        seq = conn.execute(
+            "SELECT seq FROM sqlite_sequence "
+            "WHERE name = 'portal_recharge_orders'"
+        ).fetchone()
+        assert seq is not None and int(seq[0]) == 10002
+    finally:
+        conn.close()
 
 
 def test_rate_source_fallback_and_stale_rate_blocks_orders(
